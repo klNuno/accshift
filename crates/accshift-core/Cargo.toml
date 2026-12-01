@@ -26,7 +26,7 @@ sha2 = { workspace = true }
 # `os::select_file` / `select_folder`: the dialog stack accshift-app already
 # builds. Default features: the XDG portal, reached through a libdbus loaded at
 # run time, so Linux builds need no GTK.
-rfd = "0.17"
+rfd = "0.18"
 dirs = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

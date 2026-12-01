@@ -63,7 +63,7 @@ png = "0.18"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "ico"] }
 # The persona image picker (`<input type="file">`) and its data URL: the
 # versions accshift-app already builds.
-rfd = "0.17"
+rfd = "0.18"
 base64 = "0.23"
 # The onboarding's two looping clips, shipped as animated WebP.
 image-webp = "0.2"
