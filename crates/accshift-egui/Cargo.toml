@@ -96,7 +96,7 @@ softbuffer = { version = "0.4", optional = true, default-features = false, featu
 # grabs keys under X11; on Wayland the GlobalShortcuts portal goes over the
 # zbus 5 accshift-app already links.
 global-hotkey = "0.10"
-zbus = "5.9"
+zbus = "6.3"
 # Raising the window on Wayland with the portal's activation token
 # (window/wayland.rs): the Wayland client crates winit already builds, with
 # its features (libwayland opened at run time).
