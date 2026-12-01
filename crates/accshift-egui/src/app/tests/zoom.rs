@@ -449,6 +449,65 @@ fn zoom_shortcut_clears_stuck_hover() {
     );
 }
 
+/// Three warm-up frames, `stall` of wall time before the last one (a loaded
+/// CI runner), then no overlay pass yet. The AFK timer runs on the wall
+/// clock from the first frame: each frame moves the pointer, so slow frames
+/// never reach the 1 s threshold.
+fn afk_warm_up(
+    shell: &mut Shell,
+    ctx: &Context,
+    size: [f32; 2],
+    t: &mut f64,
+    stall: std::time::Duration,
+) {
+    for frame in 0..3 {
+        if frame == 2 {
+            std::thread::sleep(stall);
+        }
+        *t += 0.05;
+        step_shell(
+            shell,
+            ctx,
+            size,
+            *t,
+            vec![Event::PointerMoved(pos2(24.0, 18.0))],
+        );
+    }
+    assert_no_overlay_pass(shell, "no overlay pass runs while AFK is hidden");
+}
+
+/// Fails with `message` when an overlay pass ran, its textures released so
+/// the assertion, not the `TexturesDelta` drop check, reports it.
+fn assert_no_overlay_pass(shell: &mut Shell, message: &str) {
+    let early = shell
+        .take_overlay()
+        .map(|(_, mut out)| out.textures_delta.clear());
+    assert!(early.is_none(), "{message}");
+}
+
+#[test]
+fn afk_overlay_stays_hidden_through_slow_warm_up_frames() {
+    let ctx = Context::default();
+    let mut shell = demo_shell(
+        &ctx,
+        json!({
+            "animations": "on",
+            "uiScalePercent": 150,
+            "inactivityBlurSeconds": 1,
+        }),
+        false,
+        false,
+    );
+    let mut t = 1.0;
+    afk_warm_up(
+        &mut shell,
+        &ctx,
+        [860.0, 440.0],
+        &mut t,
+        std::time::Duration::from_millis(1100),
+    );
+}
+
 #[test]
 fn afk_overlay_fades_in_after_idle_frames() {
     let ctx = Context::default();
@@ -464,14 +523,7 @@ fn afk_overlay_fades_in_after_idle_frames() {
     );
     let size = [860.0, 440.0];
     let mut t = 1.0;
-    for _ in 0..3 {
-        t += 0.05;
-        step_shell(&mut shell, &ctx, size, t, Vec::new());
-    }
-    assert!(
-        shell.take_overlay().is_none(),
-        "no overlay pass runs while AFK is hidden"
-    );
+    afk_warm_up(&mut shell, &ctx, size, &mut t, std::time::Duration::ZERO);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     t += 0.05;
     step_shell(&mut shell, &ctx, size, t, Vec::new());
@@ -653,10 +705,7 @@ fn overlay_sees_modifiers_pressed_before_it_showed() {
     );
     let size = [860.0, 440.0];
     let mut t = 1.0;
-    for _ in 0..3 {
-        t += 0.05;
-        step_shell(&mut shell, &ctx, size, t, Vec::new());
-    }
+    afk_warm_up(&mut shell, &ctx, size, &mut t, std::time::Duration::ZERO);
     // Shift goes down while no overlay runs.
     t += 0.05;
     step_shell(
@@ -664,9 +713,12 @@ fn overlay_sees_modifiers_pressed_before_it_showed() {
         &ctx,
         size,
         t,
-        vec![Event::ModifiersChanged(Modifiers::SHIFT)],
+        vec![
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            Event::PointerMoved(pos2(24.0, 18.0)),
+        ],
     );
-    assert!(shell.take_overlay().is_none(), "no overlay pass yet");
+    assert_no_overlay_pass(&mut shell, "no overlay pass yet");
     assert!(ctx.input(|i| i.modifiers.shift));
     std::thread::sleep(std::time::Duration::from_millis(1100));
     t += 0.05;
