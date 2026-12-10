@@ -267,10 +267,11 @@ fn switch_autologin_and_relaunch(
     // would receive our arguments (including -applaunch) over IPC and run
     // the game in the old account's session instead of relaunching. The waits
     // in `stop_steam` only track the pids they saw at the start, so re-check
-    // by name and put down any newcomer before launching.
-    let leftover =
-        is_steam_running() || os::is_process_running(os::steam_web_helper_process_name());
-    if leftover {
+    // by name and put down any newcomer before launching. A web helper left
+    // over from the stop is not checked: it receives no arguments, and
+    // killing it again with no client to compare against would read its
+    // exit race as elevation and abort the switch.
+    if is_steam_running() {
         if let Err(e) = kill_steam_client_processes() {
             revert_autologin(steam_path, &previous);
             return Err(e);
