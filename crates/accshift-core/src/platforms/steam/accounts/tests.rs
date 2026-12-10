@@ -1,6 +1,6 @@
 use super::{
     clear_integrated_browser_cache_with, copy_game_settings, forget_account_with,
-    parse_launch_options, remove_loginuser_entry, steam_id_to_account_id,
+    parse_launch_options, remove_loginuser_entry, settle_client_stop, steam_id_to_account_id,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -559,4 +559,36 @@ fn app_manifest_name_keeps_an_escaped_quote() {
         super::extract_appid_and_name(manifest),
         (Some("730".into()), Some(r#"The "Quoted" Game"#.into()))
     );
+}
+
+// A stop where steam.exe died from a non-elevated kill, but one of its web
+// helpers refused TerminateProcess while already exiting and outlived the
+// wait. Its helpers inherit the client's token, so this is not elevation:
+// reporting SteamElevated aborted the switch and left Steam closed.
+#[test]
+fn settle_client_stop_ignores_helper_access_denied_after_client_was_killed() {
+    use crate::error::AppError;
+    let result = settle_client_stop(true, Ok(()), Err(AppError::SteamElevated));
+    assert!(result.is_ok(), "got {result:?}");
+}
+
+#[test]
+fn settle_client_stop_keeps_elevation_of_an_orphan_helper() {
+    use crate::error::AppError;
+    let result = settle_client_stop(false, Ok(()), Err(AppError::SteamElevated));
+    assert!(matches!(result, Err(AppError::SteamElevated)));
+}
+
+#[test]
+fn settle_client_stop_keeps_client_elevation() {
+    use crate::error::AppError;
+    let result = settle_client_stop(true, Err(AppError::SteamElevated), Ok(()));
+    assert!(matches!(result, Err(AppError::SteamElevated)));
+}
+
+#[test]
+fn settle_client_stop_ignores_a_slow_helper() {
+    use crate::error::AppError;
+    let result = settle_client_stop(true, Ok(()), Err(AppError::KillSteamTimeout));
+    assert!(result.is_ok());
 }

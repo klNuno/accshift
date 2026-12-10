@@ -318,6 +318,7 @@ fn revert_autologin(steam_path: &Path, previous: &str) {
 fn kill_steam_client_processes() -> Result<(), AppError> {
     let steam_name = os::steam_process_name();
     let helper_name = os::steam_web_helper_process_name();
+    let steam_was_running = os::is_process_running(steam_name);
 
     std::thread::scope(|s| {
         let steam_handle = s.spawn(|| kill_process_tree_if_running(steam_name));
@@ -326,18 +327,34 @@ fn kill_steam_client_processes() -> Result<(), AppError> {
         let steam_result = steam_handle
             .join()
             .map_err(|_| AppError::KillSteamTimeout)?;
-        steam_result?;
-        // The main client is confirmed gone here. A web helper that merely
-        // lagged past its wait (KillSteamTimeout) is benign: orphaned
-        // steamwebhelper processes exit on their own once the client is dead,
-        // and failing the whole stop on that would leave Steam closed with the
-        // caller never relaunching it. Only propagate a helper failure that
-        // needs elevation, since that means we genuinely could not touch it.
-        match helper_result {
-            Ok(()) | Err(AppError::KillSteamTimeout) => Ok(()),
-            Err(e) => Err(e),
-        }
+        settle_client_stop(steam_was_running, steam_result, helper_result)
     })
+}
+
+/// Combines the kill results of the Steam client and its web helpers.
+fn settle_client_stop(
+    steam_was_running: bool,
+    steam_result: Result<(), AppError>,
+    helper_result: Result<(), AppError>,
+) -> Result<(), AppError> {
+    steam_result?;
+    // The main client is confirmed gone here. A web helper that merely
+    // lagged past its wait (KillSteamTimeout) is benign: orphaned
+    // steamwebhelper processes exit on their own once the client is dead,
+    // and failing the whole stop on that would leave Steam closed with the
+    // caller never relaunching it.
+    //
+    // A helper "elevation" after we killed a running client is not one
+    // either: the helpers inherit the client's token, so they are no more
+    // privileged than the steam.exe we just stopped. TerminateProcess
+    // returns access denied on a Chromium child that is already exiting,
+    // which kill_process reads as elevation. Only an orphan helper, with no
+    // client to compare against, can genuinely need elevation.
+    match helper_result {
+        Ok(()) | Err(AppError::KillSteamTimeout) => Ok(()),
+        Err(AppError::SteamElevated) if steam_was_running => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn parse_launch_options(launch_options: &str) -> Vec<String> {
