@@ -63,10 +63,9 @@ fn wait_for_process_exit(process_name: &str) -> Result<(), AppError> {
     }
 }
 
-fn kill_process_tree_if_running(process_name: &str) -> Result<(), AppError> {
-    if !os::is_process_running(process_name) {
-        return Ok(());
-    }
+fn kill_client(process_name: &str) -> Result<(), AppError> {
+    // kill_process already checks the name and waits for the processes it
+    // found. Keep the second, by-name check for a respawned client.
     if let Err(AppError::SteamElevated) = os::kill_process(process_name) {
         return Err(AppError::SteamElevated);
     }
@@ -90,27 +89,28 @@ pub(super) enum StopOutcome {
 }
 
 pub(super) fn stop_steam(steam_path: &Path, force_kill: bool) -> Result<StopOutcome, AppError> {
-    let steam_running = is_steam_running();
-    if !steam_running && !os::is_process_running(os::steam_web_helper_process_name()) {
+    let names = [
+        os::steam_process_name(),
+        os::steam_web_helper_process_name(),
+    ];
+    let running = os::running_process_names(&names);
+    if running.is_empty() {
         return Ok(StopOutcome::NotRunning);
     }
-
-    if force_kill {
-        return match kill_steam_client_processes() {
-            Ok(()) => Ok(StopOutcome::Stopped),
-            Err(AppError::SteamElevated) => Ok(StopOutcome::NeedsElevation),
-            Err(e) => Err(e),
-        };
-    }
+    let mut steam_running = running.contains(&names[0]);
 
     // An orphaned web helper with no client must not go through graceful
     // shutdown: delivering `-shutdown` spawns a real client just to stop it
     // again, burning the full graceful budget. Kill the orphan directly.
-    if steam_running && try_graceful_shutdown(steam_path) {
-        return Ok(StopOutcome::Stopped);
+    if steam_running && !force_kill {
+        if try_graceful_shutdown(steam_path) {
+            return Ok(StopOutcome::Stopped);
+        }
+        // The client may have exited while we waited on its helpers.
+        steam_running = is_steam_running();
     }
 
-    match kill_steam_client_processes() {
+    match kill_steam_client_processes(steam_running) {
         Ok(()) => Ok(StopOutcome::Stopped),
         Err(AppError::SteamElevated) => Ok(StopOutcome::NeedsElevation),
         Err(e) => Err(e),
@@ -270,7 +270,7 @@ fn stop_respawned_client() -> Result<(), AppError> {
     // killing it again with no client to compare against would read its
     // exit race as elevation and abort the switch.
     if is_steam_running() {
-        kill_steam_client_processes()?;
+        kill_steam_client_processes(true)?;
     }
     Ok(())
 }
@@ -374,14 +374,15 @@ fn revert_autologin(steam_path: &Path, previous: &str) {
     let _ = set_login_user_flags(steam_path, previous_target);
 }
 
-fn kill_steam_client_processes() -> Result<(), AppError> {
+fn kill_steam_client_processes(steam_was_running: bool) -> Result<(), AppError> {
     let steam_name = os::steam_process_name();
     let helper_name = os::steam_web_helper_process_name();
-    let steam_was_running = os::is_process_running(steam_name);
 
     std::thread::scope(|s| {
-        let steam_handle = s.spawn(|| kill_process_tree_if_running(steam_name));
-        let helper_result = kill_process_tree_if_running(helper_name);
+        let steam_handle = s.spawn(|| kill_client(steam_name));
+        // A helper cannot receive launch arguments. Its own exit wait is
+        // enough: settle_client_stop already tolerates a helper timeout.
+        let helper_result = os::kill_process(helper_name);
 
         let steam_result = steam_handle
             .join()
