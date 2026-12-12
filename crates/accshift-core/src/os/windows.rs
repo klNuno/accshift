@@ -409,14 +409,89 @@ pub fn launch_steam(
         let args = quote_windows_args(launch_options);
         shell_execute("runas", &steam_exe.to_string_lossy(), &args)
     } else {
-        super::detach_stdio(hidden_command(&steam_exe).args(launch_options))
-            .spawn()
-            .map_err(|e| AppError::ProcessStart(e.to_string()))?;
-        Ok(())
+        spawn_or_elevate(
+            || {
+                super::detach_stdio(hidden_command(&steam_exe).args(launch_options))
+                    .spawn()
+                    .map(drop)
+            },
+            || {
+                let args = quote_windows_args(launch_options);
+                shell_execute("runas", &steam_exe.to_string_lossy(), &args)
+            },
+        )
+    }
+}
+
+/// `ERROR_ELEVATION_REQUIRED`: the executable asks for admin rights, most
+/// often through the "Run this program as an administrator" compatibility
+/// setting on steam.exe. CreateProcess refuses to start it; ShellExecute
+/// shows the UAC prompt instead.
+const ERROR_ELEVATION_REQUIRED: i32 = 740;
+
+/// Starts a launcher with `spawn`, and with `elevate` when Windows answers
+/// that the executable requires elevation.
+fn spawn_or_elevate(
+    spawn: impl FnOnce() -> std::io::Result<()>,
+    elevate: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    match spawn() {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => elevate(),
+        Err(e) => Err(AppError::ProcessStart(e.to_string())),
     }
 }
 
 pub use super::picker::{select_file, select_folder};
+
+#[cfg(test)]
+mod elevation_tests {
+    use super::{spawn_or_elevate, ERROR_ELEVATION_REQUIRED};
+    use crate::error::AppError;
+    use std::cell::Cell;
+
+    #[test]
+    fn executable_requiring_elevation_is_started_through_uac() {
+        let elevated = Cell::new(false);
+        let result = spawn_or_elevate(
+            || Err(std::io::Error::from_raw_os_error(ERROR_ELEVATION_REQUIRED)),
+            || {
+                elevated.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert!(elevated.get());
+    }
+
+    #[test]
+    fn other_spawn_errors_are_reported_without_uac() {
+        let elevated = Cell::new(false);
+        let result = spawn_or_elevate(
+            || Err(std::io::Error::from_raw_os_error(2)),
+            || {
+                elevated.set(true);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(AppError::ProcessStart(_))));
+        assert!(!elevated.get());
+    }
+
+    #[test]
+    fn a_started_process_never_asks_for_uac() {
+        let elevated = Cell::new(false);
+        let result = spawn_or_elevate(
+            || Ok(()),
+            || {
+                elevated.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(!elevated.get());
+    }
+}
 
 #[cfg(test)]
 mod quoting_tests {
