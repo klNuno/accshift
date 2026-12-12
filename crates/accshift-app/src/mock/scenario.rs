@@ -43,6 +43,7 @@ impl MockState {
     /// override.
     fn new(spec: &MockSpec) -> Self {
         Self {
+            diagnostic: None,
             runtime_os: spec.runtime_os.clone(),
             current: BTreeMap::from([
                 ("steam".into(), spec.current_steam_account.clone()),

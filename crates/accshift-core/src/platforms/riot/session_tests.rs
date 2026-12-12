@@ -57,6 +57,21 @@ fn live(puuid: &str) -> RiotDetectedIdentity {
 // -- B1: identity check before the outgoing backup --------------------
 
 #[test]
+fn reconnect_requires_the_saved_puuid_even_for_the_current_profile() {
+    let saved = profile("current", "ready", "owner");
+    let other = RiotDetectedIdentity {
+        account_name: saved.account_name.clone(),
+        account_tag_line: saved.account_tag_line.clone(),
+        account_puuid: "someone-else".into(),
+    };
+    for identity in [None, Some(&other), Some(&live(""))] {
+        assert!(verified_reconnect(&saved, identity).is_err());
+    }
+    assert!(verified_reconnect(&profile("blank", "ready", ""), Some(&other)).is_err());
+    assert!(verified_reconnect(&saved, Some(&live("OWNER"))).is_ok());
+}
+
+#[test]
 fn the_live_identity_is_compared_by_puuid() {
     let owned = profile("p", "ready", "puuid-a");
     assert_eq!(
@@ -873,6 +888,45 @@ fn reselect_closed_as(
         &io,
     );
     (result, events.into_inner())
+}
+
+#[test]
+fn switch_result_manual_login_keeps_the_capture_owner_but_no_active_account() {
+    let id = "riot-profile-blank";
+    let fx = SwitchFixture::new("manual-login", "riot-profile-other");
+    let mut cfg = config_with(vec![profile(id, "awaiting_capture", "")], "");
+    let launches = std::cell::RefCell::new(Vec::new());
+    let io = SwitchIo {
+        launch: &|product| {
+            launches.borrow_mut().push(product.to_owned());
+            Ok(())
+        },
+        quit: &|| unreachable!(),
+        identity: &|| None,
+        wait: Duration::ZERO,
+        poll: Duration::ZERO,
+    };
+    let result = finish_switch(
+        &fx.ctx,
+        &mut cfg,
+        id,
+        Some(&fx.install),
+        None,
+        "valorant",
+        &io,
+    );
+    assert_eq!(cfg.riot.current_profile_id, id);
+    assert_eq!(visible_current_profile_id(&cfg), "");
+    assert_eq!(*launches.borrow(), [RIOT_CLIENT_PRODUCT]);
+    assert!(result.unwrap_err().contains("sign in"));
+}
+
+#[test]
+fn switch_result_no_selection_never_marks_the_first_profile_active() {
+    let mut cfg = config_with(vec![profile("first", "ready", "puuid-a")], "");
+    assert_eq!(visible_current_profile_id(&cfg), "");
+    cfg.riot.current_profile_id = "first".into();
+    assert_eq!(visible_current_profile_id(&cfg), "first");
 }
 
 #[test]

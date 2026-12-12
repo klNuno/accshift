@@ -29,6 +29,10 @@ class SwitchAccountAction extends SingletonAction {
     await controller.render(ev.action, ev.payload.settings);
   }
 
+  onWillDisappear(ev) {
+    controller.forget(ev.action);
+  }
+
   async onDidReceiveSettings(ev) {
     await controller.render(ev.action, ev.payload.settings);
   }

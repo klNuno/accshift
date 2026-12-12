@@ -32,7 +32,7 @@ pub enum Step {
 /// What the dialog reported.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnboardingEvent {
-    /// Skip: saved as mode A on, mode B off.
+    /// Finish the tour without changing an existing choice.
     Skip,
     /// To the features step (Show me around, Back from the deal step).
     GoFeatures,
@@ -68,7 +68,7 @@ pub struct OnboardingView {
     /// The modal is fading out.
     pub fading: bool,
     pub persist_error: bool,
-    /// The choice being saved, kept for a retry.
+    /// The choice being saved, kept for a retry. None preserves the current choice on skip.
     pending: Option<(bool, bool)>,
     /// When the "enough" row was pressed (`now` seconds): the two timers.
     reject_at: Option<f64>,
@@ -121,14 +121,19 @@ impl OnboardingView {
     }
 
     /// `finish(modeA, modeB)`: the save starts on the pool.
-    fn finish(&mut self, jobs: &Jobs, mode_a: bool, mode_b: bool) {
+    fn finish(&mut self, jobs: &Jobs, choice: Option<(bool, bool)>) {
         if self.submitting {
             return;
         }
         self.submitting = true;
         self.persist_error = false;
-        self.pending = Some((mode_a, mode_b));
+        self.pending = choice;
         self.save = Some(jobs.run(move |backend: &dyn Backend| {
+            let (mode_a, mode_b) = match choice {
+                Some(modes) => modes,
+                None if backend.telemetry_get_state()?.onboarding_completed => return Ok(()),
+                None => (true, false),
+            };
             backend.telemetry_complete_onboarding(mode_a, mode_b)
         }));
     }
@@ -181,7 +186,7 @@ impl Onboarding {
             }
             if now - at >= REJECT_TOTAL {
                 view.reject_at = None;
-                view.finish(jobs, true, false);
+                view.finish(jobs, Some((true, false)));
             }
         }
         let mut outcome = Outcome::None;
@@ -230,7 +235,7 @@ impl Onboarding {
         };
         let was_features = view.step == Step::Features;
         match event {
-            OnboardingEvent::Skip => view.finish(jobs, true, false),
+            OnboardingEvent::Skip => view.finish(jobs, None),
             OnboardingEvent::GoFeatures => view.set_step(Step::Features, now),
             OnboardingEvent::PrevFeature => {
                 if view.feature > 0 {
@@ -257,13 +262,9 @@ impl Onboarding {
                 view.set_rejecting(true);
                 view.reject_at = Some(now);
             }
-            OnboardingEvent::Deal => view.finish(jobs, true, true),
-            OnboardingEvent::Refuse => view.finish(jobs, false, false),
-            OnboardingEvent::Retry => {
-                if let Some((a, b)) = view.pending {
-                    view.finish(jobs, a, b);
-                }
-            }
+            OnboardingEvent::Deal => view.finish(jobs, Some((true, true))),
+            OnboardingEvent::Refuse => view.finish(jobs, Some((false, false))),
+            OnboardingEvent::Retry => view.finish(jobs, view.pending),
             OnboardingEvent::Later => return self.close(active_tab),
             OnboardingEvent::LearnMore => {
                 drop(jobs.run(|backend: &dyn Backend| backend.open_url(TELEMETRY_DOC_URL)));
@@ -364,6 +365,20 @@ mod tests {
         assert_eq!(view.step, Step::Deal);
         assert_eq!(view.deal_since, 0.3);
         assert!(o.mock_grid(Locale::En).is_none());
+    }
+
+    #[test]
+    fn skipping_a_replay_does_not_save_a_new_choice() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(root.join("parity/data/demo.json")).unwrap();
+        let mock = Arc::new(MockBackend::from_json(&text, None).unwrap());
+        let jobs = Jobs::new(mock.clone(), 1, || {});
+        let mut o = Onboarding::default();
+        o.open();
+        o.tick(&jobs, 0.0, "steam");
+        o.apply(&jobs, OnboardingEvent::Skip, 0.1, "steam");
+        tick_until(&mut o, &jobs, 0.2, |o| o.view.is_none());
+        assert_eq!(mock.seen("telemetry_complete_onboarding"), 0);
     }
 
     #[test]

@@ -104,6 +104,8 @@ pub struct SteamSwitchParams {
     /// `online` or `invisible`; absent leaves the persona state alone.
     pub mode: Option<String>,
     pub steam_id: Option<String>,
+    /// Restart even if a running client has already signed in this account.
+    pub force_restart: bool,
 }
 
 impl SteamSwitchParams {
@@ -173,6 +175,7 @@ mod tests {
                 shutdown_mode: Some("force".into()),
                 mode: Some("invisible".into()),
                 steam_id: None,
+                force_restart: false,
             }
         );
         assert!(parsed.force_kill());

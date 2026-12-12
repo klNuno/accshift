@@ -164,6 +164,22 @@ fn the_adapter_loads_the_installed_games_from_the_backend() {
 }
 
 #[test]
+fn switch_result_missing_session_during_game_launch_refreshes_the_active_account() {
+    let backend = support::scripted("dev");
+    backend.push(
+        "riot_switch_profile_and_launch_game",
+        Err(accshift_core::platforms::RIOT_SIGN_IN_REQUIRED),
+    );
+    let adapter = PlatformAdapter::shipped("riot").unwrap();
+    let outcome = adapter.run_task(&run_task("riot-3", "valorant"), &backend, &settings());
+    assert!(outcome.effects.contains(&TaskEffect::RefreshAccounts));
+    assert_eq!(
+        outcome.toasts()[0].key_str(),
+        Some("riot.switchSignInRequired")
+    );
+}
+
+#[test]
 fn running_a_game_switches_in_the_mock_and_reloads() {
     let mock = support::mock("dev");
     let adapter = PlatformAdapter::shipped("riot").unwrap();

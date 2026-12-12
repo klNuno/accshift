@@ -99,6 +99,7 @@ impl Demo {
         pipeline: &mut DisplayPipeline,
     ) -> (DisplayLists, DisplayView) {
         let lists = pipeline.compute(&PipelineInput {
+            search_notes: true,
             navigation,
             drag: DragPreview::default(),
             accounts: self.loading.loader.accounts(),

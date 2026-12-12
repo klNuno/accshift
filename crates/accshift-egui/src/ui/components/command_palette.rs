@@ -150,7 +150,7 @@ fn fonts(v: &Vars) -> Fonts {
             .color(v.fg_muted.to_color32()),
         hint: TextStyle::new(11.0, 400)
             .line_height(LineHeight::Number(v.line_height))
-            .nowrap(false)
+            .nowrap(true)
             .color(v.fg_subtle.to_color32()),
         empty: TextStyle::new(13.0, 400)
             .line_height(LineHeight::Number(v.line_height))
@@ -297,6 +297,7 @@ fn edit(ui: &Ui, view: &mut PaletteView, input: Id) -> bool {
         return moved;
     }
     view.model.set_query(next);
+    view.scroll = 0.0;
     true
 }
 
@@ -328,7 +329,14 @@ pub fn command_palette(
         }
     }
     let locale = props.locale;
-    let flat = view.model.flat_commands(props.commands, locale);
+    let rows = view.model.rows(props.commands, locale);
+    let flat: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row {
+            PaletteRow::Command { command, .. } => Some(*command),
+            PaletteRow::Header(_) => None,
+        })
+        .collect();
     let (moved, enter) = if focused {
         field_keys(ui, view, flat.len())
     } else {
@@ -342,8 +350,6 @@ pub fn command_palette(
             }
         }
     }
-    let rows = view.model.rows(props.commands, locale);
-
     // Geometry, in CSS px from the unsnapped box.
     let vp = props.viewport;
     let border = snap::border_width(v.border_px(), ppp);
@@ -473,22 +479,38 @@ pub fn command_palette(
                 Some(PaletteRow::Header(section)) => {
                     paint_header(&painter, &f, rect, section, locale);
                 }
-                Some(PaletteRow::Command { index, command }) => {
+                Some(PaletteRow::Command {
+                    index,
+                    command,
+                    reason,
+                }) => {
+                    let c = &props.commands[command];
                     let response = child.interact(
                         rect.intersect(clip),
-                        id.with(("item", command)),
+                        id.with(("item", &c.id)),
                         Sense::click(),
                     );
                     if pointer_in_list && response.hovered() {
                         hovered = Some(index);
                     }
-                    let c = &props.commands[command];
                     if response.clicked() && !c.disabled {
                         run = Some(c.action.clone());
                     }
                     let accent = props.accents.get(command).copied().flatten();
                     let active = index == view.model.active_index();
-                    paint_item(&painter, &f, rect, c, accent, active, locale, rule, v);
+                    let detail = c.detail(locale, reason);
+                    paint_item(
+                        &painter,
+                        &f,
+                        rect,
+                        c,
+                        detail.as_deref(),
+                        accent,
+                        active,
+                        locale,
+                        rule,
+                        v,
+                    );
                 }
             }
         }
@@ -648,6 +670,7 @@ fn paint_item(
     f: &Fonts,
     rect: Rect,
     command: &PaletteCommand,
+    detail: Option<&str>,
     accent: Option<Rgba>,
     active: bool,
     locale: Locale,
@@ -686,8 +709,8 @@ fn paint_item(
         .paint(&painter, snap::rect(dot, ppp));
         x += DOT + ITEM_GAP;
     }
-    if let Some(hint) = &command.hint {
-        let w = width_of(&ctx, hint, &f.hint, ppp);
+    if let Some(hint) = detail {
+        let w = width_of(&ctx, hint, &f.hint, ppp).min(content.width() * 0.55);
         let h = line(&ctx, &f.hint);
         let r = Rect::from_min_size(pos2(right - w, at(h)), vec2(w, h));
         text::paint(&painter, r, hint, &f.hint);

@@ -11,13 +11,22 @@ use crate::ui::components::{self as components, folder_card};
 
 /// Senses the card box as a button, announced with the account's name and
 /// whether it is the active one.
-pub(super) fn sense(ui: &mut Ui, card: &Card) -> Response {
+pub(super) fn sense(ui: &mut Ui, card: &Card, armed: bool) -> Response {
     let item = card.item();
     // An account still in setup takes its clicks, so none reaches the
     // workspace, and does nothing with them.
     let enabled = !item.pending_setup;
     folder_card::sense_button(ui, card.rect(), card.id(), || {
-        WidgetInfo::selected(Role::Button, enabled, item.active, &item.name)
+        let label = if armed {
+            format!(
+                "{} {}",
+                accshift_app::i18n::translate(card.props.locale, "card.switchTo"),
+                item.name
+            )
+        } else {
+            item.name.clone()
+        };
+        WidgetInfo::selected(Role::Button, enabled, item.active, label)
     })
 }
 
@@ -254,5 +263,11 @@ mod tests {
         let events = frame(Some(Key::Enter));
         assert!(!events[0].contains(&CardEvent::Switch), "{:?}", events[0]);
         assert!(armed(0));
+        for _ in 0..30 {
+            frame(None);
+        }
+        let events = frame(Some(Key::Enter));
+        assert!(events[0].contains(&CardEvent::Switch));
+        assert!(!armed(0));
     }
 }

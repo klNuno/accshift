@@ -59,6 +59,36 @@ impl AppModel {
             return;
         }
         match action {
+            SettingsAction::ConfigureRestoredPlatform(name) => {
+                self.focus_platform_search();
+                if let Some(panel) = self.settings_panel.as_mut() {
+                    panel.platform_search = name;
+                }
+                return;
+            }
+            SettingsAction::OpenRestoredPlatform(id) => {
+                if !self
+                    .booted
+                    .as_ref()
+                    .is_some_and(|b| b.stores.settings().enabled_platforms.contains(&id))
+                {
+                    return self.check_restored_accounts();
+                }
+                self.close_settings_panel();
+                self.apply_one(ctx, super::super::Action::TabChange(id));
+                return;
+            }
+            SettingsAction::CheckRestoredAccounts => return self.check_restored_accounts(),
+            SettingsAction::CopyDiagnostic => {
+                if let Some(diagnostic) = self.settings_panel.as_ref().and_then(|p| p.diagnostic) {
+                    self.copy_to_clipboard(
+                        ctx,
+                        diagnostic.preview(),
+                        Text::key("settings.diagnostic"),
+                    );
+                }
+                return;
+            }
             SettingsAction::ShortcutListen(target) => return self.listen_shortcut(target),
             SettingsAction::ShortcutClear(target) => return self.clear_shortcut(&target),
             SettingsAction::ShortcutConfigure => return self.configure_shortcuts(),
@@ -73,6 +103,10 @@ impl AppModel {
         };
         match action {
             SettingsAction::Close
+            | SettingsAction::ConfigureRestoredPlatform(_)
+            | SettingsAction::OpenRestoredPlatform(_)
+            | SettingsAction::CheckRestoredAccounts
+            | SettingsAction::CopyDiagnostic
             | SettingsAction::ReplayOnboarding
             | SettingsAction::ShortcutListen(_)
             | SettingsAction::ShortcutClear(_)

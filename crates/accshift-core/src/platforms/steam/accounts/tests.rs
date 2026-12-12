@@ -18,6 +18,188 @@ fn copy_test_root(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn switch_write_failure_reopens_only_the_client() {
+    check_recovery(true);
+}
+
+#[test]
+fn switch_flags_failure_restores_and_reopens_only_the_client() {
+    check_recovery(false);
+}
+
+fn check_recovery(first_write: bool) {
+    use crate::error::AppError;
+    let mut args = parse_launch_options("-silent -applaunch 42 steam://rungameid/99");
+    args.extend(["-applaunch".into(), "730".into()]);
+    let mut restored = false;
+    let mut calls = vec![];
+    let error = super::switch_after_stop(
+        &args,
+        || {
+            if first_write {
+                Err(AppError::RegistryWrite("write".into()))
+            } else {
+                Ok(())
+            }
+        },
+        || Err(AppError::FileRead("flags".into())),
+        || restored = true,
+        || panic!("cannot prepare a failed switch"),
+        || panic!("flags were never committed"),
+        |args| {
+            calls.push(args.to_vec());
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(restored, !first_write);
+    assert!(error
+        .to_string()
+        .contains(if first_write { "write" } else { "flags" }));
+    assert_eq!(calls, [Vec::<String>::new()]);
+}
+
+fn login_users(tag: &str, entries: &[(&str, &str)]) -> PathBuf {
+    let root = copy_test_root(tag);
+    fs::create_dir_all(root.join("config")).unwrap();
+    let mut users = String::from("\"users\"\n{\n");
+    for (id, name) in entries {
+        users.push_str(&format!("\"{id}\"\n{{\n\"AccountName\" \"{name}\"\n}}\n"));
+    }
+    users.push('}');
+    fs::write(root.join("config/loginusers.vdf"), users).unwrap();
+    root
+}
+
+#[test]
+fn switch_mode_rejects_an_id_that_aliases_another_users_folder() {
+    // Same low 32 bits as FROM_ID, but not a public individual SteamID.
+    let root = login_users("switch-id", &[("76561202255233025", "Pilot")]);
+    assert!(super::resolve_target(&root, "Pilot", None).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn switch_preparation_error_reverts_without_launching_in_the_wrong_mode() {
+    let mut reverted = false;
+    let result = super::switch_after_stop(
+        &["-applaunch".into(), "730".into()],
+        || Ok(()),
+        || Ok(()),
+        || panic!("flags were written"),
+        || Err(crate::error::AppError::FileRead("mode".into())),
+        || reverted = true,
+        |_| panic!("cannot open Steam in the wrong mode"),
+    );
+    assert!(result.unwrap_err().to_string().contains("mode"));
+    assert!(reverted);
+}
+
+#[test]
+fn switch_success_preserves_game_and_custom_options() {
+    let args = ["-silent".into(), "-applaunch".into(), "730".into()];
+    let mut launches = Vec::new();
+    super::switch_after_stop(
+        &args,
+        || Ok(()),
+        || Ok(()),
+        || panic!("no failure"),
+        || Ok(()),
+        || panic!("no failure"),
+        |args| {
+            launches.push(args.to_vec());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(launches, [args]);
+}
+
+#[test]
+fn switch_mode_resolves_one_name_ignoring_case() {
+    let root = login_users("switch-case", &[(FROM_ID, "Pilot")]);
+    let prepare = |id, mode| super::prepare_mode(&root, "PILOT", id, mode);
+    assert!(prepare("", "invisible").is_err());
+    let path = super::localconfig_path(&root, 1);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "broken").unwrap();
+    assert!(prepare("", "invisible").is_err());
+    let config = "\"UserLocalConfigStore\"\n{\n}\n";
+    fs::write(&path, config).unwrap();
+    let (target, state) = prepare("", "invisible").unwrap();
+    assert_eq!(target.account_id, 1);
+    assert_eq!(target.account_name, "Pilot");
+    assert_eq!(state, "7");
+    assert_eq!(prepare(FROM_ID, "online").unwrap().1, "1");
+    assert!(prepare(FROM_ID, "unknown").is_err());
+    assert!(prepare(TO_ID, "online").is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), config);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn switch_mode_refuses_unknown_mismatched_and_ambiguous_names() {
+    let root = login_users("switch-ambiguous", &[(FROM_ID, "Pilot"), (TO_ID, "pilot")]);
+    for (name, id) in [
+        ("missing", None),
+        ("missing", Some(FROM_ID)),
+        ("Pilot", None),
+        ("Pilot", Some(TO_ID)),
+    ] {
+        assert!(
+            super::resolve_target(&root, name, id).is_err(),
+            "{name} {id:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn switch_live_session_shows_steam_or_plays_only_on_a_confirmed_match() {
+    use super::super::{live_session_url, SteamSwitchParams};
+    let root = login_users("switch-active", &[(FROM_ID, "Pilot")]);
+    let target = super::resolve_target(&root, "pilot", None).unwrap();
+    let url =
+        |game, active| live_session_url(&target, &SteamSwitchParams::default(), game, || active);
+    assert_eq!(url(None, Some(1)).as_deref(), Some("steam://open/main"));
+    assert_eq!(
+        url(Some("730"), Some(1)).as_deref(),
+        Some("steam://rungameid/730")
+    );
+    for active in [None, Some(0), Some(2)] {
+        assert_eq!(url(None, active), None);
+        assert_eq!(url(Some("730"), active), None);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn switch_live_session_never_bypasses_launch_settings_or_explicit_restart() {
+    use super::super::{live_session_url, SteamSwitchParams};
+    use serde_json::json;
+    let root = login_users("switch-settings", &[(FROM_ID, "Pilot")]);
+    let target = super::resolve_target(&root, "pilot", None).unwrap();
+    for raw in [
+        json!({"runAsAdmin":true}),
+        json!({"launchOptions":"-silent"}),
+        json!({"mode":"invisible"}),
+        json!({"mode":"online"}),
+        json!({"forceRestart":true}),
+        json!({"shutdownMode":"force"}),
+    ] {
+        let params = SteamSwitchParams::from_value(raw.clone()).unwrap();
+        for game in [None, Some("730")] {
+            assert_eq!(
+                live_session_url(&target, &params, game, || Some(1)),
+                None,
+                "{raw}"
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn parse_launch_options_keeps_quoted_groups() {
     let args = parse_launch_options("-silent -applaunch 730 \"-novid -fullscreen\"");
     assert_eq!(

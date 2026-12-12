@@ -474,13 +474,10 @@ fn jobs_deliver_off_thread_and_wake() {
     assert_eq!(os.poll(), Poll::Gone);
     // The pool survives a panicking call.
     assert!(jobs.run(|b| b.steam_has_api_key()).wait().unwrap().unwrap());
-    // A job wakes the UI right after it sends its result, so the last wake
-    // can land just after `wait` returns.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while wakes.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert!(wakes.load(Ordering::SeqCst) >= 3);
+    // Join the workers so even the last wake has landed. The panicking
+    // job must wake the UI too, or an idle frame never sees Poll::Gone.
+    drop(jobs);
+    assert_eq!(wakes.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -502,7 +499,7 @@ fn the_window_commands_are_not_dispatched() {
         }
     }
     let real = RealBackend::with_context(Arc::new(Scratch(std::env::temp_dir())));
-    assert_eq!(COMMANDS.len(), 82);
+    assert_eq!(COMMANDS.len(), 84);
     // The commands are not called here: some open a dialog, a URL or a
     // folder. tests/real_*.rs covers them on a scratch context.
     assert!(dispatch(&real, "minimize_window", &json!({})).is_none());

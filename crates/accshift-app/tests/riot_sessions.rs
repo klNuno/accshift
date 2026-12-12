@@ -4,7 +4,7 @@
 
 mod support;
 
-use accshift_app::accounts::loader::LoadOptions;
+use accshift_app::accounts::loader::{LoadOptions, SwitchStatus};
 use accshift_app::accounts::loading::{AccountLoading, LoadingContext};
 use accshift_app::accounts::profile_cache::{ProfileCaches, UrlPolicy};
 use accshift_app::accounts::{LoadingEvent, ToastKind};
@@ -123,6 +123,126 @@ fn notices(events: &[LoadingEvent]) -> usize {
 }
 
 #[test]
+fn reconnect_targets_only_the_expired_profile() {
+    use accshift_app::actions::dialogs::{AppDialogs, AppMenuCommand, DialogContext};
+    use accshift_app::actions::AppEffect;
+    use accshift_app::folders::ItemRef;
+    use accshift_app::menu::{MenuActionBody, PlatformTask, TaskEffect};
+    use accshift_app::personas::{PersonaAssignment, PersonaInput};
+    use accshift_app::shortcuts::AccountShortcut;
+
+    let backend = Arc::new(support::scripted("dev"));
+    let mut h = Harness::new(backend.clone());
+    h.load();
+    let item = ItemRef::account(EXPIRED);
+    let folder = h.stores.create_folder("Group", None, TAB);
+    let origin = h
+        .stores
+        .folders()
+        .find_item_folder_id(&item, TAB)
+        .map(str::to_owned);
+    h.stores
+        .move_item(&item, origin.as_deref(), Some(&folder.id), TAB, None);
+    h.stores.set_account_card_note(EXPIRED, "keep");
+    let mut settings = h.stores.settings().clone();
+    let shortcut = AccountShortcut {
+        platform_id: TAB.into(),
+        account_id: EXPIRED.into(),
+        keys: "Ctrl+Alt+9".into(),
+    };
+    settings.global_shortcuts.accounts.push(shortcut.clone());
+    h.stores.save_settings(&settings);
+    let persona = h.stores.create_persona(PersonaInput {
+        name: "Group".into(),
+        assignments: vec![PersonaAssignment {
+            platform_id: TAB.into(),
+            account_id: EXPIRED.into(),
+        }],
+        ..Default::default()
+    });
+    let adapter = h.registry.adapter(TAB).unwrap();
+    let ctx = accshift_app::platforms::adapter::MenuContext {
+        current_account_id: None,
+        stores: &h.stores,
+        input_dialog: true,
+    };
+    let actions = adapter.context_menu_actions(&h.account(EXPIRED), &ctx);
+    assert_eq!(actions[0].id, format!("session.reconnect.{EXPIRED}"));
+    assert!(actions
+        .iter()
+        .any(|entry| entry.id == format!("riot.capture.{EXPIRED}")));
+    assert_eq!(
+        h.loading.loader.warning_states()[EXPIRED]
+            .session_label()
+            .map(|key| accshift_app::i18n::translate(accshift_app::i18n::Locale::Fr, key)),
+        Some("À reconnecter".into())
+    );
+    assert!(adapter
+        .context_menu_actions(&h.account("riot-3"), &ctx)
+        .iter()
+        .all(|item| !item.id.starts_with("session.reconnect.")));
+    let MenuActionBody::Item {
+        command: Some(command),
+        ..
+    } = &actions[0].body
+    else {
+        panic!()
+    };
+    let mut dialogs = AppDialogs::new();
+    let mut ctx = DialogContext {
+        stores: &mut h.stores,
+        active_tab: TAB,
+        current_folder_id: Some(&folder.id),
+    };
+    let open = dialogs.activate(&AppMenuCommand::Platform(command.clone()), &mut ctx);
+    assert_eq!(
+        open,
+        vec![AppEffect::RunPlatformTask(PlatformTask::RiotOpenClient)]
+    );
+    let launched = adapter.run_task(&PlatformTask::RiotOpenClient, backend.as_ref(), &settings);
+    assert!(launched.effects.is_empty());
+    assert_eq!(backend.calls("riot_open_client").len(), 1);
+    assert!(backend.calls("riot_reconnect_profile").is_empty());
+    let confirmed = dialogs.confirm_current(&mut ctx);
+    let [AppEffect::RunPlatformTask(task)] = confirmed.as_slice() else {
+        panic!()
+    };
+    backend.push(
+        "riot_reconnect_profile",
+        Err(accshift_core::platforms::RECONNECT_UNVERIFIED),
+    );
+    let failed = adapter.run_task(task, backend.as_ref(), &settings);
+    assert_eq!(
+        failed.effects,
+        vec![TaskEffect::Toast(Text::key("session.reconnectRefused"))]
+    );
+    assert!(adapter.session_expired(EXPIRED));
+    backend.push("riot_reconnect_profile", Ok(json!(null)));
+    let saved = adapter.run_task(task, backend.as_ref(), &settings);
+    assert!(matches!(
+        saved.effects.as_slice(),
+        [TaskEffect::Toast(_), TaskEffect::RefreshAccounts]
+    ));
+    assert_eq!(backend.calls("riot_reconnect_profile"), [EXPIRED, EXPIRED]);
+    assert!(backend.calls("riot_capture_profile").is_empty());
+    backend.push("riot_check_sessions", Ok(json!([])));
+    h.load();
+    assert!(!adapter.session_expired(EXPIRED));
+    assert_eq!(h.stores.account_card_note(EXPIRED), "keep");
+    assert_eq!(
+        h.stores.folders().find_item_folder_id(&item, TAB),
+        Some(folder.id.as_str())
+    );
+    assert!(h.stores.personas().contains(&persona));
+    assert!(h
+        .stores
+        .settings()
+        .global_shortcuts
+        .accounts
+        .contains(&shortcut));
+}
+
+#[test]
 fn a_load_marks_the_expired_profile_with_a_blue_badge() {
     let backend = Arc::new(support::scripted("dev"));
     let mut h = Harness::new(backend.clone());
@@ -174,13 +294,13 @@ fn switching_to_an_expired_profile_warns_first_then_switches() {
     assert_eq!(kind, ToastKind::Info);
     assert!(!first
         .iter()
-        .any(|e| matches!(e, LoadingEvent::SwitchFinished { .. })));
+        .any(|e| matches!(e, LoadingEvent::SwitchFinished(_))));
 
     let rest = h.settle();
     assert_eq!(notices(&rest), 0, "one notice per switch");
     assert!(rest.iter().any(|e| matches!(
         e,
-        LoadingEvent::SwitchFinished { account_id, succeeded: true } if account_id == EXPIRED
+        LoadingEvent::SwitchFinished(report) if report.account_id == EXPIRED && report.status == SwitchStatus::Switched
     )));
     assert_eq!(backend.calls("platform_switch_account").len(), 1);
     // The recheck after the switch lifted the badge.

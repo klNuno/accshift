@@ -893,3 +893,70 @@ fn native_a_background_or_folder_menu_keeps_the_setup() {
     assert_eq!(mock.seen("platform_cancel_setup"), 0);
     assert!(app.booted().unwrap().accounts.add_flow.is_active());
 }
+
+#[test]
+fn native_filter_folder_and_tab_keep_the_pending_setup() {
+    let ctx = Context::default();
+    let (mut app, mock) = riot_setup_app(&ctx);
+    app.apply_one(&ctx, Action::SearchChanged("other".into()));
+    app.apply_one(&ctx, Action::NavigateToFolder(Some("folder".into())));
+    app.apply_one(&ctx, Action::TabChange("steam".into()));
+    pump_until(&mut app, &ctx, |a| a.booted().unwrap().accounts.settled());
+    assert_eq!(mock.seen("platform_cancel_setup"), 0);
+    assert!(app.booted().unwrap().accounts.add_flow.is_active());
+    app.apply_one(&ctx, Action::RevealSetup);
+    pump_until(&mut app, &ctx, |a| {
+        a.booted().unwrap().accounts.setup.is_some()
+    });
+    let b = app.booted().unwrap();
+    assert_eq!(b.nav.active_tab, "riot");
+    assert_eq!(b.accounts.navigation.current_folder_id(), None);
+    assert!(b.accounts.navigation.search_query().is_empty());
+    app.apply_one(&ctx, Action::CancelSetup);
+    pump_until(&mut app, &ctx, |a| {
+        !a.booted().unwrap().accounts.add_flow.is_active()
+    });
+    assert_eq!(mock.seen("platform_cancel_setup"), 1);
+}
+
+#[test]
+fn copying_the_diagnostic_uses_only_the_visible_preview() {
+    use super::super::settings_panel::SettingsAction;
+    use accshift_app::backend::Backend;
+    let ctx = Context::default();
+    let (mut app, mock) = external_app(&ctx);
+    app.toggle_settings_panel();
+    mock.fail(
+        "platform_switch_account",
+        Some("C:/users/Player secret@example.com"),
+    );
+    mock.platform_switch_account("steam", "private", &json!({}))
+        .unwrap_err();
+    frame(&mut app, &ctx, true, false);
+    let shown = app
+        .settings_panel
+        .as_ref()
+        .unwrap()
+        .diagnostic
+        .unwrap()
+        .preview();
+    assert_eq!(
+        shown,
+        format!(
+            "Accshift {} · steam · switch · other",
+            accshift_app::lifecycle::updater::APP_VERSION
+        )
+    );
+    // The background error has changed since this frame was painted.
+    mock.platform_switch_account("riot", "private", &json!({}))
+        .unwrap_err();
+    let mut out = ctx.run_ui(RawInput::default(), |_| {
+        app.apply_one(&ctx, Action::Settings(SettingsAction::CopyDiagnostic));
+    });
+    out.textures_delta.clear();
+    assert!(out
+        .platform_output
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &shown)));
+}

@@ -17,6 +17,7 @@ use crate::app::Action;
 use crate::theme::Rgba;
 use crate::ui::components::account_card::{self, AvatarContent};
 use crate::ui::components::breadcrumb::{self, BreadcrumbProps};
+use crate::ui::components::controls::{button, FocusCtx};
 use crate::ui::components::list_view::{self, ListHost, ListProps};
 use crate::ui::components::use_grid_layout::{grid_layout, GAP};
 use crate::ui::components::view_toggle::{self, ViewToggleProps};
@@ -28,9 +29,16 @@ const TOOLBAR_GAP: f32 = 8.0;
 /// The search field's widest width; it also takes at most 38 % of the
 /// window.
 const SEARCH_W: f32 = 240.0;
-/// Room kept free at the bottom of the grid and the list for the bulk edit
-/// bar.
-const BULK_PAD: f32 = 52.0;
+/// The translated tools can wrap. Keep the last account above the full
+/// toolbar, including any extra rows from the last frame.
+fn bulk_pad(f: &Frame) -> f32 {
+    let id = Id::unique(crate::ui::components::bulk_edit::COVER_ID);
+    f.ctx
+        .data(|d| d.get_temp::<Vec<Rect>>(id))
+        .and_then(|rects| rects.first().map(Rect::height))
+        .unwrap_or_default()
+        .max(52.0)
+}
 
 /// A centre message: a spinner or not, and its lines `(text, small)`.
 pub(super) struct Message {
@@ -227,6 +235,86 @@ pub(super) fn center_message(ui: &mut Ui, f: &Frame, top: f32, message: &Message
     y + 48.0 - top
 }
 
+fn setup_button(
+    ui: &mut Ui,
+    f: &Frame,
+    rect: Rect,
+    key: &str,
+    label: &str,
+    style: &button::ButtonStyle,
+) -> bool {
+    button::button(
+        ui,
+        f.to_screen(rect),
+        Id::unique(("account-setup", key)),
+        &button::ButtonProps {
+            label,
+            aria_label: None,
+            style,
+            enabled: true,
+            vars: f.v,
+            focus: FocusCtx {
+                visible: f.focus_visible,
+            },
+        },
+    )
+}
+
+pub(super) fn first_account(ui: &mut Ui, f: &Frame, top: f32, actions: &mut Vec<Action>) -> f32 {
+    let label = translate(f.locale, "app.firstAccount");
+    let mut style = button::export_style(f.v);
+    style.border_color = f.v.accent;
+    style.background = f.v.bg_card.mix(0.82, f.v.accent);
+    style.background_hover = f.v.bg_card.mix(0.68, f.v.accent);
+    let size = button::size(ui.ctx(), &label, &style);
+    // The message has 48 px of bottom padding. Keep 16 px before the button.
+    let rect = Rect::from_min_size(pos2((f.inner_w - size.x) / 2.0, top - 32.0), size);
+    if setup_button(ui, f, rect, "first", &label, &style) {
+        actions.push(Action::AddAccount);
+    }
+    size.y
+}
+
+/// A hidden setup remains reachable without changing the current filter.
+pub(super) fn setup_bar(
+    ui: &mut Ui,
+    f: &Frame,
+    top: f32,
+    name: &str,
+    hidden: bool,
+    actions: &mut Vec<Action>,
+) -> f32 {
+    let title = accshift_app::text::Text::with("app.setupInProgress", [("platform", name)])
+        .resolve(f.locale);
+    let style = button::theme_action_style(f.v);
+    let mut right = f.inner_w;
+    let mut height = 0.0_f32;
+    for (key, action) in [
+        ("common.cancel", Action::CancelSetup),
+        ("app.showSetup", Action::RevealSetup),
+    ] {
+        if action == Action::RevealSetup && !hidden {
+            continue;
+        }
+        let label = translate(f.locale, key);
+        let size = button::size(ui.ctx(), &label, &style);
+        height = height.max(size.y);
+        right -= size.x;
+        let rect = Rect::from_min_size(pos2(right, top), size);
+        if setup_button(ui, f, rect, key, &label, &style) {
+            actions.push(action);
+        }
+        right -= TOOLBAR_GAP;
+    }
+    let font = TextStyle::new(12.0, 600).color(f.v.fg.to_color32());
+    let rect = f.to_screen(Rect::from_min_size(
+        pos2(0.0, top + 5.0),
+        vec2(right.max(1.0), height),
+    ));
+    let laid = text::paint(ui.painter(), rect, &title, &font);
+    height.max(laid.map_or(0.0, |l| l.height + 5.0)) + TOOLBAR_GAP
+}
+
 /// A 20 px ring of 2 px in the border colour with a quarter arc in the
 /// accent, one turn every 0.7 s.
 fn paint_spinner(ui: &Ui, r: Rect, f: &Frame) {
@@ -251,7 +339,13 @@ fn paint_spinner(ui: &Ui, r: Rect, f: &Frame) {
 /// The loader's error: 13 px red text on a faint red box with 8 px corners
 /// and 12 px of padding, 16 px over what follows. Returns its height with
 /// that margin.
-pub(super) fn error_banner(ui: &mut Ui, f: &Frame, top: f32, message: &str) -> f32 {
+pub(super) fn error_banner(
+    ui: &mut Ui,
+    f: &Frame,
+    top: f32,
+    message: &str,
+    actions: &mut Vec<Action>,
+) -> f32 {
     let width = f.inner_w;
     let style = TextStyle::new(13.0, 400)
         .line_height(LineHeight::Number(1.5))
@@ -270,7 +364,16 @@ pub(super) fn error_banner(ui: &mut Ui, f: &Frame, top: f32, message: &str) -> f
     }
     .paint(ui.painter(), r);
     text::paint(ui.painter(), f.to_screen(inner), message, &style);
-    text_h + 24.0 + 16.0
+    let label = translate(f.locale, "common.retry");
+    let style = button::theme_action_style(f.v);
+    let rect = Rect::from_min_size(
+        pos2(0.0, top + text_h + 32.0),
+        button::size(ui.ctx(), &label, &style),
+    );
+    if setup_button(ui, f, rect, "load", &label, &style) {
+        actions.push(Action::Refresh);
+    }
+    text_h + 32.0 + rect.height() + 16.0
 }
 
 /// The list view in the rest of the box: it scrolls its own panel, so the
@@ -286,7 +389,7 @@ pub(super) fn draw_list(
 ) -> f32 {
     let h = (f.viewport.height() - PAD_TOP - PAD_BOTTOM - top).max(0.0);
     let list_h = if f.bulk_edit {
-        (h - BULK_PAD).max(0.0)
+        (h - bulk_pad(f)).max(0.0)
     } else {
         h
     };
@@ -462,7 +565,7 @@ pub(super) fn lay_grid<'a>(
         }
     }
     if f.bulk_edit {
-        y += BULK_PAD;
+        y += bulk_pad(f);
     }
     y
 }

@@ -542,7 +542,7 @@ fn context_menu_opens_closes_and_copies() {
     assert!(!open(&run));
     run.rclick(pos2(205.0, 152.0));
     assert!(open(&run));
-    // The reference draws the menu at 205..425 x 72..436.
+    // The menu grows upwards to keep the last entry on screen.
     assert!(context_menu::contains(&run.ctx, pos2(300.0, 300.0)));
     run.click(pos2(845.0, 425.0));
     assert!(!open(&run));
@@ -585,7 +585,8 @@ fn context_menu_opens_closes_and_copies() {
     // its first entry.
     run.rclick(pos2(205.0, 152.0));
     let mut copied = Vec::new();
-    for key in [Key::ArrowDown; 4]
+    // Five Steam actions precede Copy on the active account.
+    for key in [Key::ArrowDown; 6]
         .into_iter()
         .chain([Key::ArrowRight, Key::ArrowDown, Key::Enter])
     {

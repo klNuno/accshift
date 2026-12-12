@@ -52,7 +52,7 @@ impl AccountLoader {
                 let seed = self.resolve_visible(visible);
                 self.avatars
                     .seed_for_accounts(&seed, options.force_refresh, hooks);
-                if self.accounts.is_empty() {
+                if self.accounts.is_empty() && options.show_refreshed_toast && !options.silent {
                     if let Some(text) = hooks.no_accounts_toast() {
                         if now_ms - self.last_no_accounts_toast_at >= LOAD_TOAST_COOLDOWN_MS {
                             outcome.toasts.push(Toast::new(text, ToastKind::Default));
@@ -81,17 +81,11 @@ impl AccountLoader {
                 });
             }
             Err(error) => {
-                let message = error.message;
-                self.error = Some(message.clone());
+                // The grid banner resolves the adapter-specific explanation.
+                self.error = Some(error.message);
                 self.set_accounts(Vec::new());
                 self.current_account.clear();
                 self.replace_warning_states(BTreeMap::new());
-                if let Some(text) = hooks.load_error_toast(&message) {
-                    if now_ms - self.last_load_error_toast_at >= LOAD_TOAST_COOLDOWN_MS {
-                        outcome.toasts.push(Toast::new(text, ToastKind::Error));
-                        self.last_load_error_toast_at = now_ms;
-                    }
-                }
             }
         }
         self.loading = false;

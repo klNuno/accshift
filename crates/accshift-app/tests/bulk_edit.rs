@@ -44,7 +44,7 @@ fn settle(bulk: &mut BulkEdit) -> Option<BulkEditResult> {
     settle_all(bulk)
         .into_iter()
         .find_map(|outcome| match outcome {
-            BulkEditOutcome::Applied(result) => Some(result),
+            BulkEditOutcome::Applied(result) | BulkEditOutcome::Copied(result) => Some(result),
             BulkEditOutcome::GamesFailed(_) => None,
         })
 }
@@ -303,6 +303,96 @@ fn a_bulk_edit_on_the_demo_accounts_reports_its_failure() {
     // steamApi.bulkEdit logged both ends.
     let logs = backend.calls("log_app_event").join("\n");
     assert!(logs.contains("Bulk edit started") && logs.contains("Bulk edit completed"));
+}
+
+#[test]
+fn game_copy_uses_the_latest_source_and_only_reselects_failed_accounts() {
+    let backend = Arc::new(support::scripted("demo"));
+    let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+    let mut bulk = BulkEdit::new();
+    open_steam(&mut bulk, &PlatformRegistry::shipped());
+    bulk.start_copy();
+    assert_eq!(bulk.bar().unwrap().step(), BarStep::Select);
+    bulk.select_all(&ids(&["a", "b"]));
+    bulk.select_all(&ids(&["c"]));
+    bulk.start_copy();
+    bulk.toggle_account("d");
+    bulk.deselect_all();
+    assert_eq!(bulk.selected_ids(), ids(&["a", "b", "c"]));
+    for (source, game) in [("d", "440"), ("b", "730")] {
+        backend.push(
+            "steam_config_games",
+            Ok(json!([{"app_id":game,"name":"Game"}])),
+        );
+        bulk.bar_mut()
+            .unwrap()
+            .pick_source(&jobs, source.to_owned());
+    }
+    settle_all(&mut bulk);
+    bulk.bar_mut().unwrap().pick_copy_game("440".into());
+    bulk.apply(&jobs);
+    assert!(backend.calls("steam_copy_configs").is_empty());
+    assert!(!bulk.is_busy());
+    bulk.bar_mut().unwrap().pick_copy_game("730".into());
+    backend.push(
+        "steam_copy_configs",
+        Ok(json!({"succeeded":1, "failed":[{"steamId":"a","error":"locked"}]})),
+    );
+    bulk.apply(&jobs);
+    bulk.apply(&jobs);
+    bulk.escape();
+    assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
+    assert_eq!(
+        backend.calls("steam_copy_configs"),
+        [r#"("b", "730", ["a", "c"])"#]
+    );
+    assert!(backend.calls("steam_bulk_edit").is_empty());
+    assert_eq!(bulk.selected_ids(), ids(&["a"]));
+    assert_eq!(bulk.bar().unwrap().step(), BarStep::Select);
+
+    bulk.start_copy();
+    backend.push(
+        "steam_config_games",
+        Ok(json!([{"app_id":"440","name":"Game"}])),
+    );
+    bulk.bar_mut().unwrap().pick_source(&jobs, "d".into());
+    settle_all(&mut bulk);
+    bulk.bar_mut().unwrap().pick_copy_game("440".into());
+    backend.push("steam_copy_configs", Ok(json!({"succeeded":1,"failed":[]})));
+    bulk.apply(&jobs);
+    bulk.close();
+    assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
+    assert_eq!(
+        backend.calls("steam_copy_configs")[1],
+        r#"("d", "440", ["a"])"#
+    );
+}
+
+#[test]
+fn game_copy_cannot_target_itself_and_back_clears_the_draft() {
+    let backend = Arc::new(support::scripted("demo"));
+    let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+    let mut bulk = BulkEdit::new();
+    open_steam(&mut bulk, &PlatformRegistry::shipped());
+    bulk.toggle_account("only");
+    bulk.start_copy();
+    backend.push("steam_config_games", Err("error"));
+    bulk.bar_mut().unwrap().pick_source(&jobs, "other".into());
+    settle_all(&mut bulk);
+    assert!(bulk.bar().unwrap().copy().load_failed);
+    backend.push(
+        "steam_config_games",
+        Ok(json!([{"app_id":"730","name":"Game"}])),
+    );
+    bulk.bar_mut().unwrap().pick_source(&jobs, "only".into());
+    settle_all(&mut bulk);
+    bulk.bar_mut().unwrap().pick_copy_game("730".into());
+    bulk.apply(&jobs);
+    assert!(!bulk.is_busy());
+    bulk.escape();
+    assert_eq!(bulk.bar().unwrap().step(), BarStep::Select);
+    assert!(bulk.bar().unwrap().copy().source.is_empty());
+    assert!(backend.calls("steam_copy_configs").is_empty());
 }
 
 #[test]

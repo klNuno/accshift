@@ -171,6 +171,7 @@ impl AppModel {
             || !foreground
             || b.secure.render_suspended();
         let expanded = b.stores.settings().account_display.expanded_folders;
+        let search_notes = b.search_allowed();
         let _span = crate::bench::span("accounts");
         let (events, flow_events) = b.accounts.update(
             ctx,
@@ -179,11 +180,13 @@ impl AppModel {
             &b.nav.active_tab,
             expanded,
             grid_hidden,
+            search_notes,
             b.locale,
             Instant::now(),
         );
         self.apply_loading_events(ctx, events);
         self.apply_add_flow_events(flow_events);
+        self.finish_palette_switch();
     }
 
     /// Expired toasts go before drawing, and the next expiry wakes the UI.

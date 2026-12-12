@@ -124,6 +124,40 @@ fn backup(panel: &SettingsPanel, l: Locale) -> CardSpec {
     if !panel.backup.notice.is_empty() {
         items.push(Item::Hint(panel.backup.notice.clone(), panel.backup.error));
     }
+    if panel.backup.checking {
+        items.push(Item::Hint(t("app.loading"), false));
+    } else if let Some(rows) = &panel.backup.checks {
+        items.push(Item::Title(t("settings.restoreCheck")));
+        if rows.is_empty() {
+            items.push(Item::Hint(t("settings.restoreNoRefs"), false));
+        }
+        for row in rows {
+            items.push(Item::Hint(format!("{} · {}", row.title, row.detail), false));
+            if row.configure {
+                items.push(Item::Button {
+                    label: t("settings.platforms"),
+                    enabled: !busy,
+                    action: SettingsAction::ConfigureRestoredPlatform(row.title.clone()),
+                });
+            } else if let Some(id) = &row.open {
+                let label = accshift_app::text::Text::with(
+                    "settings.restoreOpen",
+                    [("platform", row.title.clone())],
+                )
+                .resolve(l);
+                items.push(Item::Button {
+                    label,
+                    enabled: !busy,
+                    action: SettingsAction::OpenRestoredPlatform(id.clone()),
+                });
+            }
+        }
+        items.push(Item::Button {
+            label: t("settings.restoreRefresh"),
+            enabled: !busy,
+            action: SettingsAction::CheckRestoredAccounts,
+        });
+    }
     CardSpec { wide: false, items }
 }
 

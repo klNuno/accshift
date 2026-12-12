@@ -20,7 +20,7 @@ mod handlers;
 use super::avatars::{ProfileSource, BATCH_SIZE};
 use super::loader::{
     AccountLoader, AddOutcome, AddTicket, BackgroundRefresh, LoadOptions, LoadTicket, LoaderHooks,
-    ProfileResults, RefreshTicket, RefreshWork, SwitchTicket,
+    ProfileResults, RefreshTicket, RefreshWork, SwitchReport, SwitchStatus, SwitchTicket,
 };
 use super::priming::VisiblePriming;
 use super::profile_cache::{CacheExpiry, CacheWrite, Fetched, ProfileCaches};
@@ -99,10 +99,6 @@ impl LoaderHooks for AdapterHooks<'_> {
         self.adapter.no_accounts_toast()
     }
 
-    fn load_error_toast(&self, message: &str) -> Option<Text> {
-        self.adapter.load_error_toast(message)
-    }
-
     fn switch_error_toast(&self, message: &str) -> Option<Text> {
         self.adapter.switch_error_toast(message)
     }
@@ -163,6 +159,11 @@ enum WarningJob {
 }
 
 type ProfileJob = Pending<(ProfileResults, Vec<CacheWrite>)>;
+type SwitchJob = (
+    SwitchTicket,
+    Arc<PlatformAdapter>,
+    Pending<BackendResult<()>>,
+);
 
 /// The account loader of the active tab and the jobs that feed it.
 pub struct AccountLoading {
@@ -171,7 +172,8 @@ pub struct AccountLoading {
     pub detected: DetectedPlatforms,
     caches: Arc<ProfileCaches>,
     loads: Vec<(LoadTicket, Pending<BackendResult<StartupSnapshot>>)>,
-    switches: Vec<(SwitchTicket, Pending<BackendResult<()>>)>,
+    switches: Vec<SwitchJob>,
+    last_switch: Option<SwitchReport>,
     switch_profiles: Vec<(
         PlatformAccount,
         Pending<Fetched<Option<PlatformProfileInfo>>>,
@@ -204,6 +206,7 @@ impl AccountLoading {
             caches,
             loads: Vec::new(),
             switches: Vec::new(),
+            last_switch: None,
             switch_profiles: Vec::new(),
             adds: Vec::new(),
             profiles: Vec::new(),
@@ -220,6 +223,18 @@ impl AccountLoading {
 
     pub fn caches(&self) -> &Arc<ProfileCaches> {
         &self.caches
+    }
+
+    /// A switch can outlive the grid that started it.
+    pub fn switching_platform(&self) -> Option<&str> {
+        self.switches
+            .first()
+            .map(|(ticket, _, _)| ticket.platform_name.as_str())
+    }
+
+    /// Last completed operation, including results delivered on another tab.
+    pub fn last_switch(&self) -> Option<&SwitchReport> {
+        self.last_switch.as_ref()
     }
 
     /// Always false: adapters are never loaded lazily here.
@@ -266,11 +281,14 @@ impl AccountLoading {
     }
 
     /// The tab changed: reset the loader, priming and deferred work, and point
-    /// the loader at `platform_id`'s adapter. Already running jobs stay queued.
+    /// the loader at `platform_id`'s adapter. Switches stay queued.
     pub fn switch_tab(&mut self, registry: &PlatformRegistry, platform_id: &str) {
         let adapter = registry.adapter(platform_id).map(|a| a.id().to_string());
         self.loader.set_adapter(adapter);
         self.loader.clear_for_platform_change();
+        // These profile fetches belong to the old adapter, unlike the switches
+        // themselves whose results still have to reach their callers.
+        self.switch_profiles.clear();
         self.priming.reset();
         self.deferred_background.clear();
         self.deferred_runs.clear();

@@ -73,14 +73,36 @@ pub fn fold_search_text(value: &str) -> String {
     out.to_lowercase()
 }
 
-/// Whether the id, username, display name or card note contains the
-/// query, folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountField {
+    DisplayName,
+    Username,
+    Id,
+    Note,
+}
+
+/// Shared by the grid and the command palette. The caller decides whether
+/// private notes are available.
+pub(crate) fn account_fields<'a>(
+    account: &'a PlatformAccount,
+    note: &'a str,
+) -> [(AccountField, &'a str); 4] {
+    [
+        (AccountField::DisplayName, &account.display_name),
+        (AccountField::Username, &account.username),
+        (AccountField::Id, &account.id),
+        (AccountField::Note, note),
+    ]
+}
+
 pub fn matches_search(account: &PlatformAccount, query: &str, note: &str) -> bool {
-    let q = fold_search_text(query);
-    fold_search_text(&account.id).contains(&q)
-        || fold_search_text(&account.username).contains(&q)
-        || fold_search_text(&account.display_name).contains(&q)
-        || fold_search_text(note).contains(&q)
+    matches_folded(account, &fold_search_text(query), note)
+}
+
+fn matches_folded(account: &PlatformAccount, query: &str, note: &str) -> bool {
+    account_fields(account, note)
+        .iter()
+        .any(|(_, text)| fold_search_text(text).contains(query))
 }
 
 /// Walks the platform's folder tree breadth first
@@ -280,6 +302,7 @@ pub struct PipelineInput<'a> {
     pub accounts: &'a [PlatformAccount],
     /// The account an add flow is setting up.
     pub pending_setup_account: Option<&'a PlatformAccount>,
+    pub search_notes: bool,
     /// Whether the root shows every folder as a section.
     pub expanded_folders: bool,
     pub active_tab: &'a str,
@@ -485,12 +508,17 @@ impl DisplayPipeline {
                 input.drag.moving(ItemKind::Account),
             );
         }
-        let query = crate::js::trim(&self.debounced_query).to_lowercase();
+        let query = fold_search_text(crate::js::trim(&self.debounced_query));
         input
             .accounts
             .iter()
             .filter(|account| {
-                matches_search(account, &query, input.stores.account_card_note(&account.id))
+                let note = if input.search_notes {
+                    input.stores.account_card_note(&account.id)
+                } else {
+                    ""
+                };
+                matches_folded(account, &query, note)
             })
             .map(|account| ItemRef::account(account.id.clone()))
             .collect()

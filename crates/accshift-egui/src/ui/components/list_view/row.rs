@@ -30,7 +30,9 @@ fn name_style(v: &Vars) -> TextStyle {
 pub(super) fn info_height(v: &Vars, a: Option<&AccountCardItem>) -> f32 {
     let name = 12.0 * v.line_height;
     let lines = a.map_or(0, |a| {
-        has_username(a) as usize + shows_last_login(a) as usize
+        has_username(a) as usize
+            + shows_last_login(a) as usize
+            + a.warning.as_ref().and_then(|w| w.session_label()).is_some() as usize
     });
     name + lines as f32 * 12.0
 }
@@ -318,6 +320,15 @@ pub(super) fn account_info(
         &name,
     );
     top += name_h;
+    if let Some(key) = a.warning.as_ref().and_then(|w| w.session_label()) {
+        text::paint(
+            painter,
+            Rect::from_min_size(pos2(left, top), vec2(room, 12.0)),
+            &translate(props.locale, key),
+            &meta_style(10.0, 600, v.fg),
+        );
+        top += 12.0;
+    }
     if show_username {
         text::paint(
             painter,

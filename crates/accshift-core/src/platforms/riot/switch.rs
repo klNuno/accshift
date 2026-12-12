@@ -212,6 +212,8 @@ pub(super) fn refuse_unrecorded_account(
 pub(super) enum SwitchWork {
     /// The target's session is live: restored, or kept and refreshed.
     Switched,
+    /// There is no session to restore. Only the login screen can open.
+    SignInRequired,
     /// The target is the current profile and the live session has tokens, but
     /// no identity check could say whose they are (client closed, local API
     /// down). Neither the live files nor the snapshot were touched.
@@ -269,6 +271,7 @@ pub(super) fn finish_switch(
         Ok(SwitchWork::KeptUnconfirmed) => {
             resolve_unconfirmed(app_handle, cfg, target_id, install_dir, product_id, io)
         }
+        Ok(SwitchWork::SignInRequired) => open_manual_login(io),
         work => {
             // Relaunch even when the work failed, so a failed switch never
             // leaves the client closed.
@@ -277,6 +280,11 @@ pub(super) fn finish_switch(
             relaunch_after_quit(work, || (io.launch)(launched))
         }
     }
+}
+
+fn open_manual_login(io: &SwitchIo) -> Result<(), String> {
+    (io.launch)(RIOT_CLIENT_PRODUCT)?;
+    Err(crate::platforms::RIOT_SIGN_IN_REQUIRED.into())
 }
 
 /// The current profile was re-selected over a session nobody could
@@ -329,6 +337,7 @@ fn resolve_unconfirmed(
     quit_for_switch(app_handle, io)?;
     let work = match switch_after_quit(app_handle, cfg, target_id, install_dir, Some(&identity)) {
         Ok(SwitchWork::Switched) => Ok(()),
+        Ok(SwitchWork::SignInRequired) => return open_manual_login(io),
         Ok(SwitchWork::KeptUnconfirmed) => Err(format!(
             "{RIOT_ACCOUNT_UNCONFIRMED}: the signed-in account could not be checked; nothing was changed."
         )),
@@ -479,5 +488,9 @@ pub(super) fn switch_after_quit(
         None,
     )?;
     config::save_config(app_handle, cfg)?;
-    Ok(SwitchWork::Switched)
+    Ok(if restored {
+        SwitchWork::Switched
+    } else {
+        SwitchWork::SignInRequired
+    })
 }

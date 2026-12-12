@@ -209,6 +209,17 @@ fn about(panel: &SettingsPanel, l: Locale) -> Vec<Item> {
     if !row.notice.is_empty() {
         items.push(Item::Hint(row.notice, row.error));
     }
+    if let Some(diagnostic) = panel.diagnostic {
+        items.push(Item::Title(tr(l, "settings.diagnostic")));
+        items.push(Item::Hint(diagnostic.preview(), false));
+        items.push(Item::Button {
+            label: tr(l, "settings.copyDiagnostic"),
+            enabled: true,
+            action: SettingsAction::CopyDiagnostic,
+        });
+    } else {
+        items.push(Item::Hint(tr(l, "settings.noDiagnostic"), false));
+    }
     items
 }
 

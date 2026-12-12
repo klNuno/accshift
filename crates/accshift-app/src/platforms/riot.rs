@@ -262,6 +262,7 @@ pub fn riot_context_menu_actions(
         MenuCommand::Task(PlatformTask::RiotCapture {
             profile_id: account.id.clone(),
             display_name: account.display_name.clone(),
+            verified_only: false,
         }),
     ));
     let mut forget = ForgetConfig::keys(

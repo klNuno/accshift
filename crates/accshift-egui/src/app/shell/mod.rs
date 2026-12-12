@@ -492,7 +492,7 @@ fn covers_panel(app: &AppModel, tour_open: bool, bulk_step: Option<BarStep>) -> 
     app.backup.restart_needed()
         || app.palette.is_some()
         || tour_open
-        || bulk_step == Some(BarStep::Settings)
+        || matches!(bulk_step, Some(BarStep::Settings | BarStep::Copy))
         || (dialogs.input_dialog().is_some() && app.input_mount.is_some())
         || (dialogs.confirm_dialog().is_some() && app.confirm_mount.is_some())
         || app

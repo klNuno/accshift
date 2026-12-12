@@ -70,16 +70,11 @@ impl Look {
             if lift { 1.04f32 } else { 1.0 },
             &T220,
         );
-        let blur_on = item.avatar.refreshing || st.confirm || item.switching;
+        let blur_on = item.avatar.refreshing || item.switching;
         let blur = anim::transition_bool(ctx, id.with("blur"), blur_on, &T300);
         st.blurring = blur_on || blur > 0.0;
-        // The initials blur while armed or switching, not while refreshing.
-        let text_blur = anim::transition_bool(
-            ctx,
-            id.with("text-blur"),
-            st.confirm || item.switching,
-            &T300,
-        );
+        // The initials blur while switching, not while refreshing.
+        let text_blur = anim::transition_bool(ctx, id.with("text-blur"), item.switching, &T300);
         Self {
             background,
             pose,

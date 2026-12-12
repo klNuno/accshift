@@ -97,7 +97,8 @@ pub(super) fn switch_and_launch_game(
             launch_options.to_string(),
             shutdown_mode.to_string(),
         )
-    })?)
+    })
+    .inspect_err(|error| backend.note_failure("steam", "switch", error))?)
 }
 
 /// Backs `Backend::steam_get_profile_info`.
@@ -157,6 +158,28 @@ pub(super) fn copy_game_settings(
             to_steam_id.to_string(),
             app_id.to_string(),
         )
+    });
+    backend.track_operation("game_settings_copy", Some(ids::STEAM), result)
+}
+
+pub(super) fn config_games(
+    backend: &RealBackend,
+    source: &str,
+) -> BackendResult<Vec<CopyableGame>> {
+    Ok(steam::bulk_edit::configs::games(
+        backend.ctx.clone(),
+        source,
+    )?)
+}
+
+pub(super) fn copy_configs(
+    backend: &RealBackend,
+    source: &str,
+    game: &str,
+    targets: &[String],
+) -> BackendResult<BulkEditResult> {
+    let result = locked(&backend.ctx, |ctx| {
+        steam::bulk_edit::configs::copy(ctx, source, game, targets)
     });
     backend.track_operation("game_settings_copy", Some(ids::STEAM), result)
 }

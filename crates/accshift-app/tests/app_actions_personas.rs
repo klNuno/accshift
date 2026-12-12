@@ -6,8 +6,8 @@ mod support;
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::actions::dialogs::AppDialogs;
 use accshift_app::actions::personas::{
-    persona_platforms, switch_steps, switch_to_persona_blocking, PersonaController,
-    PersonaPlatform, PersonaSwitch, PersonaSwitchFailure, PersonaSwitchResult,
+    persona_platforms, switch_steps, switch_to_persona_blocking, PersonaController, PersonaPlan,
+    PersonaPlatform, PersonaStep, PersonaSwitch, PersonaSwitchFailure, PersonaSwitchResult,
 };
 use accshift_app::actions::AppEffect;
 use accshift_app::jobs::Jobs;
@@ -36,6 +36,16 @@ fn persona(assignments: &[(&str, &str)]) -> Persona {
             })
             .collect(),
     }
+}
+
+fn plan(target: Persona) -> PersonaPlan {
+    let backend = support::mock("demo");
+    PersonaPlan::new(
+        &PlatformRegistry::shipped(),
+        RuntimeOs::Windows,
+        stores_of(&backend).settings(),
+        target,
+    )
 }
 
 fn steam_accounts(backend: &dyn Backend, registry: &PlatformRegistry) -> Vec<PlatformAccount> {
@@ -110,11 +120,25 @@ fn reports_the_switch_in_flight_until_every_platform_is_done() {
     let mut controller = PersonaController::new(&stores_of(backend.as_ref()));
     let target = persona(&[("steam", &account.id)]);
 
-    assert!(controller.start_switch(&jobs, &registry, &settings, target.clone(), false));
+    assert!(controller.start_switch(
+        &jobs,
+        &registry,
+        RuntimeOs::Windows,
+        &settings,
+        target.clone(),
+        false
+    ));
     assert!(controller.switching());
     assert_eq!(controller.switching_persona_id(), Some("persona-1"));
     // A second start while one runs is refused.
-    assert!(!controller.start_switch(&jobs, &registry, &settings, target, false));
+    assert!(!controller.start_switch(
+        &jobs,
+        &registry,
+        RuntimeOs::Windows,
+        &settings,
+        target,
+        false
+    ));
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let (done, result) = loop {
@@ -176,7 +200,8 @@ fn a_pin_lock_after_a_landed_platform_reports_and_stops() {
         result.failed,
         vec![PersonaSwitchFailure {
             platform_id: "riot".into(),
-            error: "pin_locked: locked".into()
+            error: "pin_locked: locked".into(),
+            status: PersonaStep::Locked,
         }]
     );
 }
@@ -220,6 +245,183 @@ fn keeps_the_assignment_of_a_platform_this_launch_did_not_load() {
 }
 
 #[test]
+fn disabled_persona_platforms_do_not_start_until_reenabled() {
+    let backend = Arc::new(support::scripted("demo"));
+    let registry = PlatformRegistry::shipped();
+    let stores = stores_of(backend.as_ref());
+    let mut settings = stores.settings().clone();
+    let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+    let mut controller = PersonaController::new(&stores);
+    let target = persona(&[("riot", "riot-2")]);
+    settings.enabled_platforms = vec!["steam".into()];
+    backend.clear_log();
+    assert!(!controller.start_switch(
+        &jobs,
+        &registry,
+        RuntimeOs::Windows,
+        &settings,
+        target.clone(),
+        false
+    ));
+    assert!(backend.calls("platform_switch_account").is_empty());
+    settings.enabled_platforms.push("riot".into());
+    assert!(controller.start_switch(
+        &jobs,
+        &registry,
+        RuntimeOs::Windows,
+        &settings,
+        target,
+        false
+    ));
+    drop(jobs);
+    assert_eq!(backend.calls("platform_switch_account").len(), 1);
+}
+
+#[test]
+fn persona_report_merges_a_single_retry_without_replaying_successes() {
+    let backend = Arc::new(support::scripted("demo"));
+    let registry = PlatformRegistry::shipped();
+    let stores = stores_of(backend.as_ref());
+    let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+    let mut controller = PersonaController::new(&stores);
+    let target = persona(&[
+        ("riot", "riot-2"),
+        ("steam", "76561198000000002"),
+        ("roblox", "1000000002"),
+    ]);
+    backend.push("platform_switch_account", Ok(Value::Null));
+    backend.push("platform_switch_account", Err("Steam is still running"));
+    backend.push("platform_switch_account", Ok(Value::Null));
+    let run = |ctl: &mut PersonaController, p| {
+        assert!(ctl.start_switch(
+            &jobs,
+            &registry,
+            RuntimeOs::Windows,
+            stores.settings(),
+            p,
+            false
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ctl.poll_switch().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    run(&mut controller, target.clone());
+    let statuses = |ctl: &PersonaController| {
+        target
+            .assignments
+            .iter()
+            .map(|a| ctl.status(&target.id, a).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        statuses(&controller),
+        [PersonaStep::Done, PersonaStep::Failed, PersonaStep::Done]
+    );
+    assert_eq!(backend.calls("platform_switch_account").len(), 3);
+    backend.clear_log();
+    run(&mut controller, persona(&[("steam", "76561198000000002")]));
+    let calls = backend.calls("platform_switch_account");
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains("steam"));
+    assert_eq!(statuses(&controller), [PersonaStep::Done; 3]);
+
+    // A manual Riot sign-in cannot be reported as a generic failure or success.
+    backend.push(
+        "platform_switch_account",
+        Err(accshift_core::platforms::RIOT_SIGN_IN_REQUIRED),
+    );
+    run(&mut controller, persona(&[("riot", "riot-2")]));
+    assert_eq!(statuses(&controller)[0], PersonaStep::SignInRequired);
+
+    // A new interrupted run must replace the old successes, including
+    // platforms never reached. A retry of Steam cannot also start Roblox.
+    backend.clear_log();
+    backend.push("platform_switch_account", Ok(Value::Null));
+    backend.push("platform_switch_account", Err("pin_locked: locked"));
+    run(&mut controller, target.clone());
+    assert_eq!(
+        statuses(&controller),
+        [
+            PersonaStep::Done,
+            PersonaStep::Locked,
+            PersonaStep::Unattempted
+        ]
+    );
+    assert_eq!(backend.calls("platform_switch_account").len(), 2);
+    backend.clear_log();
+    run(&mut controller, persona(&[("steam", "76561198000000002")]));
+    assert_eq!(
+        statuses(&controller),
+        [
+            PersonaStep::Done,
+            PersonaStep::Done,
+            PersonaStep::Unattempted
+        ]
+    );
+    assert_eq!(backend.calls("platform_switch_account").len(), 1);
+}
+
+#[test]
+fn persona_confirmation_names_disabled_platforms_and_never_approves_them() {
+    let backend = support::mock("demo");
+    let registry = PlatformRegistry::shipped();
+    let mut settings = stores_of(&backend).settings().clone();
+    settings.enabled_platforms = vec!["steam".into()];
+    let target = persona(&[("steam", "s1"), ("riot", "r1")]);
+    let plan = PersonaPlan::new(&registry, RuntimeOs::Windows, &settings, target.clone());
+    let mut switch = PersonaSwitch::new();
+    let mut dialogs = AppDialogs::new();
+    switch.handle_switch_persona(&mut dialogs, &registry, plan, false, false);
+    assert_eq!(
+        dialogs.confirm_dialog().unwrap().message,
+        Text::with(
+            "personas.switchConfirmSkipped",
+            [
+                ("name", "Main"),
+                ("platforms", "Steam"),
+                ("skipped", "Riot Games")
+            ]
+        )
+    );
+    let approved = switch
+        .confirm_settled(dialogs.pending_confirm().unwrap(), true)
+        .unwrap();
+    assert_eq!(approved.assignments, target.assignments[..1]);
+    settings.enabled_platforms = vec!["riot".into()];
+    assert!(
+        PersonaPlan::new(&registry, RuntimeOs::Windows, &settings, approved)
+            .persona
+            .assignments
+            .is_empty()
+    );
+    assert_eq!(target.assignments.len(), 2);
+}
+
+#[test]
+fn persona_pin_stop_keeps_earlier_failures_and_leaves_later_steps_unattempted() {
+    let backend = support::scripted("demo");
+    let registry = PlatformRegistry::shipped();
+    let settings = stores_of(&backend).settings().clone();
+    let steps = switch_steps(
+        &registry,
+        &persona(&[
+            ("steam", "missing"),
+            ("riot", "riot-2"),
+            ("roblox", "never"),
+        ]),
+    );
+    backend.push("platform_switch_account", Err("pin_locked: locked"));
+    let result = switch_to_persona_blocking(&backend, &steps, &settings)
+        .expect("a PIN interruption lost the preceding Steam failure");
+    assert_eq!(result.failed.len(), 2);
+    assert_eq!(result.failed[0].platform_id, "steam");
+    assert_eq!(result.failed[1].platform_id, "riot");
+    assert_eq!(backend.calls("platform_switch_account").len(), 1);
+}
+
+#[test]
 fn refuses_to_start_while_an_account_switch_is_running() {
     let backend = Arc::new(support::scripted("demo"));
     let registry = PlatformRegistry::shipped();
@@ -228,7 +430,14 @@ fn refuses_to_start_while_an_account_switch_is_running() {
     let mut controller = PersonaController::new(&stores_of(backend.as_ref()));
     backend.clear_log();
 
-    assert!(!controller.start_switch(&jobs, &registry, &settings, persona(&[]), true));
+    assert!(!controller.start_switch(
+        &jobs,
+        &registry,
+        RuntimeOs::Windows,
+        &settings,
+        persona(&[]),
+        true
+    ));
     assert!(!controller.switching());
     assert_eq!(controller.poll_switch(), None);
 }
@@ -243,6 +452,7 @@ fn a_persona_without_known_steps_does_not_start_a_job() {
     assert!(!controller.start_switch(
         &jobs,
         &registry,
+        RuntimeOs::Windows,
         stores.settings(),
         persona(&[("missing", "m1")]),
         false
@@ -258,7 +468,7 @@ fn a_persona_without_known_steps_shows_failure_instead_of_a_confirmation() {
     let effects = switch.handle_switch_persona(
         &mut dialogs,
         &PlatformRegistry::shipped(),
-        &persona(&[("missing", "m1")]),
+        plan(persona(&[("missing", "m1")])),
         false,
         false,
     );
@@ -279,7 +489,7 @@ fn persona_confirmation_counts_only_known_steps() {
     switch.handle_switch_persona(
         &mut dialogs,
         &PlatformRegistry::shipped(),
-        &persona(&[("steam", "s1"), ("missing", "m1")]),
+        plan(persona(&[("steam", "s1"), ("missing", "m1")])),
         false,
         false,
     );
@@ -289,7 +499,10 @@ fn persona_confirmation_counts_only_known_steps() {
             "personas.switchConfirmMessage",
             [
                 ("name", accshift_app::i18n::TranslationValue::from("Main")),
-                ("count", accshift_app::i18n::TranslationValue::from(1.0)),
+                (
+                    "platforms",
+                    accshift_app::i18n::TranslationValue::from("Steam")
+                ),
             ],
         )
     );
@@ -308,7 +521,14 @@ fn persona_telemetry_counts_only_known_steps_without_erasing_saved_assignments()
     });
     let jobs = Jobs::new(backend as Arc<dyn Backend>, 1, || {});
     let mut controller = PersonaController::new(&stores);
-    assert!(controller.start_switch(&jobs, &registry, stores.settings(), target.clone(), false));
+    assert!(controller.start_switch(
+        &jobs,
+        &registry,
+        RuntimeOs::Windows,
+        stores.settings(),
+        target.clone(),
+        false
+    ));
     let deadline = Instant::now() + Duration::from_secs(10);
     let (done, result) = loop {
         if let Some(done) = controller.poll_switch() {
@@ -419,7 +639,7 @@ fn does_nothing_without_a_confirmation() {
         .handle_switch_persona(
             &mut dialogs,
             &PlatformRegistry::shipped(),
-            &target,
+            plan(target.clone()),
             false,
             false
         )
@@ -431,7 +651,10 @@ fn does_nothing_without_a_confirmation() {
             "personas.switchConfirmMessage",
             [
                 ("name", accshift_app::i18n::TranslationValue::from("Main")),
-                ("count", accshift_app::i18n::TranslationValue::from(2.0))
+                (
+                    "platforms",
+                    accshift_app::i18n::TranslationValue::from("Steam, Riot Games")
+                )
             ]
         )
     );
@@ -446,14 +669,14 @@ fn does_nothing_without_a_confirmation() {
     switch.handle_switch_persona(
         &mut dialogs,
         &PlatformRegistry::shipped(),
-        &target,
+        plan(target.clone()),
         true,
         false,
     );
     switch.handle_switch_persona(
         &mut dialogs,
         &PlatformRegistry::shipped(),
-        &target,
+        plan(target.clone()),
         false,
         true,
     );
@@ -464,7 +687,7 @@ fn does_nothing_without_a_confirmation() {
     switch.handle_switch_persona(
         &mut dialogs,
         &PlatformRegistry::shipped(),
-        &target,
+        plan(target.clone()),
         false,
         false,
     );
@@ -490,7 +713,24 @@ fn toasts_success_total_failure_and_a_partial_switch_by_platform_name() {
     let fail = |id: &str| PersonaSwitchFailure {
         platform_id: id.into(),
         error: "x".into(),
+        status: PersonaStep::Failed,
     };
+
+    let retry = PersonaSwitch::finish_switch(
+        &persona(&[("steam", "s1")]),
+        Some(&PersonaSwitchResult {
+            succeeded: vec!["steam".into()],
+            failed: vec![],
+        }),
+        &platforms,
+    );
+    assert_eq!(
+        retry[1],
+        AppEffect::Toast(Toast::new(
+            Text::with("personas.stepDone", [("platform", "Steam")]),
+            ToastKind::Success,
+        ))
+    );
 
     let ok = PersonaSwitch::finish_switch(
         &target,

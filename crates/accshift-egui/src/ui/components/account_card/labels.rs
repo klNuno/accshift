@@ -89,6 +89,22 @@ fn paint_meta(card: &Card, painter: &Painter) {
     let content_w = card.content_w();
     let line = |y: f32, h: f32| Rect::from_min_size(pos2(content_left, y), vec2(content_w, h));
     let mut y = card.name_top() + lines.strut.height + META_TOP;
+    if let Some(key) = meta.session {
+        let label = accshift_app::i18n::translate(card.props.locale, key);
+        let style = meta_style(600, 10.0, v.fg).align(TextAlign::Center);
+        let width = text::measure(&card.ctx, &label, &style).unwrap_or_default();
+        let size = 10.0 * (content_w / width.max(1.0)).min(1.0);
+        let style = meta_style(600, size, v.fg)
+            .align(TextAlign::Center)
+            .nowrap(false);
+        text::paint(
+            painter,
+            card.follow(line(y, lines.meta.height)),
+            &label,
+            &style,
+        );
+        y += lines.meta.height + META_GAP;
+    }
     if meta.row() {
         let row_h = meta.row_height(lines);
         paint_username_row(card, painter, line(y, row_h));

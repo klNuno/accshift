@@ -74,16 +74,25 @@ function controller(io, log, language = "en") {
 const SETTINGS = { platform: "steam", accountId: "76561198000000001", accountName: "Alice" };
 
 describe("key press", () => {
-  test("opens the switch link through the OS handler and shows OK", async () => {
+  test("reports handoff without claiming the account changed", async () => {
     const io = fakeIo();
     const log = fakeLog();
     const key = fakeKey();
-    await controller(io, log).action.keyDown(key, SETTINGS);
+    const { action, timers } = controller(io, log);
+    await action.keyDown(key, SETTINGS);
     assert.deepEqual(io.calls, [
       ["rundll32.exe", "url.dll,FileProtocolHandler", "accshift://switch/steam/76561198000000001"],
     ]);
-    assert.deepEqual(key.events, [["ok"]]);
-    assert.deepEqual(log.lines, [["info", "switch link opened for steam"]]);
+    assert.deepEqual(key.events, [["title", "Request\nsent"]]);
+    assert.deepEqual(log.lines, [["info", "switch link requested for steam"]]);
+    timers[0][0]();
+    assert.deepEqual(key.events.at(-1), ["title", "Alice"]);
+  });
+
+  test("a failed Windows handler does not report a handoff", async () => {
+    const key = fakeKey();
+    await controller(fakeIo({ openExit: 1 }), fakeLog()).action.keyDown(key, SETTINGS);
+    assert.deepEqual(key.events, [["alert"]]);
   });
 
   test("never runs `accshift switch`: the GUI keeps the PIN and the CLI rules", async () => {
@@ -150,6 +159,98 @@ describe("key press", () => {
   test("open commands per OS", () => {
     assert.deepEqual(openCommand("darwin", "accshift://x"), { file: "open", args: ["accshift://x"] });
     assert.deepEqual(openCommand("linux", "accshift://x"), { file: "xdg-open", args: ["accshift://x"] });
+  });
+});
+
+describe("local switch result", () => {
+  const token = "ab".repeat(32);
+  function withResult(result, options) {
+    const io = fakeIo(options);
+    io.listenForResult = async () => ({ token, result: Promise.resolve(result), close() {} });
+    return io;
+  }
+
+  test("a Windows Steam confirmation alone earns a check, after handoff", async () => {
+    const key = fakeKey();
+    const io = withResult("confirmed");
+    const log = fakeLog();
+    const { action, timers } = controller(io, log);
+    await action.keyDown(key, SETTINGS);
+    assert.equal(io.calls[0][2], `accshift://switch/steam/${SETTINGS.accountId}?deck=${token}`);
+    assert.deepEqual(key.events, [["title", "Request\nsent"], ["title", "Alice"], ["ok"]]);
+    timers[0][0]();
+    assert.equal(key.events.length, 3);
+    assert.ok(!JSON.stringify(log.lines).includes(token));
+  });
+
+  for (const [result, title] of [
+    ["refused", "Declined"],
+    ["failed", "Failed"],
+    ["reconnect", "Sign in\nagain"],
+    ["unverified", "Login not\nverified"],
+  ]) {
+    test(`${result} never earns a check`, async () => {
+      const key = fakeKey();
+      const { action, timers } = controller(withResult(result), fakeLog());
+      await action.keyDown(key, SETTINGS);
+      assert.equal(key.events.some(([e]) => e === "ok"), false);
+      assert.equal(key.events.some(([e]) => e === "alert"), result !== "unverified");
+      assert.deepEqual(key.events.at(-1), ["title", title]);
+      timers[0][0]();
+      assert.deepEqual(key.events.at(-1), ["title", title]);
+      timers.at(-1)[0]();
+      assert.deepEqual(key.events.at(-1), ["title", "Alice"]);
+    });
+  }
+
+  test("a changed key ignores a late answer and an old restore timer", async () => {
+    const deferred = Promise.withResolvers();
+    const key = { ...fakeKey(), id: "key" };
+    const { action, timers } = controller(withResult(deferred.promise), fakeLog());
+    const press = action.keyDown(key, SETTINGS);
+    await new Promise(setImmediate);
+    await action.render({ ...key }, { accountName: "Bob" });
+    const events = [...key.events];
+    deferred.resolve("confirmed");
+    await press;
+    timers[0][0]();
+    assert.deepEqual(key.events, events);
+  });
+
+  test("a reply cannot confirm another platform or a failed opener", async () => {
+    const key = fakeKey();
+    await controller(withResult("confirmed"), fakeLog()).action.keyDown(key, { ...SETTINGS, platform: "riot" });
+    await controller(withResult("confirmed", { openExit: 1 }), fakeLog()).action.keyDown(key, SETTINGS);
+    assert.ok(!key.events.some(([e]) => e === "ok"));
+    assert.deepEqual(key.events.at(-1), ["alert"]);
+  });
+
+  test("a pipe failure falls back to the original link and a temporary handoff", async () => {
+    const key = fakeKey();
+    const io = fakeIo();
+    io.listenForResult = async () => { throw new Error("unavailable"); };
+    const { action, timers } = controller(io, fakeLog(), "fr");
+    await action.keyDown(key, SETTINGS);
+    assert.equal(io.calls[0][2], `accshift://switch/steam/${SETTINGS.accountId}`);
+    assert.deepEqual(key.events, [["title", "Demande\nenvoyée"]]);
+    action.forget(key);
+    timers[0][0]();
+    assert.equal(key.events.length, 1);
+  });
+
+  test("the previous press cannot check a key after its next press", async () => {
+    const key = fakeKey();
+    const first = Promise.withResolvers();
+    const io = withResult(first.promise);
+    const { action } = controller(io, fakeLog());
+    const prior = action.keyDown(key, SETTINGS);
+    await new Promise(setImmediate);
+    io.listenForResult = withResult("refused").listenForResult;
+    await action.keyDown(key, SETTINGS);
+    first.resolve("confirmed");
+    await prior;
+    assert.ok(!key.events.some(([e]) => e === "ok"));
+    assert.deepEqual(key.events.at(-1), ["title", "Declined"]);
   });
 });
 

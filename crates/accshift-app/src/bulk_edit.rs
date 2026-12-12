@@ -51,6 +51,7 @@ type ApplyJob = Pending<BackendResult<BulkEditResult>>;
 pub enum BulkEditOutcome {
     /// An apply ended: its result, or the error as one `all` failure.
     Applied(BulkEditResult),
+    Copied(BulkEditResult),
     /// The games of the launch option picker could not be read.
     GamesFailed(String),
 }
@@ -59,6 +60,27 @@ impl BulkEditOutcome {
     /// The toast the outcome shows.
     pub fn toast(&self) -> Toast {
         match self {
+            BulkEditOutcome::Copied(result) => {
+                if result.failed.is_empty() && result.succeeded > 0 {
+                    Toast::new(
+                        Text::with("bulkEdit.copied", [("count", result.succeeded as u64)]),
+                        ToastKind::Success,
+                    )
+                } else if result.succeeded > 0 {
+                    Toast::new(
+                        Text::with(
+                            "bulkEdit.copyPartial",
+                            [
+                                ("succeeded", result.succeeded as u64),
+                                ("failed", result.failed.len() as u64),
+                            ],
+                        ),
+                        ToastKind::Default,
+                    )
+                } else {
+                    Toast::new(Text::key("bulkEdit.copyFailed"), ToastKind::Error)
+                }
+            }
             BulkEditOutcome::Applied(result) => {
                 crate::actions::dialogs::bulk_edit_result_toast(&PlatformBulkEditResult {
                     succeeded: result.succeeded as usize,
@@ -83,7 +105,7 @@ pub struct BulkEdit {
     bar: Option<BulkEditBar>,
     /// Applies still writing after their bar closed: their result still
     /// needs its toast.
-    detached: Vec<ApplyJob>,
+    detached: Vec<(BarStep, ApplyJob)>,
     paint: Paint,
     eat_next_click: bool,
 }
@@ -150,8 +172,17 @@ impl BulkEdit {
         self.bar = Some(BulkEditBar::new());
     }
 
+    fn selecting(&self) -> bool {
+        self.bar
+            .as_ref()
+            .is_none_or(|bar| bar.step == BarStep::Select)
+    }
+
     /// Selects or deselects one account.
     pub fn toggle_account(&mut self, account_id: &str) {
+        if !self.selecting() {
+            return;
+        }
         let selected = self.is_selected(account_id);
         self.set_selected(account_id, !selected);
     }
@@ -160,6 +191,9 @@ impl BulkEdit {
     /// platform. `visible_ids` is what the user can see, never off-screen
     /// accounts.
     pub fn select_all(&mut self, visible_ids: &[String]) {
+        if !self.selecting() {
+            return;
+        }
         for id in visible_ids {
             self.set_selected(id, true);
         }
@@ -167,6 +201,9 @@ impl BulkEdit {
 
     /// Clears the selection, across folders.
     pub fn deselect_all(&mut self) {
+        if !self.selecting() {
+            return;
+        }
         self.selected.clear();
     }
 
@@ -174,8 +211,10 @@ impl BulkEdit {
     /// flight keeps running and [`Self::poll`] still reports it.
     pub fn close(&mut self) {
         self.platform_id = None;
-        if let Some(job) = self.bar.take().and_then(|mut bar| bar.apply_pending.take()) {
-            self.detached.push(job);
+        if let Some(bar) = self.bar.take() {
+            if let Some(job) = bar.apply_pending {
+                self.detached.push((bar.step, job));
+            }
         }
         self.selected.clear();
         self.paint = Paint::default();
@@ -191,7 +230,7 @@ impl BulkEdit {
         card_id: Option<&str>,
         pos: (f32, f32),
     ) -> bool {
-        if !self.is_open() || !primary {
+        if !self.is_open() || !self.selecting() || !primary {
             return false;
         }
         let Some(account_id) = card_id.filter(|id| !id.is_empty()) else {
@@ -263,6 +302,16 @@ impl BulkEdit {
         }
     }
 
+    pub fn start_copy(&mut self) {
+        if self.platform_id() != Some("steam") || self.selected.is_empty() || self.is_busy() {
+            return;
+        }
+        if let Some(bar) = &mut self.bar {
+            bar.step = BarStep::Copy;
+            bar.color_menu_open = false;
+        }
+    }
+
     /// The bar's "Apply": [`BulkEditBar::apply`] with the selection.
     pub fn apply(&mut self, jobs: &Jobs) {
         let selected = self.selected.clone();
@@ -286,20 +335,34 @@ impl BulkEdit {
     pub fn poll(&mut self) -> Vec<BulkEditOutcome> {
         let mut outcomes = Vec::new();
         let mut waiting = Vec::new();
-        for mut job in std::mem::take(&mut self.detached) {
-            match apply_poll(&mut job) {
-                Some(result) => outcomes.push(BulkEditOutcome::Applied(result)),
-                None => waiting.push(job),
+        for (step, mut job) in std::mem::take(&mut self.detached) {
+            match apply_poll(&mut job, step) {
+                Some(outcome) => outcomes.push(outcome),
+                None => waiting.push((step, job)),
             }
         }
         self.detached = waiting;
         if let Some(bar) = self.bar.as_mut() {
             let from_bar = bar.poll();
-            if from_bar
-                .iter()
-                .any(|outcome| matches!(outcome, BulkEditOutcome::Applied(_)))
-            {
-                self.close();
+            for outcome in &from_bar {
+                match outcome {
+                    BulkEditOutcome::Copied(result) if !result.failed.is_empty() => {
+                        // Only failed destinations remain selected for a retry.
+                        if !result
+                            .failed
+                            .iter()
+                            .any(|failure| failure.steam_id == "all")
+                        {
+                            self.selected.retain(|id| {
+                                result.failed.iter().any(|failure| failure.steam_id == *id)
+                            });
+                        }
+                        bar.back();
+                    }
+                    BulkEditOutcome::Applied(_) | BulkEditOutcome::Copied(_) => self.close(),
+                    BulkEditOutcome::GamesFailed(_) => continue,
+                }
+                break;
             }
             outcomes.extend(from_bar);
         }
@@ -355,7 +418,7 @@ impl TriState {
     }
 }
 
-/// The bar's two steps.
+/// The selection toolbar and its two dialogs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BarStep {
     /// The bottom bar with the selection tools.
@@ -363,6 +426,8 @@ pub enum BarStep {
     Select,
     /// The settings dialog.
     Settings,
+    /// Copy one game's preferences from a source to the selection.
+    Copy,
 }
 
 /// One launch option row: a game and the options it gets.
@@ -372,10 +437,31 @@ pub struct LaunchOptionDraft {
     pub value: String,
 }
 
+/// The source and its game list live apart from the launch options draft.
+#[derive(Debug, Default)]
+pub struct GameCopy {
+    pub source: String,
+    pub game: String,
+    pub games: Vec<CopyableGame>,
+    pending: Option<Pending<BackendResult<Vec<CopyableGame>>>>,
+    pub load_failed: bool,
+}
+
+impl GameCopy {
+    pub fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.source.is_empty() && self.games.iter().any(|g| g.app_id == self.game)
+    }
+}
+
 /// The state of the bulk edit bar and its settings dialog.
 #[derive(Debug, Default)]
 pub struct BulkEditBar {
     step: BarStep,
+    copy: GameCopy,
     color_menu_open: bool,
     pub news_popup: TriState,
     pub do_not_disturb: TriState,
@@ -421,7 +507,7 @@ impl BulkEditBar {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.games_loading() || self.applying()
+        self.games_loading() || self.copy.loading() || self.applying()
     }
 
     /// `bulkEdit.selected { count }`, in the bar and the dialog header.
@@ -493,8 +579,37 @@ impl BulkEditBar {
         }
     }
 
+    pub fn copy(&self) -> &GameCopy {
+        &self.copy
+    }
+
+    pub fn pick_source(&mut self, jobs: &Jobs, source: String) {
+        if self.step != BarStep::Copy || self.applying() || source.is_empty() {
+            return;
+        }
+        // Dropping the previous receiver makes late results harmless.
+        self.copy = GameCopy {
+            source: source.clone(),
+            pending: Some(jobs.run(move |backend| backend.steam_config_games(&source))),
+            ..GameCopy::default()
+        };
+    }
+
+    pub fn pick_copy_game(&mut self, game: String) {
+        if self.step == BarStep::Copy
+            && !self.applying()
+            && self.copy.games.iter().any(|g| g.app_id == game)
+        {
+            self.copy.game = game;
+        }
+    }
+
     /// Back to the selection (the overlay click and the Back button).
     pub fn back(&mut self) {
+        if self.applying() {
+            return;
+        }
+        self.copy = GameCopy::default();
         self.step = BarStep::Select;
     }
 
@@ -546,6 +661,24 @@ impl BulkEditBar {
         if selected_ids.is_empty() || self.apply_pending.is_some() {
             return;
         }
+        if self.step == BarStep::Copy {
+            if !self.copy.ready() {
+                return;
+            }
+            let source = self.copy.source.clone();
+            let game = self.copy.game.clone();
+            let targets: Vec<_> = selected_ids
+                .iter()
+                .filter(|id| **id != source)
+                .cloned()
+                .collect();
+            if targets.is_empty() {
+                return;
+            }
+            self.apply_pending =
+                Some(jobs.run(move |backend| backend.steam_copy_configs(&source, &game, &targets)));
+            return;
+        }
         let request = self.request(selected_ids);
         self.apply_pending = Some(jobs.run(move |backend| steam_api::bulk_edit(backend, request)));
     }
@@ -557,8 +690,8 @@ impl BulkEditBar {
             self.color_menu_open = false;
             return false;
         }
-        if self.step == BarStep::Settings {
-            self.step = BarStep::Select;
+        if self.step != BarStep::Select {
+            self.back();
             return false;
         }
         true
@@ -567,6 +700,19 @@ impl BulkEditBar {
     /// Applies finished jobs: a failed games load, then the apply result.
     pub fn poll(&mut self) -> Vec<BulkEditOutcome> {
         let mut outcomes = Vec::new();
+        if let Some(pending) = &mut self.copy.pending {
+            match pending.poll() {
+                Poll::Waiting => (),
+                Poll::Ready(Ok(games)) => {
+                    self.copy.games = games;
+                    self.copy.pending = None;
+                }
+                Poll::Gone | Poll::Ready(Err(_)) => {
+                    self.copy.load_failed = true;
+                    self.copy.pending = None;
+                }
+            }
+        }
         if let Some(pending) = self.games_pending.as_mut() {
             let failure = match pending.poll() {
                 Poll::Waiting => None,
@@ -584,9 +730,9 @@ impl BulkEditBar {
             }
         }
         if let Some(job) = self.apply_pending.as_mut() {
-            if let Some(result) = apply_poll(job) {
+            if let Some(outcome) = apply_poll(job, self.step) {
                 self.apply_pending = None;
-                outcomes.push(BulkEditOutcome::Applied(result));
+                outcomes.push(outcome);
             }
         }
         outcomes
@@ -594,13 +740,18 @@ impl BulkEditBar {
 }
 
 /// The apply result once its job ended, the error as one `all` failure.
-fn apply_poll(job: &mut ApplyJob) -> Option<BulkEditResult> {
-    match job.poll() {
-        Poll::Waiting => None,
-        Poll::Ready(Ok(result)) => Some(result),
-        Poll::Ready(Err(error)) => Some(failed_everywhere(error.message)),
-        Poll::Gone => Some(failed_everywhere("Bulk edit stopped".to_string())),
-    }
+fn apply_poll(job: &mut ApplyJob, step: BarStep) -> Option<BulkEditOutcome> {
+    let result = match job.poll() {
+        Poll::Waiting => return None,
+        Poll::Ready(Ok(result)) => result,
+        Poll::Ready(Err(error)) => failed_everywhere(error.message),
+        Poll::Gone => failed_everywhere("Bulk edit stopped".to_string()),
+    };
+    Some(if step == BarStep::Copy {
+        BulkEditOutcome::Copied(result)
+    } else {
+        BulkEditOutcome::Applied(result)
+    })
 }
 
 fn failed_everywhere(error: String) -> BulkEditResult {

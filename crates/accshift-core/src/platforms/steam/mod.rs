@@ -13,6 +13,7 @@ pub mod profile;
 pub mod session;
 pub mod switch_params;
 pub mod vdf;
+pub mod verification;
 
 mod api_key;
 mod install;
@@ -111,13 +112,12 @@ fn error_text(error: impl std::fmt::Display) -> String {
     format!("<error:{error}>")
 }
 
-/// Log the state a switch starts from and return loginusers.vdf's current
-/// account, which the caller may still need.
+/// Log the state a switch starts from.
 fn log_switch_requested(
     app_handle: &dyn AppContext,
     steam_path: &Path,
     request: &SwitchRequest<'_>,
-) -> Result<String, crate::error::AppError> {
+) {
     let current = accounts::get_current_account_name(steam_path);
     let auto_login_user = os::get_auto_login_user().unwrap_or_else(error_text);
     let current_from_file = match &current {
@@ -130,7 +130,6 @@ fn log_switch_requested(
         &format!("{} requested", request.action),
         build_switch_state_details(&auto_login_user, &current_from_file, request),
     );
-    current
 }
 
 /// Last sign-in time (Unix s) of each Steam id in `loginusers.vdf`. No Steam
@@ -231,6 +230,29 @@ pub fn get_current_account(app_handle: AppCtx) -> Result<String, PlatformError> 
         .map_err(|e| log_platform_failure(&app_handle, "steam.get_current_account", e.into()))
 }
 
+fn live_session_url(
+    target: &accounts::SwitchTarget,
+    params: &SteamSwitchParams,
+    game: Option<&str>,
+    active: impl FnOnce() -> Option<u32>,
+) -> Option<String> {
+    if params.force_restart
+        || params.run_as_admin
+        || params.force_kill()
+        || !params.launch_options.trim().is_empty()
+        || params.mode.is_some()
+    {
+        return None;
+    }
+    if active()? != target.account_id {
+        return None;
+    }
+    Some(match game {
+        Some(app_id) => format!("steam://rungameid/{app_id}"),
+        None => "steam://open/main".into(),
+    })
+}
+
 pub fn switch_account_and_launch_game(
     app_handle: AppCtx,
     username: String,
@@ -244,29 +266,25 @@ pub fn switch_account_and_launch_game(
         return Err("Invalid app id".into());
     }
     let steam_path = resolve_steam_path(&app_handle)?;
+    let target = accounts::resolve_target(&steam_path, &username, None)?;
+    let params = SteamSwitchParams {
+        run_as_admin,
+        launch_options,
+        shutdown_mode: Some(shutdown_mode),
+        ..Default::default()
+    };
     let request = SwitchRequest {
         source: "steam.switch_account_and_launch_game",
         action: "Steam switch+launch",
         username: &username,
         run_as_admin,
-        launch_options: &launch_options,
+        launch_options: &params.launch_options,
     };
-    // The already_on_target check below wants the same MostRecent entry the
-    // log line reports, so it is read once and shared.
-    let current_result = log_switch_requested(&app_handle, &steam_path, &request);
-
-    // The UI routes every "run game as X" through this function; whether
-    // a switch is actually needed is decided here, against live state, not
-    // from cached UI state. loginusers.vdf's MostRecent is written by Steam
-    // itself at login, so it tracks the real session more reliably than the
-    // autologin registry value (which is just our own last write). When Steam
-    // is already running with the target account logged in, a restart would
-    // only cost the user their session. Hand the launch to the running
-    // client instead.
-    let already_on_target = accounts::is_steam_running()
-        && matches!(&current_result, Ok(current) if current.eq_ignore_ascii_case(&username));
-    if already_on_target {
-        return match os::open_url(&format!("steam://rungameid/{app_id}")) {
+    log_switch_requested(&app_handle, &steam_path, &request);
+    if let Some(url) = live_session_url(&target, &params, Some(&app_id), || {
+        session::active_account_id(&steam_path)
+    }) {
+        return match os::open_url(&url) {
             Ok(()) => {
                 log_platform_info(
                     &app_handle,
@@ -284,13 +302,13 @@ pub fn switch_account_and_launch_game(
         };
     }
 
-    let force_kill = shutdown_mode == "force";
+    let force_kill = params.force_kill();
     let result = accounts::switch_account_and_launch_game(
         &steam_path,
-        &username,
+        &target.account_name,
         &app_id,
         run_as_admin,
-        &launch_options,
+        &params.launch_options,
         force_kill,
     );
     log_switch_outcome(
@@ -320,7 +338,7 @@ fn log_switch_outcome(
         Ok(()) => log_platform_info(
             app_handle,
             request.source,
-            &format!("{} completed", request.action),
+            &format!("{} launch requested; sign-in not verified", request.action),
             &post_state,
         ),
         Err(error) => log_platform_error(
@@ -547,59 +565,56 @@ impl PlatformService for SteamService {
             run_as_admin,
             launch_options,
         };
-        let _ = log_switch_requested(&app, &steam_path, &request);
+        log_switch_requested(&app, &steam_path, &request);
+        // A name-only switch can still use Steam's normal login flow
+        // when there is no local identity to confirm. Mode switches
+        // validate their target together with the persona config below.
+        let target = match (params.mode.as_deref(), params.steam_id.as_deref()) {
+            (Some("online" | "invisible"), _) => None,
+            (Some(_), _) => return Err("Invalid mode".into()),
+            (None, None) if launch_options.trim().is_empty() => {
+                accounts::resolve_target(&steam_path, account_id, None).ok()
+            }
+            // Even a switch without an explicit game can carry -applaunch.
+            (None, id) => Some(accounts::resolve_target(&steam_path, account_id, id)?),
+        };
+        if let Some(url) = target.as_ref().and_then(|target| {
+            live_session_url(target, &params, None, || {
+                session::active_account_id(&steam_path)
+            })
+        }) {
+            // No new login is expected: do not supersede or start a watch.
+            return log_switch_outcome(
+                &app,
+                &steam_path,
+                &request,
+                os::open_url(&url).map_err(Into::into),
+            );
+        }
         // Read before the switch: the post-switch check compares against it.
         let before = session::read_entry(&steam_path, account_id);
 
-        // Optional persona mode (CLI --invisible/--online, GUI context menu).
-        // When absent the switch leaves the account's persona state untouched.
-        let mode = params.mode.as_deref().unwrap_or("");
-        if !mode.is_empty() && !["online", "invisible"].contains(&mode) {
-            return Err("Invalid mode".into());
-        }
         // Taken before Steam is touched: a watch still reading for the
         // previous target would read this switch's login.
         let watch = crate::platforms::session_marks::supersede_watch(&app, "steam");
 
-        let result = if mode.is_empty() {
-            accounts::switch_account(
+        let result = if let Some(mode) = params.mode.as_deref() {
+            // A CLI request can omit the ID. Resolve it from the login name.
+            accounts::switch_account_mode(
                 &steam_path,
                 account_id,
+                params.steam_id.as_deref().unwrap_or_default(),
+                mode,
                 run_as_admin,
                 launch_options,
                 force_kill,
             )
         } else {
-            // Persona state lives in userdata/<account_id>/, keyed by steam
-            // id. Callers that already know it pass it in params (the GUI
-            // context menu does); otherwise resolve it from loginusers.vdf.
-            // Unknown id → plain switch. Two entries can share the same
-            // account_name (deleted/recreated account, hand-edited VDF); the
-            // accounts Vec's relative order for ties comes from HashMap
-            // iteration, not something we control, so pick the lowest
-            // steam_id deterministically instead of the first match (which
-            // would otherwise vary run to run).
-            let steam_id = params
-                .steam_id
-                .clone()
-                .filter(|id| validate_steam_id(id).is_ok())
-                .or_else(|| {
-                    accounts::get_accounts_snapshot(&steam_path)
-                        .ok()
-                        .and_then(|(accounts, _)| {
-                            accounts
-                                .into_iter()
-                                .filter(|a| a.account_name == account_id)
-                                .min_by(|a, b| a.steam_id.cmp(&b.steam_id))
-                                .map(|a| a.steam_id)
-                        })
-                })
-                .unwrap_or_default();
-            accounts::switch_account_mode(
+            accounts::switch_account(
                 &steam_path,
-                account_id,
-                &steam_id,
-                mode,
+                target
+                    .as_ref()
+                    .map_or(account_id, |t| t.account_name.as_str()),
                 run_as_admin,
                 launch_options,
                 force_kill,

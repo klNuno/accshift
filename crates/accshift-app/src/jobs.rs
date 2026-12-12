@@ -7,6 +7,7 @@
 //! runtime: every backend method blocks, so threads are the whole story.
 
 use crate::backend::Backend;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -25,7 +26,7 @@ pub struct Jobs {
 
 impl Jobs {
     /// `threads` workers (at least one) serving `backend`. `wake` runs on a
-    /// worker thread after each result is delivered.
+    /// worker thread after a result is delivered or a call panics.
     pub fn new(
         backend: Arc<dyn Backend>,
         threads: usize,
@@ -44,13 +45,9 @@ impl Jobs {
                         // while running it.
                         let next = tasks.lock().map(|rx| rx.recv());
                         match next {
-                            // A panicking call drops its sender, so its
-                            // Pending reads Gone; the worker lives on.
+                            // Keep the worker alive even if the wake callback panics.
                             Ok(Ok(task)) => {
-                                let _ =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        task(backend.as_ref())
-                                    }));
+                                let _ = catch_unwind(AssertUnwindSafe(|| task(backend.as_ref())));
                             }
                             _ => break,
                         }
@@ -81,10 +78,16 @@ impl Jobs {
         let (tx, rx) = mpsc::channel();
         let wake = Arc::clone(&self.wake);
         let task: Task = Box::new(move |backend| {
-            // A dropped Pending means nobody waits for this result any more.
-            if tx.send(call(backend)).is_ok() {
-                wake();
+            match catch_unwind(AssertUnwindSafe(|| call(backend))) {
+                Ok(value) => {
+                    if tx.send(value).is_err() {
+                        return; // The UI dropped its Pending.
+                    }
+                }
+                // Disconnect before waking so the next frame sees Gone.
+                Err(_) => drop(tx),
             }
+            wake();
         });
         if let Some(queue) = &self.queue {
             // Workers only stop once the queue is dropped, in Drop.

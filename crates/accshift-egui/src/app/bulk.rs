@@ -20,6 +20,7 @@ fn apply_bar_event(bar: &mut BulkEditBar, event: BulkEvent) {
         BulkEvent::CycleDoNotDisturb => {
             bar.do_not_disturb = bar.do_not_disturb.cycle();
         }
+        BulkEvent::CopyGame(id) => bar.pick_copy_game(id),
         BulkEvent::Game(app_id) => bar.selected_game_id = app_id,
         BulkEvent::LaunchInput(value) => bar.launch_option_input = value,
         BulkEvent::AddLaunchOption => bar.add_launch_option(),
@@ -127,6 +128,14 @@ impl AppModel {
                 let ids = b.bulk.selected_ids().to_vec();
                 let effects = card_actions::apply_bulk_edit_card_color(&mut b.stores, &ids, &color);
                 self.apply_effects(ctx, effects);
+            }
+            BulkEvent::CopySettings => b.bulk.start_copy(),
+            BulkEvent::Source(id) => {
+                if b.accounts.loading.loader.account(&id).is_some() {
+                    if let Some(bar) = b.bulk.bar_mut() {
+                        bar.pick_source(&self.jobs, id);
+                    }
+                }
             }
             BulkEvent::Close => b.bulk.close(),
             BulkEvent::Next => b.bulk.go_to_settings(&self.jobs),

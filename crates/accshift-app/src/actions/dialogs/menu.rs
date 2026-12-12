@@ -373,16 +373,26 @@ impl AppDialogs {
                 text: value.clone(),
                 label: label.clone(),
             }),
-            MenuCommand::Confirm(request) => self.open_confirm(
-                ConfirmDialogState {
-                    title: request.title.clone(),
-                    message: request.message.clone(),
-                    confirm_label: request.confirm_label.clone(),
-                    confirm_color: String::new(),
-                    purpose: ConfirmPurpose::PlatformTask(request.on_confirm.clone()),
-                },
-                effects,
-            ),
+            MenuCommand::RobloxReconnect(id) => {
+                effects.push(AppEffect::RobloxReconnect(id.clone()))
+            }
+            MenuCommand::RiotReconnect(request) | MenuCommand::Confirm(request) => {
+                if matches!(command, MenuCommand::RiotReconnect(_)) {
+                    effects.push(AppEffect::RunPlatformTask(
+                        crate::menu::PlatformTask::RiotOpenClient,
+                    ));
+                }
+                self.open_confirm(
+                    ConfirmDialogState {
+                        title: request.title.clone(),
+                        message: request.message.clone(),
+                        confirm_label: request.confirm_label.clone(),
+                        confirm_color: String::new(),
+                        purpose: ConfirmPurpose::PlatformTask(request.on_confirm.clone()),
+                    },
+                    effects,
+                )
+            }
             MenuCommand::Input(request) => {
                 self.input_dialog = Some(InputDialogState::new(
                     request.title.clone(),

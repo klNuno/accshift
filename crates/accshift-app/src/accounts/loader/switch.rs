@@ -2,6 +2,84 @@
 
 use super::*;
 
+impl SwitchTicket {
+    fn report(
+        &self,
+        result: Result<(), BackendError>,
+        hooks: &dyn LoaderHooks,
+        applied: bool,
+    ) -> SwitchReport {
+        let label = [
+            &self.account.display_name,
+            &self.account.username,
+            &self.account.id,
+        ]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .unwrap_or(&self.account.id);
+        let target = [
+            ("platform", self.platform_name.as_str()),
+            ("account", label.as_str()),
+        ];
+        let (status, feedback) = match result {
+            Ok(()) => (
+                SwitchStatus::Switched,
+                Some(Toast::new(
+                    Text::with("toast.deepLinkSwitched", target),
+                    ToastKind::Success,
+                )),
+            ),
+            Err(error) if error.is_pin_locked() => (SwitchStatus::Locked, None),
+            Err(error)
+                if self.platform_id == "riot"
+                    && error.message == accshift_core::platforms::RIOT_SIGN_IN_REQUIRED =>
+            {
+                (
+                    SwitchStatus::SignInRequired,
+                    Some(Toast::new(
+                        Text::with("riot.switchSignInRequired", [("account", label.as_str())]),
+                        ToastKind::Info,
+                    )),
+                )
+            }
+            Err(error) => {
+                let account = [("account", label.as_str())];
+                let text = match (self.platform_id.as_str(), error.message.as_str()) {
+                    ("steam", "Steam is still running") => {
+                        Text::with("toast.switchSteamRunning", account)
+                    }
+                    ("steam", "Steam is running as administrator") => {
+                        Text::with("toast.switchSteamAdmin", account)
+                    }
+                    _ => hooks.switch_error_toast(&error.message).unwrap_or_else(|| {
+                        let reason = accshift_core::diagnostics::sanitize_log_text(&error.message);
+                        Text::with(
+                            "toast.switchTargetFailed",
+                            [
+                                ("platform", self.platform_name.as_str()),
+                                ("account", label.as_str()),
+                                ("error", reason.as_str()),
+                            ],
+                        )
+                    }),
+                };
+                (
+                    SwitchStatus::Failed(error),
+                    Some(Toast::new(text, ToastKind::Error)),
+                )
+            }
+        };
+        SwitchReport {
+            switch_id: self.switch_id,
+            platform_id: self.platform_id.clone(),
+            account_id: self.account.id.clone(),
+            status,
+            feedback,
+            applied,
+        }
+    }
+}
+
 impl AccountLoader {
     /// Starts a switch: `None` when a switch already runs or there is no
     /// adapter. The caller runs the switch on the job pool.
@@ -14,43 +92,47 @@ impl AccountLoader {
         let previous_account_id = self.current_account_id().map(str::to_string);
         self.switching = true;
         self.switching_account_id = Some(account.id.clone());
-        self.error = None;
         Some(SwitchTicket {
             switch_id: self.latest_switch_id,
+            platform_name: platform_id.clone(),
             account: account.clone(),
             previous_account_id,
             platform_id,
         })
     }
 
-    /// Lands a switch.
+    /// Commit the report even when the ticket no longer owns the grid.
     pub fn finish_switch(
         &mut self,
         ticket: &SwitchTicket,
         result: Result<(), BackendError>,
         hooks: &dyn LoaderHooks,
     ) -> SwitchOutcome {
-        let mut outcome = SwitchOutcome::default();
-        if ticket.switch_id != self.latest_switch_id {
+        let applied = self.active_switch_id() == Some(ticket.switch_id)
+            && self.adapter_id.as_ref() == Some(&ticket.platform_id);
+        let mut outcome = SwitchOutcome {
+            report: ticket.report(result, hooks, applied),
+            cs2_check: None,
+            fetch_profile: None,
+        };
+        if !applied {
             return outcome;
         }
+        self.switching = false;
+        self.switching_account_id = None;
         let account = &ticket.account;
-        match result {
-            Ok(()) => {
-                outcome.succeeded = true;
-                // A load in flight read the current account before this
-                // switch landed: the epoch keeps it from clobbering ours.
+        match outcome.report.status {
+            SwitchStatus::Switched => {
                 self.current_account_epoch += 1;
                 self.current_account = account.id.clone();
                 if let Some(sessions) = hooks.session_warning_states() {
                     self.replace_warning_states(sessions);
                 }
                 if ticket.platform_id == "steam" {
-                    if let Some(previous) = &ticket.previous_account_id {
-                        if previous != &account.id {
-                            outcome.cs2_check = Some(previous.clone());
-                        }
-                    }
+                    outcome.cs2_check = ticket
+                        .previous_account_id
+                        .clone()
+                        .filter(|id| id != &account.id);
                 }
                 if hooks.has_profile_info() {
                     self.avatars.update_state(
@@ -63,24 +145,18 @@ impl AccountLoader {
                     outcome.fetch_profile = Some(account.clone());
                 }
             }
-            Err(error) => {
-                // Refused for want of the PIN: the lock screen is up, nothing
-                // failed that a toast could explain.
-                if !error.is_pin_locked() {
-                    let message = error.message;
-                    self.error = Some(message.clone());
-                    let text = hooks
-                        .switch_error_toast(&message)
-                        .unwrap_or_else(|| Text::key("toast.switchFailed"));
-                    outcome.toasts.push(Toast::new(text, ToastKind::Error));
-                    if let Some(cached) = hooks.cached_warning_states() {
-                        self.replace_warning_states(cached);
-                    }
+            SwitchStatus::SignInRequired => {
+                // The old session has been cleared, the new one isn't saved.
+                self.current_account_epoch += 1;
+                self.current_account.clear();
+            }
+            SwitchStatus::Failed(_) => {
+                if let Some(cached) = hooks.cached_warning_states() {
+                    self.replace_warning_states(cached);
                 }
             }
+            SwitchStatus::Locked => {}
         }
-        self.switching = false;
-        self.switching_account_id = None;
         outcome
     }
 

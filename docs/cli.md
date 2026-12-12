@@ -37,7 +37,7 @@ accshift folders <platform>      # folder tree with ids and account counts
 accshift current [platform]      # account signed in on each platform
 accshift search <query>          # accounts on every platform by name or note
 accshift personas                # personas saved in the app
-accshift persona <name-or-id>    # switch every account of a persona
+accshift persona <name-or-id>    # switch enabled accounts of a persona
 accshift completions <bash|zsh|fish|powershell>
 accshift switch <platform> <account-id>
     [--online | --invisible]
@@ -128,10 +128,10 @@ Matches: 1
 ### personas and persona
 
 `personas` lists the personas saved in the app with their assignments.
-`persona <name-or-id>` switches every account of that persona, in the
-persona's order, with the same platform switch, Steam settings, PIN prompt,
-operation lock and exit codes as `switch`. A platform this build does not have
-is skipped and reported, as the app does. The switch stops at the first
+`persona <name-or-id>` switches accounts in the persona's order, with the
+same platform switch, Steam settings, PIN prompt, operation lock and exit
+codes as `switch`. It skips platforms disabled in the app or unavailable in
+this build and reports them under `skipped`. The CLI stops at the first
 failure, and the report says which platforms switched, which one failed and
 why, and which were not tried; the exit code is the failed step's (3 for an
 account no longer listed, 1 for a platform error). A name two personas share

@@ -11,7 +11,9 @@ of this page existing in a git repository.
 
 ## Turning it off
 
-Settings, Privacy. Two switches, both off means nothing is ever sent again.
+Settings, Privacy. With both switches off, no analytics leave the device,
+including the decision to opt out. Turning off enhanced statistics requests
+deletion of the previous profile if one exists.
 
 Nothing at all is sent before you finish the first-launch screen. That screen
 offers three answers: the anonymous counters alone, the counters plus the
@@ -20,6 +22,8 @@ closing the app without answering sends nothing and asks again next launch.
 Said plainly, without dressing it up:
 **the anonymous tier is opt-out, the enhanced tier is opt-in**, and the third
 button on that screen switches both off without a trip to the settings.
+Skipping a replay preserves the previous choice. Choosing basic on a replay
+also respects a previous opt-out. Use Settings to turn counters back on.
 
 The `accshift` command-line binary reads the same two switches. It reports one
 event per command, it never sends a daily ping (a command you run five times is
@@ -169,8 +173,8 @@ only reason that count exists.
 
 ## The two switches
 
-One aggregate counter records which answer the first-launch screen got, so I
-know how many people accept the enhanced tier. It carries no identifier.
+An aggregate counter records basic and enhanced choices without an identifier.
+The app does not send refusals to that counter.
 
 ### Anonymous counters
 

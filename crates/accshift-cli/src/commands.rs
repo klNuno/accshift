@@ -712,7 +712,19 @@ pub fn persona_in(
             return exit::GENERIC;
         }
     };
-    let (steps, skipped) = plan(persona, available);
+    let enabled = match settings::try_load(ctx) {
+        Ok(stored) => stored.enabled_platforms,
+        Err(reason) => {
+            emit_err(format, "persona", "io", &reason);
+            return exit::IO;
+        }
+    };
+    let (steps, skipped) = plan(persona, &|id| {
+        enabled
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|entry| entry == id))
+            && available(id)
+    });
     if steps.is_empty() {
         let (message, details) = nothing_to_switch(tr, persona, &skipped);
         emit_err_with(format, "persona", "persona_empty", &message, details);

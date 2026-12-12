@@ -167,6 +167,83 @@ fn the_toggle_shortcut_hands_the_window_a_toggle() {
 }
 
 #[test]
+fn switch_result_shortcut_survives_a_tab_change() {
+    for (failure, key) in [
+        (None, "toast.deepLinkSwitched"),
+        (Some("Steam is still running"), "toast.switchSteamRunning"),
+    ] {
+        let ctx = Context::default();
+        let (mut app, mock) = app_with(
+            &ctx,
+            bound(
+                json!({ "accounts": [{"platformId": "steam", "accountId": STEAM_OTHER, "keys": "Ctrl+Alt+1"}] }),
+            ),
+            "",
+        );
+        settle(&mut app, &ctx);
+        let mut held = super::held::HeldCommands::new(&mock);
+        const COMMAND: &str = "platform_switch_account";
+        held.hold(COMMAND);
+        mock.fail(COMMAND, failure);
+        let id = id_of(&app, "Ctrl+Alt+1");
+        app.hotkey(&ctx, id);
+        // Start the shortcut without polling the result, even for an instant refusal.
+        app.tick_shortcuts(&ctx);
+        app.tick_deep_links(&ctx);
+        assert!(app.booted().unwrap().accounts.loading.loader.switching());
+        app.apply_one(&ctx, Action::TabChange("riot".into()));
+        assert_eq!(app.booted().unwrap().nav.active_tab, "riot");
+        held.release(COMMAND);
+        settle(&mut app, &ctx);
+        assert!(!app.deep_links.controller.is_busy());
+        let loader = &app.booted().unwrap().accounts.loading.loader;
+        assert_ne!(loader.current_account(), STEAM_OTHER);
+        assert!(loader.error().is_none());
+        let report = app
+            .booted()
+            .unwrap()
+            .accounts
+            .loading
+            .last_switch()
+            .unwrap();
+        assert_eq!(report.platform_id, "steam");
+        assert_eq!(report.account_id, STEAM_OTHER);
+        assert!(!report.applied);
+        let results: Vec<_> = app
+            .toasts()
+            .toasts()
+            .iter()
+            .filter(|t| t.text.key_str() == Some(key))
+            .collect();
+        assert_eq!(results.len(), 1, "{key}");
+        assert!(results[0].duration_ms.is_none());
+        assert!(results[0].text.param("account").is_some());
+        if failure.is_some() {
+            let toast = results[0];
+            assert_eq!(
+                toast.action.as_ref().and_then(|a| a.label.key_str()),
+                Some("common.retry")
+            );
+            let id = toast.id;
+            mock.fail(COMMAND, None);
+            app.apply_one(
+                &ctx,
+                Action::Toast(crate::ui::components::toast::ToastEvent::Action(id)),
+            );
+            assert!(pump_until(&mut app, &ctx, |a| !a
+                .deep_links
+                .controller
+                .is_busy()));
+            settle(&mut app, &ctx);
+            let b = app.booted().unwrap();
+            assert_eq!(b.nav.active_tab, "steam");
+            assert_eq!(b.accounts.loading.loader.current_account(), STEAM_OTHER);
+            assert_eq!(mock.seen(COMMAND), 2);
+        }
+    }
+}
+
+#[test]
 fn an_account_shortcut_switches_through_the_card_path_with_its_session_notice() {
     let ctx = Context::default();
     let (mut app, mock) = app_with(
@@ -239,6 +316,326 @@ fn the_pin_lock_refuses_every_shortcut_but_the_toggle() {
 }
 
 #[test]
+fn persona_shortcut_rechecks_pin_and_platform_before_starting() {
+    for lock in [false, true] {
+        let ctx = Context::default();
+        let (mut app, mock) = app_with(
+            &ctx,
+            bound(json!({
+                "personas": [{"personaId": "persona-main", "keys": "Ctrl+Alt+2"}]
+            })),
+            "",
+        );
+        settle(&mut app, &ctx);
+        let id = id_of(&app, "Ctrl+Alt+2");
+        app.hotkey(&ctx, id);
+        assert!(pump_until(&mut app, &ctx, |app| app
+            .dialogs
+            .pending_confirm()
+            .is_some()));
+        let b = app.booted.as_mut().unwrap();
+        if lock {
+            b.secure.handle_backend_locked();
+            assert!(b.secure.is_pin_locked());
+        } else {
+            let mut s = b.stores.settings().clone();
+            s.enabled_platforms = vec!["riot".into()];
+            b.stores.save_settings(&s);
+        }
+        let ticket = app.dialogs.pending_confirm().unwrap();
+        app.settle_persona_confirm(ticket, true);
+        assert!(!app.booted().unwrap().personas.switching());
+        assert_eq!(mock.seen("platform_switch_account"), 0);
+        if !lock {
+            assert_eq!(
+                app.settings_panel.as_ref().unwrap().tab_bar.active_tab(),
+                "platforms"
+            );
+            assert!(app
+                .toasts()
+                .toasts()
+                .iter()
+                .any(|t| t.text.key_str() == Some("personas.switchSkipped")));
+        }
+    }
+}
+
+#[test]
+fn persona_retry_uses_the_picker_and_only_confirms_the_replacement() {
+    use crate::app::personas::PersonasEvent;
+    use crate::ui::components::dialog::DialogEvent;
+    use accshift_app::actions::personas::PersonaStep;
+    use accshift_app::personas::{PersonaAssignment, PersonaPatch};
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(&ctx, json!({}), "");
+    settle(&mut app, &ctx);
+    let id = "persona-main";
+    let b = app.booted.as_mut().unwrap();
+    b.nav.show_personas = true;
+    b.personas.update(
+        &mut b.stores,
+        id,
+        &PersonaPatch {
+            assignments: Some(vec![
+                PersonaAssignment {
+                    platform_id: "steam".into(),
+                    account_id: "gone".into(),
+                },
+                PersonaAssignment {
+                    platform_id: "riot".into(),
+                    account_id: "riot-2".into(),
+                },
+            ]),
+            ..Default::default()
+        },
+    );
+    frame(&mut app, &ctx);
+    app.apply_personas(&ctx, PersonasEvent::Switch(id.into()));
+    assert!(pump_until(&mut app, &ctx, |a| a.confirm_mount.is_some()));
+    app.apply_confirm_dialog(&ctx, app.confirm_mount.unwrap(), DialogEvent::Confirm);
+    assert!(pump_until(&mut app, &ctx, |a| !a
+        .booted()
+        .unwrap()
+        .personas
+        .switching()
+        && a.personas
+            .panel
+            .as_ref()
+            .is_some_and(|p| !p.accounts_loading)));
+    let status = |app: &AppModel, platform: &str| {
+        let controller = &app.booted().unwrap().personas;
+        let target = controller.personas().iter().find(|p| p.id == id).unwrap();
+        controller.status(
+            id,
+            target
+                .assignments
+                .iter()
+                .find(|a| a.platform_id == platform)
+                .unwrap(),
+        )
+    };
+    assert_eq!(status(&app, "steam"), Some(PersonaStep::Missing));
+    assert_eq!(status(&app, "riot"), Some(PersonaStep::Done));
+    app.booted.as_mut().unwrap().nav.show_personas = false;
+    frame(&mut app, &ctx);
+    app.booted.as_mut().unwrap().nav.show_personas = true;
+    assert!(pump_until(&mut app, &ctx, |a| a
+        .personas
+        .panel
+        .as_ref()
+        .is_some_and(|p| !p.accounts_loading)));
+    let resume = || PersonasEvent::Resume(id.into(), "steam".into());
+    app.apply_personas(&ctx, resume());
+    let wizard = app
+        .personas
+        .panel
+        .as_mut()
+        .unwrap()
+        .editing
+        .as_mut()
+        .unwrap();
+    assert_eq!(wizard.picking.as_deref(), Some("steam"));
+    wizard.pick_account("steam", STEAM_OTHER);
+    app.apply_personas(&ctx, PersonasEvent::Save);
+    assert_eq!(status(&app, "steam"), Some(PersonaStep::Unattempted));
+    app.apply_personas(&ctx, resume());
+    assert!(pump_until(&mut app, &ctx, |a| a.confirm_mount.is_some()));
+    assert_eq!(
+        app.dialogs
+            .confirm_dialog()
+            .unwrap()
+            .message
+            .param("platforms"),
+        Some(&"Steam".into())
+    );
+    app.apply_confirm_dialog(&ctx, app.confirm_mount.unwrap(), DialogEvent::Confirm);
+    assert!(pump_until(&mut app, &ctx, |a| !a
+        .booted()
+        .unwrap()
+        .personas
+        .switching()));
+    assert_eq!(status(&app, "steam"), Some(PersonaStep::Done));
+    assert_eq!(status(&app, "riot"), Some(PersonaStep::Done));
+    assert_eq!(mock.seen("platform_switch_account"), 2);
+
+    // A previous switch can leave the last login name in Steam's snapshot
+    // even after the client exits. It is not proof of a running session.
+    app.apply_personas(&ctx, PersonasEvent::Switch(id.into()));
+    assert!(pump_until(&mut app, &ctx, |a| a
+        .dialogs
+        .confirm_dialog()
+        .is_some()));
+    assert!(app.dialogs.confirm_dialog().is_some_and(|d| d.message.param("platforms")
+        .is_some_and(|p| matches!(p, accshift_app::i18n::TranslationValue::Str(names) if names.contains("Steam")))), "Steam was skipped on last-login evidence alone");
+    assert_eq!(mock.seen("platform_switch_account"), 2);
+}
+
+#[test]
+fn retry_keeps_roblox_reconnect_target() {
+    use crate::ui::components::toast::ToastEvent;
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(&ctx, json!({"enabledPlatforms":["steam","roblox"]}), "");
+    settle(&mut app, &ctx);
+    app.apply_one(&ctx, Action::TabChange("roblox".into()));
+    settle(&mut app, &ctx);
+    mock.fail("platform_begin_setup", Some("Quick Login failed"));
+    app.apply_effects(
+        &ctx,
+        vec![accshift_app::actions::AppEffect::RobloxReconnect(
+            "11".into(),
+        )],
+    );
+    settle(&mut app, &ctx);
+    let id = app
+        .toasts()
+        .toasts()
+        .iter()
+        .find(|t| t.action.is_some())
+        .unwrap()
+        .id;
+    app.apply_one(&ctx, Action::TabChange("steam".into()));
+    mock.fail("platform_begin_setup", None);
+    mock.set_setup(Some(vec![json!({"state":"waiting_for_login", "accountId":"", "accountDisplayName":"CODE", "setupId":"mock","errorMessage":""})]));
+    app.apply_one(&ctx, Action::Toast(ToastEvent::Action(id)));
+    assert!(pump_until(&mut app, &ctx, |a| a
+        .booted()
+        .unwrap()
+        .accounts
+        .add_flow
+        .is_active()));
+    let b = app.booted().unwrap();
+    assert_eq!(b.nav.active_tab, "roblox");
+    assert_eq!(
+        b.accounts.add_flow.flow().unwrap().reconnect_id.as_deref(),
+        Some("11")
+    );
+}
+
+#[test]
+fn setup_start_survives_early_tab_change() {
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(&ctx, json!({}), "");
+    settle(&mut app, &ctx);
+    app.apply_one(&ctx, Action::TabChange("riot".into()));
+    settle(&mut app, &ctx);
+    mock.set_setup(Some(vec![json!({"state":"waiting_for_login", "accountId":"", "accountDisplayName":"", "setupId":"mock", "errorMessage":""})]));
+    app.apply_one(&ctx, Action::AddAccount);
+    app.apply_one(&ctx, Action::TabChange("steam".into()));
+    app.apply_one(&ctx, Action::AddAccount);
+    settle(&mut app, &ctx);
+    let b = app.booted().unwrap();
+    assert_eq!(b.nav.active_tab, "steam");
+    assert_eq!(
+        b.accounts.add_flow.flow().map(|f| f.platform_id.as_str()),
+        Some("riot")
+    );
+    assert_eq!(mock.seen("platform_begin_setup"), 1);
+}
+
+#[test]
+fn pending_switch_blocks_a_second_account_on_another_tab() {
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(&ctx, json!({}), "");
+    settle(&mut app, &ctx);
+    let mut held = super::held::HeldCommands::new(&mock);
+    held.hold("platform_switch_account");
+    assert!(app.switch_loaded_account(STEAM_OTHER));
+    app.apply_one(&ctx, Action::TabChange("riot".into()));
+    let account = accshift_app::platforms::PlatformAccount {
+        id: "riot-2".into(),
+        username: "other".into(),
+        display_name: "Other".into(),
+        last_login_at_sec: None,
+    };
+    assert!(!app.switch_account(&account));
+    held.release("platform_switch_account");
+    settle(&mut app, &ctx);
+    assert_eq!(mock.seen("platform_switch_account"), 1);
+}
+
+#[test]
+fn persona_shortcut_refuses_a_busy_menu_switch() {
+    check_busy_persona_shortcut(false, true);
+    check_busy_persona_shortcut(true, true);
+}
+
+#[test]
+fn persona_shortcut_refuses_a_busy_account_at_request() {
+    check_busy_persona_shortcut(false, false);
+}
+
+#[test]
+fn persona_shortcut_refuses_a_busy_account_at_confirmation() {
+    check_busy_persona_shortcut(true, false);
+}
+
+fn check_busy_persona_shortcut(confirm_first: bool, menu: bool) {
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(
+        &ctx,
+        bound(json!({
+            "accounts": [{"platformId": "steam", "accountId": STEAM_OTHER, "keys": "Ctrl+Alt+1"}],
+            "personas": [{"personaId": "persona-main", "keys": "Ctrl+Alt+2"}]
+        })),
+        "",
+    );
+    settle(&mut app, &ctx);
+    let persona = id_of(&app, "Ctrl+Alt+2");
+    let account = id_of(&app, "Ctrl+Alt+1");
+    if confirm_first {
+        app.hotkey(&ctx, persona);
+        assert!(pump_until(&mut app, &ctx, |app| app
+            .dialogs
+            .pending_confirm()
+            .is_some()));
+    }
+    let mut held = super::held::HeldCommands::new(&mock);
+    let command = "platform_switch_account";
+    let before = mock.seen(command);
+    held.hold(command);
+    if menu {
+        use accshift_app::{actions::AppEffect, menu::PlatformTask};
+        app.apply_effects(
+            &ctx,
+            vec![AppEffect::RunPlatformTask(PlatformTask::SteamOpenClient {
+                username: "other".into(),
+                steam_id: STEAM_OTHER.into(),
+                force_restart: true,
+            })],
+        );
+        assert!(app.menu_switch.is_some());
+    } else {
+        app.hotkey(&ctx, account);
+        app.tick_shortcuts(&ctx);
+        app.tick_deep_links(&ctx);
+        assert!(app.booted().unwrap().accounts.loading.loader.switching());
+    }
+    if confirm_first {
+        let ticket = app.dialogs.pending_confirm().unwrap();
+        app.settle_persona_confirm(ticket, true);
+        assert!(!app.booted().unwrap().personas.switching());
+        app.dialogs.close_confirm_dialog();
+    } else {
+        app.apply_one(&ctx, Action::TabChange("riot".into()));
+        app.hotkey(&ctx, persona);
+        app.tick_shortcuts(&ctx);
+        assert!(app.dialogs.pending_confirm().is_none());
+    }
+    assert!(app
+        .toasts()
+        .toasts()
+        .iter()
+        .any(|t| t.text.key_str() == Some("personas.switchBusy")
+            && t.text.param("platform") == Some(&"Steam".into())));
+    held.release(command);
+    assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+    settle(&mut app, &ctx);
+    assert_eq!(mock.seen(command), before + 1);
+    assert!(!app.booted().unwrap().personas.switching());
+    assert!(app.dialogs.pending_confirm().is_none());
+}
+
+#[test]
 fn a_persona_shortcut_takes_the_persona_click_path() {
     let ctx = Context::default();
     let (mut app, _) = app_with(
@@ -249,12 +646,11 @@ fn a_persona_shortcut_takes_the_persona_click_path() {
     settle(&mut app, &ctx);
     let id = id_of(&app, "Ctrl+Alt+2");
     assert_eq!(app.hotkey(&ctx, id), WindowOp::Reveal);
-    frame(&mut app, &ctx);
-    let b = app.booted().unwrap();
-    assert!(
-        app.dialogs.confirm_dialog().is_some() || b.personas.switching(),
-        "the persona switch neither asked nor started"
-    );
+    assert!(pump_until(&mut app, &ctx, |app| app
+        .dialogs
+        .confirm_dialog()
+        .is_some()));
+    assert!(!app.booted().unwrap().personas.switching());
 }
 
 /// A missing persona is dropped. A missing account keeps its saved binding

@@ -22,6 +22,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use url::Url;
 
+#[path = "lifecycle_links/deck.rs"]
+mod deck;
+
 // ---------------------------------------------------------------------------
 // URL parsing
 
@@ -516,6 +519,10 @@ impl App {
             guard += 1;
             assert!(guard < 50, "the controller loops");
             let answer = match action {
+                DeepLinkAction::Deck(reply) => {
+                    self.events.push(format!("deck:{reply:?}"));
+                    continue;
+                }
                 DeepLinkAction::Toast(text) => {
                     self.events.push(format!("toast:{}", text_key(&text)));
                     continue;

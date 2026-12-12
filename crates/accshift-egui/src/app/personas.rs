@@ -21,7 +21,9 @@ use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::actions::dialogs::{
     AppMenuCommand, AppMenuEntry, AppMenuSwatch, ConfirmConfig, ConfirmTicket,
 };
-use accshift_app::actions::personas::{PersonaController, PersonaPlatform, PersonaSwitch};
+use accshift_app::actions::personas::{
+    PersonaController, PersonaPlan, PersonaPlatform, PersonaStep, PersonaSwitch,
+};
 use accshift_app::error::BackendResult;
 use accshift_app::i18n::TranslationValue;
 use accshift_app::jobs::{Jobs, Pending, Poll};
@@ -41,6 +43,8 @@ use super::{AppModel, Booted};
 pub enum PersonasEvent {
     /// A card click: switch to that persona.
     Switch(String),
+    /// Resume just this platform, or open its account picker.
+    Resume(String, String),
     /// A right click on a card at this window point.
     ContextMenu(String, Pos2),
     /// The new-persona card: the create wizard.
@@ -291,6 +295,18 @@ pub fn persona_menu(persona: &Persona) -> Vec<AppMenuEntry> {
     ]
 }
 
+fn switching_platform(b: &Booted) -> Option<&str> {
+    let loading = &b.accounts.loading;
+    loading.switching_platform().or_else(|| {
+        loading.loader.switching().then(|| {
+            b.accounts
+                .registry
+                .definition(&b.nav.active_tab)
+                .map_or(b.nav.active_tab.as_str(), |def| def.name.as_str())
+        })
+    })
+}
+
 /// The personas half of the model.
 #[derive(Default)]
 pub struct PersonasState {
@@ -321,6 +337,7 @@ impl AppModel {
             _ => {}
         }
         if let Some(panel) = self.personas.panel.as_mut() {
+            let loading = panel.accounts_loading;
             let caches = Arc::clone(b.accounts.loading.caches());
             panel.tick(
                 jobs,
@@ -329,6 +346,13 @@ impl AppModel {
                 &caches,
                 &b.accounts.clock,
             );
+            if loading && !panel.accounts_loading {
+                for (id, accounts) in &panel.accounts_by_platform {
+                    if !panel.account_load_failed.contains(id) {
+                        b.accounts.palette_lists.remember(id, accounts);
+                    }
+                }
+            }
             if !panel.settled() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
@@ -346,6 +370,13 @@ impl AppModel {
             }
         }
         if let Some((persona, result)) = b.personas.poll_switch() {
+            if persona
+                .assignments
+                .iter()
+                .any(|a| b.personas.status(&persona.id, a) == Some(PersonaStep::Locked))
+            {
+                b.secure.handle_backend_locked();
+            }
             let platforms = persona_platforms(b);
             let effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
             self.apply_effects(ctx, effects);
@@ -359,20 +390,8 @@ impl AppModel {
             return;
         };
         match event {
-            PersonasEvent::Switch(id) => {
-                let Some(persona) = b.personas.personas().iter().find(|p| p.id == id).cloned()
-                else {
-                    return;
-                };
-                let effects = self.personas.switch.handle_switch_persona(
-                    &mut self.dialogs,
-                    &b.accounts.registry,
-                    &persona,
-                    b.personas.switching(),
-                    false,
-                );
-                self.apply_effects(ctx, effects);
-            }
+            PersonasEvent::Switch(id) => self.request_persona(ctx, &id, None),
+            PersonasEvent::Resume(id, platform) => self.request_persona(ctx, &id, Some(&platform)),
             PersonasEvent::ContextMenu(id, at) => {
                 if b.personas.switching_persona_id().is_some() {
                     return;
@@ -392,6 +411,111 @@ impl AppModel {
             }
             PersonasEvent::Save => self.save_persona(),
         }
+    }
+
+    fn persona_blocked(&mut self) -> bool {
+        let Some(b) = self.booted.as_ref() else {
+            return true;
+        };
+        if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
+            return true;
+        }
+        if let Some(platform) = switching_platform(b)
+            .or_else(|| self.menu_switch.as_ref().map(|(platform, _)| *platform))
+        {
+            self.toasts.push(
+                Toast::new(
+                    Text::with("personas.switchBusy", [("platform", platform)]),
+                    ToastKind::Info,
+                ),
+                std::time::Instant::now(),
+            );
+            return true;
+        }
+        b.personas.switching()
+    }
+
+    fn persona_plan(&self, persona: Persona) -> Option<PersonaPlan> {
+        let b = self.booted.as_ref()?;
+        // A shortcut can fire while a platform toggle is still debounced.
+        let settings = self
+            .settings_panel
+            .as_ref()
+            .map_or(b.stores.settings(), |p| &p.draft);
+        Some(PersonaPlan::new(
+            &b.accounts.registry,
+            b.accounts.runtime_os,
+            settings,
+            persona,
+        ))
+    }
+
+    fn skipped_platforms(&mut self, plan: &PersonaPlan) {
+        if plan.skipped.is_empty() {
+            return;
+        }
+        self.toasts.push(
+            Toast::new(
+                Text::with(
+                    "personas.switchSkipped",
+                    [("skipped", plan.skipped.join(", "))],
+                ),
+                ToastKind::Info,
+            ),
+            std::time::Instant::now(),
+        );
+        if plan.persona.assignments.is_empty() {
+            if self.settings_panel.is_none() {
+                self.toggle_settings_panel();
+            }
+            self.focus_platform_search();
+        }
+    }
+
+    fn request_persona(&mut self, ctx: &Context, id: &str, resume: Option<&str>) {
+        if self.persona_blocked() {
+            return;
+        }
+        let Some(b) = self.booted.as_ref() else {
+            return;
+        };
+        let Some(original) = b.personas.personas().iter().find(|p| p.id == id) else {
+            return;
+        };
+        let mut target = original.clone();
+        if let Some(platform) = resume {
+            target.assignments.retain(|a| a.platform_id == platform);
+            let Some(a) = target.assignments.first() else {
+                return;
+            };
+            match b.personas.status(id, a) {
+                None | Some(PersonaStep::Done) => return,
+                Some(PersonaStep::Missing) => {
+                    if let Some(panel) = self.personas.panel.as_mut() {
+                        let mut wizard = PersonaWizard::new(Some(original.clone()), panel);
+                        wizard.picking = Some(platform.to_owned());
+                        panel.editing = Some(wizard);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let Some(plan) = self.persona_plan(target) else {
+            return;
+        };
+        if plan.persona.assignments.is_empty() && !plan.skipped.is_empty() {
+            self.skipped_platforms(&plan);
+            return;
+        }
+        let effects = self.personas.switch.handle_switch_persona(
+            &mut self.dialogs,
+            &b.accounts.registry,
+            plan,
+            b.personas.switching(),
+            switching_platform(b).is_some(),
+        );
+        self.apply_effects(ctx, effects);
     }
 
     /// An edit patches the persona, a new one is created
@@ -508,20 +632,40 @@ impl AppModel {
 
     /// A settled confirm: the switch or the delete it was asked for.
     pub(super) fn settle_persona_confirm(&mut self, ticket: ConfirmTicket, allowed: bool) {
-        let jobs = &self.jobs;
-        let Some(b) = self.booted.as_mut() else {
-            return;
-        };
         if let Some(persona) = self.personas.switch.confirm_settled(ticket, allowed) {
+            if self.persona_blocked() {
+                return;
+            }
+            let Some(plan) = self.persona_plan(persona) else {
+                return;
+            };
+            self.skipped_platforms(&plan);
+            let Some(b) = self.booted.as_mut() else {
+                return;
+            };
+            if !b.stores.personas().iter().any(|saved| {
+                saved.id == plan.persona.id
+                    && plan
+                        .persona
+                        .assignments
+                        .iter()
+                        .all(|a| saved.assignments.contains(a))
+            }) {
+                return;
+            }
             b.personas.start_switch(
-                jobs,
+                &self.jobs,
                 &b.accounts.registry,
+                b.accounts.runtime_os,
                 b.stores.settings(),
-                persona,
-                false,
+                plan.persona,
+                switching_platform(b).is_some(),
             );
             return;
         }
+        let Some(b) = self.booted.as_mut() else {
+            return;
+        };
         if let Some((_, id)) = self
             .personas
             .delete

@@ -5,6 +5,27 @@ use super::RealBackend;
 use crate::error::BackendResult;
 use crate::types::RiotGame;
 
+/// Opening the client and confirming a capture are separate user actions.
+#[cfg(windows)]
+pub(super) fn reconnect(backend: &RealBackend, profile_id: Option<&str>) -> BackendResult<()> {
+    use accshift_core::error::PlatformError;
+    use accshift_core::platforms::riot;
+    Ok(super::runtime::locked(&backend.ctx, |c| {
+        backend.pin.ensure_unlocked(&*c)?;
+        match profile_id {
+            None => riot::open_client_for_reconnect(c),
+            Some(id) => riot::reconnect_profile(c, id),
+        }
+        .map_err(PlatformError::from)
+    })
+    .inspect_err(|error| backend.note_failure("riot", "setup", error))?)
+}
+
+#[cfg(not(windows))]
+pub(super) fn reconnect(_backend: &RealBackend, _profile_id: Option<&str>) -> BackendResult<()> {
+    Err(super::not_registered("riot_reconnect_profile"))
+}
+
 /// Backs `Backend::riot_capture_profile`: saves the signed-in Riot
 /// session as this profile's snapshot, under the operation lock, failures
 /// recorded as `profile_capture`.
@@ -74,7 +95,8 @@ pub(super) fn switch_and_launch_game(
         backend.pin.ensure_unlocked(&*c)?;
         riot::switch_profile_and_launch_game(c, profile_id.to_string(), product_id.to_string())
             .map_err(PlatformError::from)
-    })?)
+    })
+    .inspect_err(|error| backend.note_failure("riot", "switch", error))?)
 }
 
 /// Off Windows the command does not exist.

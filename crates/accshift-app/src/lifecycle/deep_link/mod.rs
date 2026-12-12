@@ -3,12 +3,14 @@
 //! the controller that walks a link to an account switch ([`controller`]).
 
 mod controller;
+mod deck;
 mod link;
 mod registration;
 
 pub use controller::{
     DeepLinkAction, DeepLinkAnswer, DeepLinkController, DeepLinkView, BOOT_TIMEOUT, LOAD_TIMEOUT,
 };
+pub use deck::{DeckAction, DeckRequest, DeckResult};
 pub use link::{
     decode_uri_component, find_account, parse_deep_link, DeepLinkSwitchRequest,
     MAX_DEEP_LINK_URL_LENGTH,

@@ -118,6 +118,12 @@ pub fn dispatch(
             json(b.steam_get_profile_infos(&a.strings_any(&["steamIds", "accountIds"])))
         }
         "steam_get_player_bans" => json(b.steam_get_player_bans(&a.strings_any(&["steamIds"]))),
+        "steam_config_games" => json(b.steam_config_games(&a.str("source"))),
+        "steam_copy_configs" => json(b.steam_copy_configs(
+            &a.str("source"),
+            &a.str("game"),
+            &a.strings_any(&["targets"]),
+        )),
         "steam_copy_game_settings" => json(b.steam_copy_game_settings(
             &a.str("fromSteamId"),
             &a.str("toSteamId"),
@@ -315,6 +321,8 @@ pub const COMMANDS: &[&str] = &[
     "steam_get_profile_info",
     "steam_get_profile_infos",
     "steam_get_player_bans",
+    "steam_config_games",
+    "steam_copy_configs",
     "steam_copy_game_settings",
     "steam_get_copyable_games",
     "steam_open_userdata",

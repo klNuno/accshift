@@ -233,6 +233,62 @@ fn steam_lists_the_fixture_accounts_and_its_path_override() {
 }
 
 #[test]
+fn bulk_game_copy_preserves_saves_skips_source_and_reports_missing_accounts() {
+    use std::fs;
+    let (_scratch, real, steam) = with_steam("bulk-games");
+    let folder = |id| {
+        steam
+            .join("userdata")
+            .join(account_id(id).to_string())
+            .join("730")
+    };
+    let from = folder(ALPHA);
+    let to = folder(BRAVO);
+    for path in [&from, &to] {
+        fs::create_dir_all(path.join("local/cfg")).unwrap();
+    }
+    fs::write(from.join("slot.sav"), "source save").unwrap();
+    fs::create_dir_all(from.join("remote/SaveGames/slot1")).unwrap();
+    fs::write(from.join("remote/SaveGames/slot1/settings.ini"), "save").unwrap();
+    fs::write(from.join("remote/save.ini"), "progress").unwrap();
+    fs::write(to.join("slot.sav"), "target save").unwrap();
+    fs::write(to.join("keep.txt"), "keep").unwrap();
+    assert!(real.steam_config_games(ALPHA).unwrap().is_empty());
+    fs::write(from.join("remote/GameUserSettings.ini"), "preferences").unwrap();
+    let keys = "local/cfg/cs2_user_keys_0_slot0.vcfg";
+    fs::write(from.join(keys), "new").unwrap();
+    fs::write(from.join("local/cfg/cs2_video.txt"), "video").unwrap();
+    fs::write(to.join(keys), "old").unwrap();
+    assert_eq!(real.steam_config_games(ALPHA).unwrap()[0].app_id, "730");
+    let missing = "76561198000000003";
+    let targets = [ALPHA, missing, BRAVO, BRAVO].map(str::to_owned);
+    assert!(real.steam_copy_configs(ALPHA, "../730", &targets).is_err());
+    assert_eq!(fs::read_to_string(to.join(keys)).unwrap(), "old");
+    let result = real.steam_copy_configs(ALPHA, "730", &targets).unwrap();
+    assert_eq!(result.succeeded, 1);
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].steam_id, missing);
+    assert!(!folder(missing).exists());
+    assert!(!to.join("remote/SaveGames").exists());
+    assert!(!to.join("remote/save.ini").exists());
+    assert_eq!(
+        fs::read_to_string(to.join("remote/GameUserSettings.ini")).unwrap(),
+        "preferences"
+    );
+    assert_eq!(fs::read_to_string(from.join(keys)).unwrap(), "new");
+    assert_eq!(fs::read_to_string(to.join(keys)).unwrap(), "new");
+    assert_eq!(
+        fs::read_to_string(to.join("local/cfg/cs2_video.txt")).unwrap(),
+        "video"
+    );
+    assert_eq!(
+        fs::read_to_string(to.join("slot.sav")).unwrap(),
+        "target save"
+    );
+    assert_eq!(fs::read_to_string(to.join("keep.txt")).unwrap(), "keep");
+}
+
+#[test]
 fn steam_path_override_refuses_a_folder_that_is_not_steam() {
     let (scratch, real) = backend("steam-path");
     let plain = scratch.root.join("plain");

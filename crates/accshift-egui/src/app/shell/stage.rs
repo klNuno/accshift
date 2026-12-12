@@ -111,6 +111,7 @@ impl Stage<'_> {
         self.theme_editor(ui);
         self.app_dialogs(ui);
         self.bulk_edit(ui, BarStep::Settings);
+        self.bulk_edit(ui, BarStep::Copy);
         if self.bulk_escape && bulk_edit::escape_pressed(ui) {
             self.actions.push(Action::Bulk(BulkEvent::Escape));
         }
@@ -191,6 +192,13 @@ impl Stage<'_> {
         });
         let fv = self.fv;
         if !fv.nav.show_settings && !fv.nav.show_personas {
+            // The zoomed stage can extend below the visible window. The
+            // selection toolbar reserves space at the visible bottom.
+            let panel = if self.bulk.is_open() {
+                panel.intersect(fv.screen)
+            } else {
+                panel
+            };
             let panel_key = fv.nav.panel_key();
             let input = WorkspaceInput {
                 vars: &fv.vars,
@@ -230,8 +238,8 @@ impl Stage<'_> {
                 vars: &fv.vars,
                 resolved: &self.theme.resolved,
                 locale: fv.locale,
-                personas: self.persona_ctl.personas(),
-                switching_id: self.persona_ctl.switching_persona_id(),
+                controller: self.persona_ctl,
+                focus_visible: fv.focus_visible,
                 panel: pp,
                 avatars: &mut self.accounts.avatars,
                 jobs: self.jobs,
@@ -255,9 +263,11 @@ impl Stage<'_> {
         let props = BulkProps {
             vars: &fv.vars,
             locale: fv.locale,
-            viewport: fv.window,
+            viewport: fv.window.intersect(fv.screen),
             bar,
             selected: bulk.selected_ids().len(),
+            selected_ids: bulk.selected_ids(),
+            accounts: self.accounts.loading.loader.accounts(),
             active_selected: bulk.active_account_selected(current_account),
             accent_fg: fv.accent_fg,
             focus_visible: fv.focus_visible,
@@ -267,6 +277,7 @@ impl Stage<'_> {
         let events = match step {
             BarStep::Select => bulk_edit::bar(ui, &props),
             BarStep::Settings => bulk_edit::settings(ui, &props),
+            BarStep::Copy => bulk_edit::copy_settings(ui, &props),
         };
         self.actions.extend(events.into_iter().map(Action::Bulk));
     }
@@ -282,7 +293,7 @@ impl Stage<'_> {
             now: fv.now,
         };
         self.actions.extend(
-            toast::toast_stack(ui, fv.window, &props)
+            toast::toast_stack(ui, fv.window.intersect(fv.screen), &props)
                 .into_iter()
                 .map(Action::Toast),
         );

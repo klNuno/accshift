@@ -1539,3 +1539,79 @@ fn a_reload_that_finds_the_active_tab_descriptor_gone_loads_the_fallback_tab() {
         "TAB_LOADER: the fallback tab kept the old tab's loader"
     );
 }
+
+#[test]
+fn restored_links_match_only_platform_and_account_id() {
+    let ctx = Context::default();
+    let (mut app, mock) = restore_app_with(&ctx, |cmds| {
+        let stores = &mut cmds["load_client_storage_snapshot"][0]["result"]["stores"];
+        stores["client.settings"]["globalShortcuts"] = json!({
+            "accounts": [{"platformId":"steam","accountId":"absent","keys":"Ctrl+Alt+K"}]
+        });
+        stores["client.personas"] = json!([{
+            "id": "p", "name":"Duo", "assignments": [
+                {"platformId":"steam","accountId":"absent"},
+                {"platformId":"riot","accountId":"present"}
+            ]
+        }]);
+        stores["client.folders"]["itemOrder"] = json!({"root:steam":[
+            {"type":"account","id":"present"},
+            {"type":"account","id":"absent"}
+        ]});
+        stores["client.folders"]["folders"] =
+            json!([{"id":"f", "name":"Ranked", "platform":"steam", "parentId":null}]);
+        stores["client.folders"]["itemOrder"]["f"] = json!([{"type":"account","id":"expired"}]);
+        cmds["platform_detect_installed"] = json!([{"args":{},"result":["steam"]}]);
+        cmds["session_marks"] = json!([{"args":{"platformId":"steam"},"result":[{"accountId":"expired","state":"passwordNeeded"}]}]);
+        cmds["platform_get_accounts"] = json!([{"args":{"platformId":"steam"},"result":[
+            {"steam_id":"present","persona_name":"absent","account_name":"absent"},
+            {"steam_id":"expired","persona_name":"Fennec","account_name":"foo"}
+        ]}]);
+    });
+    frame(&mut app, &ctx);
+    app.start_backup_restore("C:/b.json".into(), String::new());
+    pump_until(&mut app, &ctx, |a| a.backup.card.checks.is_some());
+    let rows = app.backup.card.checks.as_ref().unwrap();
+    let steam = rows
+        .iter()
+        .find(|r| r.open.as_deref() == Some("steam"))
+        .unwrap();
+    assert!(steam.detail.contains("1/3"), "{rows:?}");
+    assert!(steam.detail.contains("Ranked"), "{rows:?}");
+    assert!(steam.detail.contains("Fennec"), "{rows:?}");
+    assert!(steam.detail.contains("Duo"), "{rows:?}");
+    assert!(steam.detail.contains("Ctrl+Alt+K"), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.open.is_none() && r.detail.contains("désactivée")),
+        "{rows:?}"
+    );
+    let disabled = rows.iter().find(|r| r.configure).unwrap().title.clone();
+    app.toggle_settings_panel();
+    app.apply_one(
+        &ctx,
+        Action::Settings(SettingsAction::ConfigureRestoredPlatform(disabled.clone())),
+    );
+    let panel = app.settings_panel.as_ref().unwrap();
+    assert_eq!(panel.tab_bar.active_tab(), "platforms");
+    assert_eq!(panel.platform_search, disabled);
+    app.close_settings_panel();
+    assert_eq!(mock.seen("platform_switch_account"), 0);
+    mock.fail("session_marks", Some("unreadable"));
+    app.check_restored_accounts();
+    pump_until(&mut app, &ctx, |a| !a.backup.card.checking);
+    let rows = app.backup.card.checks.as_ref().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.detail.contains("Vérification impossible")),
+        "{rows:?}"
+    );
+    app.toggle_settings_panel();
+    frame(&mut app, &ctx);
+    app.apply_one(
+        &ctx,
+        Action::Settings(SettingsAction::OpenRestoredPlatform("steam".into())),
+    );
+    assert_eq!(app.booted().unwrap().nav.active_tab, "steam");
+    assert!(app.settings_panel.is_none());
+}

@@ -4,6 +4,13 @@
 use super::*;
 
 pub fn begin_account_setup(app_handle: &dyn AppContext) -> Result<SetupStatus, String> {
+    begin_quick_login(app_handle, None)
+}
+
+pub(super) fn begin_quick_login(
+    app_handle: &dyn AppContext,
+    reconnect_id: Option<String>,
+) -> Result<SetupStatus, String> {
     log_platform_info(
         app_handle,
         "roblox.begin_account_setup",
@@ -37,6 +44,7 @@ pub fn begin_account_setup(app_handle: &dyn AppContext) -> Result<SetupStatus, S
         QuickLoginJob {
             code: login_data.code,
             private_key: Zeroizing::new(login_data.private_key),
+            reconnect_id,
         },
     )?;
 
@@ -48,6 +56,12 @@ pub fn begin_account_setup(app_handle: &dyn AppContext) -> Result<SetupStatus, S
         &code,
         "",
     ))
+}
+
+/// A normal add may create an account. Reconnect may only refresh the
+/// selected account, and only while it still exists.
+fn accepts_login(target: Option<&str>, user_id: u64, exists: impl FnOnce(&str) -> bool) -> bool {
+    target.is_none_or(|id| id == user_id.to_string() && exists(id))
 }
 
 pub fn get_account_setup_status(
@@ -130,6 +144,20 @@ pub fn get_account_setup_status(
             );
 
             let user = validate_cookie_blocking(&cookie)?;
+            if !accepts_login(job.reconnect_id.as_deref(), user.id, |id| {
+                load_account_configs(app_handle)
+                    .iter()
+                    .any(|a| a.user_id == id)
+            }) {
+                SETUP_JOBS.remove(setup_id);
+                return Ok(crate::platforms::make_setup_status(
+                    setup_id,
+                    "failed",
+                    "",
+                    "",
+                    crate::platforms::RECONNECT_UNVERIFIED,
+                ));
+            }
 
             log_platform_info(
                 app_handle,
@@ -207,4 +235,15 @@ pub fn cancel_account_setup(setup_id: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn reconnect_never_adopts_another_or_a_forgotten_account() {
+    assert!(!accepts_login(Some("11"), 22, |_| panic!(
+        "unexpected lookup"
+    )));
+    assert!(!accepts_login(Some("11"), 11, |_| false));
+    assert!(accepts_login(Some("11"), 11, |id| id == "11"));
+    assert!(accepts_login(None, 22, |_| panic!("normal add")));
 }

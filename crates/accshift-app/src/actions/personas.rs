@@ -5,20 +5,32 @@ use super::dialogs::{AppDialogs, ConfirmConfig, ConfirmTicket};
 use super::AppEffect;
 use crate::accounts::{Toast, ToastKind};
 use crate::backend::Backend;
-use crate::i18n::TranslationValue;
 use crate::jobs::{Jobs, Pending, Poll};
-use crate::personas::{Persona, PersonaInput, PersonaPatch};
+use crate::personas::{Persona, PersonaAssignment, PersonaInput, PersonaPatch};
 use crate::platforms::{PlatformAdapter, PlatformRegistry, RuntimeOs};
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
 use crate::text::Text;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Session-only card state. Never keep raw backend errors in the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonaStep {
+    Done,
+    Failed,
+    SignInRequired,
+    Missing,
+    Locked,
+    Unattempted,
+}
 
 /// One platform a persona switch could not land.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonaSwitchFailure {
     pub platform_id: String,
     pub error: String,
+    pub status: PersonaStep,
 }
 
 /// How a persona switch went, platform by platform.
@@ -54,7 +66,7 @@ pub fn switch_steps(registry: &PlatformRegistry, persona: &Persona) -> Vec<Switc
 /// The persona switch, blocking, for the job pool: one platform at a time
 /// through its adapter (Steam switches by account name, not id). A failure
 /// does not stop the others; a PIN lock stops everything, and `None` when
-/// nothing had landed yet.
+/// nothing had been reported yet.
 pub fn switch_to_persona_blocking(
     backend: &dyn Backend,
     steps: &[SwitchStep],
@@ -62,25 +74,31 @@ pub fn switch_to_persona_blocking(
 ) -> Option<PersonaSwitchResult> {
     let mut result = PersonaSwitchResult::default();
     for step in steps {
+        if !settings.enabled_platforms.contains(&step.platform_id) {
+            continue;
+        }
         let outcome = match &step.adapter {
-            None => Err(format!(
-                "Error: Platform adapter unavailable: {}",
-                step.platform_id
+            None => Err((
+                PersonaStep::Failed,
+                format!("Error: Platform adapter unavailable: {}", step.platform_id),
             )),
             Some(adapter) => switch_one(backend, adapter, step, settings),
         };
         match outcome {
             Ok(()) => result.succeeded.push(step.platform_id.clone()),
-            Err(error) => {
-                let pin_locked = error.starts_with("pin_locked:");
-                if pin_locked && result.succeeded.is_empty() {
+            Err((status, error)) => {
+                if status == PersonaStep::Locked
+                    && result.succeeded.is_empty()
+                    && result.failed.is_empty()
+                {
                     return None;
                 }
                 result.failed.push(PersonaSwitchFailure {
                     platform_id: step.platform_id.clone(),
                     error,
+                    status,
                 });
-                if pin_locked {
+                if status == PersonaStep::Locked {
                     break;
                 }
             }
@@ -94,28 +112,42 @@ fn switch_one(
     adapter: &PlatformAdapter,
     step: &SwitchStep,
     settings: &AppSettings,
-) -> Result<(), String> {
-    let accounts = adapter
-        .load_accounts(backend)
-        .map_err(|error| error.message)?;
+) -> Result<(), (PersonaStep, String)> {
+    let failure = |error: crate::error::BackendError| {
+        let status = if error.is_pin_locked() {
+            PersonaStep::Locked
+        } else if step.platform_id == "riot"
+            && error.message == accshift_core::platforms::RIOT_SIGN_IN_REQUIRED
+        {
+            PersonaStep::SignInRequired
+        } else {
+            PersonaStep::Failed
+        };
+        (status, error.message)
+    };
+    let accounts = adapter.load_accounts(backend).map_err(failure)?;
     let account = accounts
         .iter()
         .find(|account| account.id == step.account_id)
         .ok_or_else(|| {
-            format!(
-                "Error: Persona account unavailable: {}/{}",
-                step.platform_id, step.account_id
+            (
+                PersonaStep::Missing,
+                format!(
+                    "Error: Persona account unavailable: {}/{}",
+                    step.platform_id, step.account_id
+                ),
             )
         })?;
     adapter
         .switch_account(backend, account, settings)
-        .map_err(|error| error.message)
+        .map_err(failure)
 }
 
 /// The saved personas and the running switch.
 pub struct PersonaController {
     personas: Vec<Persona>,
     switching: Option<(Persona, Pending<Option<PersonaSwitchResult>>)>,
+    reports: BTreeMap<String, Vec<(PersonaAssignment, PersonaStep)>>,
 }
 
 impl PersonaController {
@@ -123,11 +155,32 @@ impl PersonaController {
         Self {
             personas: stores.personas().to_vec(),
             switching: None,
+            reports: BTreeMap::new(),
         }
     }
 
     pub fn personas(&self) -> &[Persona] {
         &self.personas
+    }
+
+    pub fn status(&self, id: &str, assignment: &PersonaAssignment) -> Option<PersonaStep> {
+        let (previous, status) = self
+            .reports
+            .get(id)?
+            .iter()
+            .find(|(a, _)| a.platform_id == assignment.platform_id)?;
+        Some(if previous == assignment {
+            *status
+        } else {
+            PersonaStep::Unattempted
+        })
+    }
+
+    /// A retry replaces only its own row, including after changing a missing account.
+    pub fn record(&mut self, id: &str, assignment: &PersonaAssignment, status: PersonaStep) {
+        let rows = self.reports.entry(id.to_owned()).or_default();
+        rows.retain(|(a, _)| a.platform_id != assignment.platform_id);
+        rows.push((assignment.clone(), status));
     }
 
     /// The persona being switched to.
@@ -160,6 +213,7 @@ impl PersonaController {
     }
 
     pub fn remove(&mut self, stores: &mut ClientStores, id: &str) {
+        self.reports.remove(id);
         stores.delete_persona(id);
         self.refresh(stores);
     }
@@ -170,21 +224,19 @@ impl PersonaController {
         &mut self,
         jobs: &Jobs,
         registry: &PlatformRegistry,
+        os: RuntimeOs,
         settings: &AppSettings,
-        mut persona: Persona,
+        persona: Persona,
         account_switching: bool,
     ) -> bool {
         if self.switching.is_some() || account_switching {
             return false;
         }
+        let persona = PersonaPlan::new(registry, os, settings, persona).persona;
         let steps = switch_steps(registry, &persona);
         if steps.is_empty() {
             return false;
         }
-        // Only this switch's copy is filtered; the stored assignments stay.
-        persona
-            .assignments
-            .retain(|assignment| registry.definition(&assignment.platform_id).is_some());
         let settings = settings.clone();
         let pending =
             jobs.run(move |backend| switch_to_persona_blocking(backend, &steps, &settings));
@@ -196,17 +248,27 @@ impl PersonaController {
     /// PIN lock stopped it before anything landed). Clears the switching id.
     pub fn poll_switch(&mut self) -> Option<(Persona, Option<PersonaSwitchResult>)> {
         let (_, pending) = self.switching.as_mut()?;
-        match pending.poll() {
-            Poll::Waiting => None,
-            Poll::Ready(result) => {
-                let (persona, _) = self.switching.take()?;
-                Some((persona, result))
-            }
-            Poll::Gone => {
-                let (persona, _) = self.switching.take()?;
-                Some((persona, None))
-            }
+        let (result, locked_first) = match pending.poll() {
+            Poll::Waiting => return None,
+            Poll::Ready(None) => (None, true),
+            Poll::Ready(result) => (result, false),
+            Poll::Gone => (None, false),
+        };
+        let (persona, _) = self.switching.take()?;
+        for (index, assignment) in persona.assignments.iter().enumerate() {
+            let status = match &result {
+                Some(r) if r.succeeded.contains(&assignment.platform_id) => PersonaStep::Done,
+                Some(r) => r
+                    .failed
+                    .iter()
+                    .find(|f| f.platform_id == assignment.platform_id)
+                    .map_or(PersonaStep::Unattempted, |f| f.status),
+                None if locked_first && index == 0 => PersonaStep::Locked,
+                None => PersonaStep::Unattempted,
+            };
+            self.record(&persona.id, assignment, status);
         }
+        Some((persona, result))
     }
 }
 
@@ -239,6 +301,35 @@ pub fn persona_platforms(
             accent: def.accent.clone(),
         })
         .collect()
+}
+
+/// Filter a copy at both the request and execution boundaries. A platform
+/// enabled after confirmation must never enlarge the approved list.
+pub struct PersonaPlan {
+    pub persona: Persona,
+    pub skipped: Vec<String>,
+}
+
+impl PersonaPlan {
+    pub fn new(
+        registry: &PlatformRegistry,
+        os: RuntimeOs,
+        settings: &AppSettings,
+        mut persona: Persona,
+    ) -> Self {
+        let platforms = persona_platforms(registry, os, settings);
+        let mut skipped = Vec::new();
+        persona.assignments.retain(|a| {
+            if platforms.iter().any(|p| p.id == a.platform_id) {
+                return true;
+            }
+            if let Some(def) = registry.definition(&a.platform_id) {
+                skipped.push(def.name.clone());
+            }
+            false
+        });
+        Self { persona, skipped }
+    }
 }
 
 /// The personas panel and the confirmed switch.
@@ -274,7 +365,7 @@ impl PersonaSwitch {
         &mut self,
         dialogs: &mut AppDialogs,
         registry: &PlatformRegistry,
-        persona: &Persona,
+        plan: PersonaPlan,
         personas_switching: bool,
         account_switching: bool,
     ) -> Vec<AppEffect> {
@@ -282,30 +373,40 @@ impl PersonaSwitch {
         if personas_switching || account_switching {
             return effects;
         }
-        let count = switch_steps(registry, persona).len();
-        if count == 0 {
+        let PersonaPlan { persona, skipped } = plan;
+        let names = persona
+            .assignments
+            .iter()
+            .filter_map(|a| registry.definition(&a.platform_id))
+            .map(|def| def.name.as_str())
+            .collect::<Vec<_>>();
+        if names.is_empty() {
             effects.push(AppEffect::Toast(Toast::new(
                 Text::with("personas.switchFailed", [("name", persona.name.clone())]),
                 ToastKind::Error,
             )));
             return effects;
         }
+        let mut params = vec![
+            ("name", persona.name.clone()),
+            ("platforms", names.join(", ")),
+        ];
+        let key = if skipped.is_empty() {
+            "personas.switchConfirmMessage"
+        } else {
+            params.push(("skipped", skipped.join(", ")));
+            "personas.switchConfirmSkipped"
+        };
         let ticket = dialogs.request_confirm(
             ConfirmConfig {
                 title: Text::key("personas.switchConfirmTitle"),
-                message: Text::with(
-                    "personas.switchConfirmMessage",
-                    [
-                        ("name", TranslationValue::from(persona.name.clone())),
-                        ("count", TranslationValue::from(count as f64)),
-                    ],
-                ),
+                message: Text::with(key, params),
                 confirm_label: Some(Text::key("personas.switchConfirmAction")),
                 confirm_color: None,
             },
             &mut effects,
         );
-        self.awaiting_confirm = Some((ticket, persona.clone()));
+        self.awaiting_confirm = Some((ticket, persona));
         effects
     }
 
@@ -336,10 +437,27 @@ impl PersonaSwitch {
             succeeded: result.succeeded.len() as u64,
         }];
         let name = persona.name.clone();
-        let toast = if result.failed.is_empty() {
+        // A successful retry says nothing about the other platforms.
+        let toast = if persona.assignments.len() == 1 && result.succeeded.len() == 1 {
+            let id = &result.succeeded[0];
+            let platform = platforms
+                .iter()
+                .find(|p| &p.id == id)
+                .map_or(id, |p| &p.name);
+            Toast::new(
+                Text::with("personas.stepDone", [("platform", platform.as_str())]),
+                ToastKind::Success,
+            )
+        } else if result.failed.is_empty() {
             Toast::new(
                 Text::with("personas.switched", [("name", name)]),
                 ToastKind::Success,
+            )
+        } else if result.failed.len() == 1 && result.failed[0].status == PersonaStep::SignInRequired
+        {
+            Toast::new(
+                Text::with("personas.stepSignIn", [("platform", "Riot")]),
+                ToastKind::Info,
             )
         } else if result.succeeded.is_empty() {
             Toast::new(

@@ -156,6 +156,48 @@ fn app_ref(shell: &Shell) -> &AppModel {
 }
 
 #[test]
+fn bulk_toolbar_stays_at_the_visible_bottom_at_125_percent() {
+    use crate::ui::components::bulk_edit::COVER_ID;
+    let ctx = Context::default();
+    let mut shell = demo_shell(
+        &ctx,
+        json!({"animations":"off", "uiScalePercent":125}),
+        false,
+        false,
+    );
+    let size = [860.0, 440.0];
+    let mut time = 1.0;
+    settle(&mut shell, &ctx, size, &mut time, |_| true);
+    let Screen::App(app) = &mut shell.screen else {
+        unreachable!()
+    };
+    app.toggle_bulk_edit();
+    settle(&mut shell, &ctx, size, &mut time, |_| true);
+    let rects: Vec<Rect> = ctx
+        .data(|d| d.get_temp(egui::Id::unique(COVER_ID)))
+        .unwrap();
+    let bottom = rects[0].bottom() * crate::zoom::frame(&ctx);
+    assert!((bottom - size[1]).abs() < 1.0, "bar bottom {bottom}");
+
+    // On a small window a fully wrapped toolbar would cover the grid.
+    let size = [400.0, 300.0];
+    settle(&mut shell, &ctx, size, &mut time, |_| true);
+    let cover = || {
+        ctx.data(|d| d.get_temp::<Vec<Rect>>(egui::Id::unique(COVER_ID)))
+            .unwrap()[0]
+            .height()
+            * crate::zoom::frame(&ctx)
+    };
+    assert!(cover() < 100.0, "closed toolbar height {}", cover());
+    click_at(&mut shell, &ctx, size, &mut time, pos2(55.0, 270.0));
+    settle(&mut shell, &ctx, size, &mut time, |_| true);
+    assert!(cover() > 100.0, "tools did not expand");
+    click_at(&mut shell, &ctx, size, &mut time, pos2(55.0, 270.0));
+    settle(&mut shell, &ctx, size, &mut time, |_| true);
+    assert!(cover() < 100.0, "tools did not collapse");
+}
+
+#[test]
 fn pin_lock_caption_buttons_stay_unscaled_at_150_percent() {
     for animations in ["off", "on"] {
         let ctx = Context::default();

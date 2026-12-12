@@ -60,6 +60,7 @@ pub struct RealBackend {
     http: OnceLock<reqwest::Client>,
     ui_logs_written: AtomicU32,
     telemetry: telemetry::Telemetry,
+    diagnostic: Mutex<Option<crate::backend::SupportDiagnostic>>,
     /// The outcome of [`Self::migrate_config_early`], for the next boot
     /// payload to report.
     early_migration: Mutex<Option<String>>,
@@ -92,6 +93,7 @@ impl RealBackend {
             http: OnceLock::new(),
             ui_logs_written: AtomicU32::new(0),
             telemetry: telemetry::Telemetry::new(telemetry_endpoint),
+            diagnostic: Mutex::default(),
             early_migration: Mutex::new(None),
         }
     }
@@ -135,6 +137,10 @@ impl RealBackend {
 }
 
 impl Backend for RealBackend {
+    fn support_diagnostic(&self) -> Option<crate::backend::SupportDiagnostic> {
+        *self.diagnostic.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn get_boot_payload(&self) -> BackendResult<BootPayload> {
         let early = self
             .early_migration
@@ -362,6 +368,17 @@ impl Backend for RealBackend {
     ) -> BackendResult<()> {
         steam::copy_game_settings(self, from_steam_id, to_steam_id, app_id)
     }
+    fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>> {
+        steam::config_games(self, source)
+    }
+    fn steam_copy_configs(
+        &self,
+        source: &str,
+        game: &str,
+        targets: &[String],
+    ) -> BackendResult<BulkEditResult> {
+        steam::copy_configs(self, source, game, targets)
+    }
     fn steam_get_copyable_games(&self, from_steam_id: &str) -> BackendResult<Vec<CopyableGame>> {
         steam::copyable_games(self, from_steam_id)
     }
@@ -399,6 +416,14 @@ impl Backend for RealBackend {
     }
     fn riot_capture_profile(&self, profile_id: &str) -> BackendResult<()> {
         riot::capture_profile(self, profile_id)
+    }
+
+    fn riot_open_client(&self) -> BackendResult<()> {
+        riot::reconnect(self, None)
+    }
+
+    fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {
+        riot::reconnect(self, Some(profile_id))
     }
     fn session_marks_revision(&self) -> u64 {
         accshift_core::platforms::session_marks::revision()

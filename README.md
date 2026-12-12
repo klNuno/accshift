@@ -62,8 +62,12 @@ can add a launcher without compiling anything
 
 ## Features
 
-- Switch from the grid, or from the `Ctrl+K` (`Cmd+K` on macOS) command palette.
-- Personas group one account per platform and switch them all at once.
+- Click a card to select an account, then click again to confirm the switch.
+- Search loaded accounts, notes, folders and personas across platforms with
+  `Ctrl+K` (`Cmd+K` on macOS).
+- Personas group one account per platform. Retry a failed step without
+  restarting the clients that already switched.
+- Right-click an expired Steam, Riot or Roblox account to reconnect it.
 - Folders, search, drag and drop, card colors and private notes for large
   libraries.
 - Light, Dark, Midnight, acrylic and Liquid Glass themes, all editable files
