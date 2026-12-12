@@ -465,6 +465,7 @@ impl AppModel {
         let (Some(panel), Some(b)) = (self.settings_panel.as_mut(), self.booted.as_mut()) else {
             return;
         };
+        panel.diagnostic = jobs.backend().support_diagnostic();
         panel.poll_hydrate();
         panel.poll_telemetry();
         if panel.poll_calls(toasts, now) {

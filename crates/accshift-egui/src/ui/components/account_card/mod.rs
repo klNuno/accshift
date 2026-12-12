@@ -18,15 +18,15 @@
 //! - The avatar: centred, 8 px over the name, the avatar radius, the muted
 //!   background. On hover its box turns elevated and lifts 1 px, the
 //!   picture zooms to 1.04; an active card outlines it 2 px. The picture
-//!   blurs and dims to half over 300 ms while armed, switching or
-//!   refreshing; the initials while armed or switching.
+//!   blurs and dims to half over 300 ms while switching or
+//!   refreshing; the initials while switching.
 //! - The name: 12 px 500 on a 16 px body line. It ends in an ellipsis; once
 //!   a hover found it overflowing, it scrolls at 42 px/s with 2 s pauses.
 //! - The meta stack, 4 px under the name, its lines 2 px apart: the
 //!   username row (note icon, username, badge), the inline note and the
 //!   last login.
-//! - Armed (the first press): a play triangle over the avatar and a "click
-//!   again" hint at the bottom, both fading in over 150 ms.
+//! - Armed (the first press): the portrait and a named confirmation
+//!   in the theme accent.
 //!
 //! The extension panel: [`super::card_extension`], under the face.
 //!
@@ -212,13 +212,10 @@ fn set_state(ctx: &Context, id: Id, s: State) {
     });
 }
 
-/// Whether the card wants [`AvatarPicture::blurred`] this frame: armed,
+/// Whether the card wants [`AvatarPicture::blurred`] this frame:
 /// switching, refreshing, or fading back from one of those.
 pub fn wants_blur(ctx: &Context, id: Id, item: &AccountCardItem) -> bool {
-    item.switching || item.avatar.refreshing || {
-        let s = state(ctx, id);
-        s.confirm || s.blurring
-    }
+    item.switching || item.avatar.refreshing || state(ctx, id).blurring
 }
 
 /// What every phase of a frame reads: the props, the measured lines and
@@ -326,9 +323,8 @@ pub fn account_card(ui: &mut Ui, rect: Rect, props: &AccountCardProps) -> CardOu
     let item = props.item;
     let mut card = Card::measure(ui.ctx(), props, rect);
     let ctx = card.ctx.clone();
-    let response = input::sense(ui, &card);
-
     let mut st = state(&ctx, props.id);
+    let response = input::sense(ui, &card, st.confirm && !item.dragged);
     let hover = input::Hover::read(&ctx, &response, &st, item);
     // Events first: the armed state they change shows this frame.
     let events = input::arm(ui, &response, &mut st, &card);
@@ -349,10 +345,17 @@ pub fn account_card(ui: &mut Ui, rect: Rect, props: &AccountCardProps) -> CardOu
 
     let painter = card.painter(ui);
     let shown = confirm::fade_in(&ctx, props.id, armed);
-    avatar::paint(&card, &painter, &look, &mut st, armed, shown);
-    labels::paint(&card, &painter, &name);
+    avatar::paint(&card, &painter, &look, &mut st, shown);
     if armed {
         confirm::paint_hint(&painter, &card, shown);
+        card.place.paint_outline(
+            ui,
+            0.0,
+            card.v().radius_md,
+            card.v().accent_text.mix(0.65, card.v().fg),
+        );
+    } else {
+        labels::paint(&card, &painter, &name);
     }
     look::paint_outlines(ui, &card, &response, extension.visible);
     card.place.end_group(ui);

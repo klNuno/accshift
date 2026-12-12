@@ -68,6 +68,7 @@ pub fn setup_key(platform_id: &str, kind: SetupKey) -> String {
 pub struct AddFlowEntry {
     pub platform_id: String,
     pub status: AddFlowStatus,
+    pub reconnect_id: Option<String>,
 }
 
 /// What the flow reads from the app: the active tab, the open folder and
@@ -128,6 +129,8 @@ impl PendingSetupAccount {
 /// What a chip of the setup card does when clicked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupChipAction {
+    /// Ask the client for the current setup status without restarting it.
+    Resume,
     /// The red Close chip: [`PlatformAddFlow::cancel`].
     Cancel,
     /// Roblox's "Copy code": put the quick login code on the clipboard.
@@ -211,13 +214,19 @@ impl PlatformAddFlow {
 
     /// A setup the account loader just began.
     pub fn start(&mut self, ctx: &AddFlowContext<'_>, platform_id: &str, status: AddFlowStatus) {
+        let reconnect_id = status
+            .account_id
+            .clone()
+            .filter(|_| platform_id == "roblox" && status.state == "waiting_for_login");
+        if reconnect_id.is_none() {
+            track(ctx.jobs, platform_id, |backend, id| {
+                backend.telemetry_track_account_add_started(id)
+            });
+        }
         self.flow = Some(AddFlowEntry {
             platform_id: platform_id.to_string(),
             status: status.clone(),
-        });
-        // The opening is the denominator of the funnel.
-        track(ctx.jobs, platform_id, |backend, id| {
-            backend.telemetry_track_account_add_started(id)
+            reconnect_id,
         });
         match status.state() {
             // Some setups finish at once (Discord adopting the session).
@@ -230,6 +239,9 @@ impl PlatformAddFlow {
     /// Asks the adapter for the setup's status now. Ends the flow when its platform has no
     /// adapter.
     pub fn poll_now(&mut self, ctx: &AddFlowContext<'_>) {
+        if self.poll.is_some() || self.cancel.is_some() {
+            return;
+        }
         self.clear_timer();
         let Some(current) = self.flow.clone() else {
             self.stop();
@@ -243,8 +255,9 @@ impl PlatformAddFlow {
         let id = setup_id.clone();
         self.poll = Some((
             setup_id,
-            ctx.jobs
-                .run(move |backend| adapter.poll_add_flow(backend, &id)),
+            ctx.jobs.run(move |backend| {
+                adapter.poll_setup(backend, &id, current.reconnect_id.as_deref())
+            }),
         ));
     }
 
@@ -267,12 +280,20 @@ impl PlatformAddFlow {
                 flow.status = next.clone();
                 match next.state() {
                     AddFlowState::Ready => self.handle_ready(ctx, &platform_id, &next),
-                    AddFlowState::Failed => report_add_failure(ctx.jobs, &platform_id),
+                    AddFlowState::Failed => {
+                        if flow.reconnect_id.is_none() {
+                            report_add_failure(ctx.jobs, &platform_id)
+                        }
+                    }
                     _ => self.schedule_poll(ctx.now),
                 }
             }
             Err(error) => {
-                report_add_failure(ctx.jobs, &platform_id);
+                if flow.reconnect_id.is_none() {
+                    report_add_failure(ctx.jobs, &platform_id);
+                } else {
+                    flow.status.account_display_name = None;
+                }
                 flow.status.state = "failed".to_string();
                 flow.status.error_message = Some(error.message);
             }
@@ -287,9 +308,15 @@ impl PlatformAddFlow {
         platform_id: &str,
         status: &AddFlowStatus,
     ) {
-        track(ctx.jobs, platform_id, |backend, id| {
-            backend.telemetry_track_account_added(id)
-        });
+        let reconnect = self
+            .flow
+            .as_ref()
+            .is_some_and(|entry| entry.reconnect_id.is_some());
+        if !reconnect {
+            track(ctx.jobs, platform_id, |backend, id| {
+                backend.telemetry_track_account_added(id)
+            });
+        }
         let adapter = ctx.registry.adapter(platform_id);
         let prime = ctx
             .registry
@@ -314,6 +341,7 @@ impl PlatformAddFlow {
             }));
         }
         let text = match status.account_display_name.as_deref() {
+            _ if reconnect => Text::key("session.reconnected"),
             Some(profile) if !profile.is_empty() => Text::with(
                 setup_key(platform_id, SetupKey::ReadyWithProfile),
                 [("profile", profile)],
@@ -348,9 +376,11 @@ impl PlatformAddFlow {
         }
         // Counted whether or not the adapter has anything to cancel: the
         // funnel measures the user walking away.
-        track(ctx.jobs, &current.platform_id, |backend, id| {
-            backend.telemetry_track_account_add_cancelled(id)
-        });
+        if current.reconnect_id.is_none() {
+            track(ctx.jobs, &current.platform_id, |backend, id| {
+                backend.telemetry_track_account_add_cancelled(id)
+            });
+        }
         let Some(adapter) = ctx.registry.adapter(&current.platform_id) else {
             self.stop();
             return;
@@ -487,6 +517,20 @@ impl PlatformAddFlow {
                 Text::key("platform.newAccountPending"),
                 pending_username(flow),
             )
+        } else if flow.platform_id == "riot" {
+            let status = match flow.status.state() {
+                AddFlowState::Capturing => "riot.setupCapturing",
+                AddFlowState::Busy => "platform.setupBusy",
+                AddFlowState::Failed => "riot.setupFailed",
+                AddFlowState::WaitingForClient => "riot.setupWaitingForClient",
+                _ if flow.status.error_message.as_deref()
+                    == Some(accshift_core::platforms::RIOT_SETUP_NOT_PERSISTED) =>
+                {
+                    "riot.setupNotPersisted"
+                }
+                _ => "riot.setupDetected",
+            };
+            (Text::raw(detected), Text::key(status))
         } else {
             (
                 Text::raw(detected),
@@ -540,7 +584,10 @@ impl PlatformAddFlow {
 
 /// The one line the card shows while nothing is detected.
 fn pending_username(entry: &AddFlowEntry) -> Text {
-    if entry.status.state() == AddFlowState::Busy {
+    if entry.status.error_message.as_deref() == Some(accshift_core::platforms::RECONNECT_UNVERIFIED)
+    {
+        Text::key("session.reconnectRefused")
+    } else if entry.status.state() == AddFlowState::Busy {
         Text::key("platform.setupBusy")
     } else {
         Text::key(setup_key(&entry.platform_id, SetupKey::WaitingForLogin))
@@ -590,7 +637,9 @@ fn failed_section(platform_id: &str, text: Text) -> CardSection {
 
 /// The section naming the account the setup detected, `None` before.
 fn detected_section(platform_id: &str, display: &str) -> Option<CardSection> {
-    if display.is_empty() {
+    // Riot has its own pending section. Detection alone cannot confirm
+    // that the session will survive a restart.
+    if display.is_empty() || platform_id == "riot" {
         return None;
     }
     Some(CardSection {
@@ -677,7 +726,9 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
         (_, AddFlowState::Ready) => return None,
         ("roblox", AddFlowState::Failed) => {
             actions.push(((1, 0), SetupChipAction::Cancel));
-            let text = if error.is_empty() {
+            let text = if error == accshift_core::platforms::RECONNECT_UNVERIFIED {
+                Text::key("session.reconnectRefused")
+            } else if error.is_empty() {
                 Text::key("roblox.setupFailedMessage")
             } else {
                 Text::raw(error)
@@ -700,26 +751,41 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
                 close_section(error),
             ]
         }
-        ("riot", AddFlowState::WaitingForClient) => vec![
-            section_text(Text::key("riot.setupWaitingForClient"), true),
-            section_lines(vec![line("riot.setupStaySignedIn")]),
-        ],
         ("riot", AddFlowState::Capturing) => {
-            std::iter::once(section_text(Text::key("riot.setupCapturing"), true))
-                .chain(detected)
-                .collect()
+            vec![section_text(Text::key("riot.setupCapturing"), true)]
         }
-        ("riot", _) => {
-            let first = if error.is_empty() {
-                section_text(Text::key("riot.setupWaitingForLogin"), true)
+        ("riot", state) => {
+            let text = if state == AddFlowState::WaitingForClient {
+                Text::key("riot.setupWaitingForClient")
             } else if error == accshift_core::platforms::RIOT_SETUP_NOT_PERSISTED {
-                section_text(Text::key("riot.setupNotPersisted"), false)
+                Text::key("riot.setupNotPersisted")
+            } else if !error.is_empty() {
+                Text::raw(error)
+            } else if !display.is_empty() {
+                Text::key("riot.setupAwaitingSession")
             } else {
-                section_text(Text::raw(error), false)
+                Text::key("riot.setupSignInAndStay")
             };
-            let second =
-                detected.unwrap_or_else(|| section_lines(vec![line("riot.setupStaySignedIn")]));
-            vec![first, second]
+            actions.push(((1, 0), SetupChipAction::Resume));
+            actions.push(((1, 1), SetupChipAction::Cancel));
+            vec![
+                section_text(text, error.is_empty()),
+                CardSection {
+                    title: (!display.is_empty()).then(|| Text::key("riot.setupDetected")),
+                    text: (!display.is_empty()).then(|| Text::raw(display)),
+                    chips: vec![
+                        CardChip {
+                            text: Text::key("riot.setupResume"),
+                            tone: ChipTone::Blue,
+                        },
+                        CardChip {
+                            text: Text::key("common.cancel"),
+                            tone: ChipTone::Slate,
+                        },
+                    ],
+                    ..CardSection::default()
+                },
+            ]
         }
         ("roblox", _) => vec![roblox_quick_login(display, &mut actions)],
         (_, AddFlowState::WaitingForClient) => vec![section_text(

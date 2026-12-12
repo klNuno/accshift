@@ -6,6 +6,7 @@
 //! skips the deep-link setting and the confirm, and keeps the PIN refusal,
 //! the platform checks, the tab change, the lookup and the toasts.
 
+use super::deck::{DeckAction, DeckRequest, DeckResult};
 use super::link::{find_account, parse_deep_link, DeepLinkSwitchRequest};
 use crate::accounts::loading::is_platform_usable;
 use crate::platforms::{PlatformAccount, PlatformRegistry, RuntimeOs};
@@ -43,6 +44,8 @@ impl DeepLinkView<'_> {
 /// matching [`DeepLinkAnswer`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeepLinkAction {
+    /// Local feedback only. Never starts or authorizes a switch.
+    Deck(DeckAction),
     Toast(Text),
     /// Load the accounts of this platform: answer `PlatformAccounts`.
     LoadPlatformAccounts(String),
@@ -67,6 +70,8 @@ pub enum DeepLinkAnswer {
     Confirmed(bool),
     TabChanged,
     Switched(bool),
+    Locked,
+    SignInRequired,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +107,7 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 struct Switch {
     request: DeepLinkSwitchRequest,
+    exact_id: bool,
     /// From a global shortcut: no confirm.
     shortcut: bool,
     platform_name: String,
@@ -122,10 +128,10 @@ impl Switch {
     /// The account the request names in `accounts`. A shortcut stores an
     /// account id and takes only that exact id: once its account is gone,
     /// a name lookup could land on another account. A link keeps the id,
-    /// username or display-name lookup.
+    /// username or display-name lookup unless sent by a configured key.
     fn named_in<'a>(&self, accounts: &'a [PlatformAccount]) -> Option<&'a PlatformAccount> {
         let reference = &self.request.account_ref;
-        if self.shortcut {
+        if self.exact_id {
             accounts.iter().find(|account| &account.id == reference)
         } else {
             find_account(accounts, reference)
@@ -189,6 +195,8 @@ pub struct DeepLinkController {
     started: bool,
     phase: Phase,
     pending: Option<Incoming>,
+    deck: Option<DeckRequest>,
+    displaced: Vec<DeckRequest>,
 }
 
 impl Default for DeepLinkController {
@@ -203,6 +211,8 @@ impl DeepLinkController {
             started: false,
             phase: Phase::Idle,
             pending: None,
+            deck: None,
+            displaced: Vec::new(),
         }
     }
 
@@ -256,10 +266,20 @@ impl DeepLinkController {
         self.handle(Incoming::Url(url), now);
     }
 
+    /// Links replaced in the queue can be declined while a dialog is open.
+    pub fn take_displaced_deck_requests(&mut self) -> Vec<DeckRequest> {
+        std::mem::take(&mut self.displaced)
+    }
+
     /// Starts a link; while busy, only the latest one is kept for later.
     fn handle(&mut self, incoming: Incoming, now: Instant) {
         if self.is_busy() {
-            self.pending = Some(incoming);
+            if let Some(Incoming::Url(old)) = self.pending.replace(incoming) {
+                // Bound work per frame even for a flood of untrusted URLs.
+                if self.displaced.len() < 16 && parse_deep_link(&old).is_some() {
+                    self.displaced.extend(DeckRequest::from_url(&old));
+                }
+            }
             return;
         }
         self.phase = match incoming {
@@ -273,7 +293,10 @@ impl DeepLinkController {
     }
 
     /// Ends the link in flight and starts the queued one, if any.
-    fn finish(&mut self, now: Instant) {
+    fn finish(&mut self, now: Instant, actions: &mut Vec<DeepLinkAction>, result: DeckResult) {
+        if let Some(deck) = self.deck.take() {
+            actions.push(DeepLinkAction::Deck(DeckAction::Reply(deck, result)));
+        }
         self.phase = Phase::Idle;
         if let Some(next) = self.pending.take() {
             self.handle(next, now);
@@ -304,8 +327,9 @@ impl DeepLinkController {
                     if view.settings.deep_links_enabled {
                         actions.push(DeepLinkAction::Toast(Text::key("toast.deepLinkInvalid")));
                     }
-                    return self.finish(now);
+                    return self.finish(now, actions, DeckResult::Failed);
                 };
+                self.deck = DeckRequest::from_url(&url);
                 self.phase = Phase::WaitBootForSwitch {
                     request,
                     shortcut: false,
@@ -321,7 +345,7 @@ impl DeepLinkController {
                     return self.gate(request, shortcut, view, now, actions);
                 }
                 if now.duration_since(since) > BOOT_TIMEOUT {
-                    return self.finish(now);
+                    return self.finish(now, actions, DeckResult::Failed);
                 }
                 self.phase = Phase::WaitBootForSwitch {
                     request,
@@ -353,14 +377,14 @@ impl DeepLinkController {
                 // The visible tab is the one the switch runs on: another tab
                 // picked meanwhile may hold an account with the same id.
                 if view.active_tab != switch.request.platform_id {
-                    return self.finish(now);
+                    return self.finish(now, actions, DeckResult::Failed);
                 }
                 if view.loader_busy(since, now) {
                     self.phase = Phase::WaitLoaderAfterTab { switch, since };
                     return;
                 }
                 match switch.confirmed_in(view.accounts) {
-                    Some(account) => self.switch(switch, account.clone(), actions),
+                    Some(account) => self.switch(switch, account.clone(), view, now, actions),
                     None => {
                         actions.push(DeepLinkAction::LoadAccounts);
                         self.phase = Phase::AwaitReloadAfterTab(switch);
@@ -382,17 +406,18 @@ impl DeepLinkController {
         actions: &mut Vec<DeepLinkAction>,
     ) {
         if view.pin_locked {
-            return self.finish(now);
+            return self.finish(now, actions, DeckResult::Refused);
         }
         let platform_name = match admit_platform(&request, shortcut, view) {
             Ok(name) => name,
             Err(toast) => {
                 actions.push(DeepLinkAction::Toast(toast));
-                return self.finish(now);
+                return self.finish(now, actions, DeckResult::Refused);
             }
         };
         let on_other_tab = view.active_tab != request.platform_id;
         let switch = Switch {
+            exact_id: shortcut || self.deck.is_some(),
             shortcut,
             platform_name,
             on_other_tab,
@@ -433,7 +458,7 @@ impl DeepLinkController {
                 ("account", switch.request.account_ref.clone()),
             ],
         )));
-        self.finish(now);
+        self.finish(now, actions, DeckResult::Failed);
     }
 
     /// The account is found: a link asks to confirm it, a shortcut goes on.
@@ -461,8 +486,14 @@ impl DeepLinkController {
         &mut self,
         mut switch: Switch,
         account: PlatformAccount,
+        view: &DeepLinkView<'_>,
+        now: Instant,
         actions: &mut Vec<DeepLinkAction>,
     ) {
+        // The PIN may have locked again while the dialog or tab was open.
+        if view.pin_locked || (!switch.shortcut && !view.settings.deep_links_enabled) {
+            return self.finish(now, actions, DeckResult::Refused);
+        }
         actions.push(DeepLinkAction::Switch(account.clone()));
         switch.account = Some(account);
         self.phase = Phase::AwaitSwitch(switch);
@@ -482,9 +513,9 @@ impl DeepLinkController {
             ));
             self.phase = Phase::AwaitTabChange(switch);
         } else if let Some(account) = switch.account.clone() {
-            self.switch(switch, account, actions);
+            self.switch(switch, account, view, now, actions);
         } else {
-            self.finish(now);
+            self.finish(now, actions, DeckResult::Failed);
         }
     }
 
@@ -492,10 +523,12 @@ impl DeepLinkController {
     /// failed to load). The link ends without a toast and the queued one,
     /// if any, starts.
     pub fn fail(&mut self, view: &DeepLinkView<'_>, now: Instant) -> Vec<DeepLinkAction> {
+        let mut actions = Vec::new();
         if self.is_busy() {
-            self.finish(now);
+            self.finish(now, &mut actions, DeckResult::Failed);
         }
-        self.poll(view, now)
+        actions.extend(self.poll(view, now));
+        actions
     }
 
     /// The shell's answer to the last action. `view` is read after it.
@@ -521,37 +554,58 @@ impl DeepLinkController {
                 }
             }
             (Phase::AwaitConfirm(switch), DeepLinkAnswer::Confirmed(allowed)) => {
-                if allowed {
+                if allowed && !view.pin_locked {
                     self.confirmed(switch, view, now, &mut actions);
                 } else {
-                    self.finish(now);
+                    self.finish(now, &mut actions, DeckResult::Refused);
                 }
             }
             (Phase::AwaitTabChange(switch), DeepLinkAnswer::TabChanged) => {
                 if view.active_tab != switch.request.platform_id {
-                    self.finish(now);
+                    self.finish(now, &mut actions, DeckResult::Failed);
                 } else {
                     self.phase = Phase::WaitLoaderAfterTab { switch, since: now };
                 }
             }
             (Phase::AwaitReloadAfterTab(switch), DeepLinkAnswer::AccountsLoaded) => {
                 if view.active_tab != switch.request.platform_id {
-                    self.finish(now);
+                    self.finish(now, &mut actions, DeckResult::Failed);
                 } else {
                     match switch.confirmed_in(view.accounts) {
-                        Some(account) => self.switch(switch, account.clone(), &mut actions),
+                        Some(account) => {
+                            self.switch(switch, account.clone(), view, now, &mut actions)
+                        }
                         None => self.not_found(&switch, &mut actions, now),
                     }
                 }
             }
+            (Phase::AwaitSwitch(_), DeepLinkAnswer::Locked) => {
+                self.finish(now, &mut actions, DeckResult::Refused);
+            }
+            (Phase::AwaitSwitch(_), DeepLinkAnswer::SignInRequired) => {
+                self.finish(now, &mut actions, DeckResult::Reconnect);
+            }
             (Phase::AwaitSwitch(switch), DeepLinkAnswer::Switched(switched)) => {
-                if switched {
+                if switched && self.deck.is_none() {
                     actions.push(DeepLinkAction::Toast(Text::with(
                         "toast.deepLinkSwitched",
-                        [("account", switch.account_label())],
+                        [
+                            ("platform", switch.platform_name.clone()),
+                            ("account", switch.account_label()),
+                        ],
                     )));
                 }
-                self.finish(now);
+                if switched && switch.request.platform_id == "steam" {
+                    if let (Some(deck), Some(account)) = (self.deck.take(), switch.account) {
+                        actions.push(DeepLinkAction::Deck(DeckAction::VerifySteam(deck, account)));
+                    }
+                }
+                let result = if switched {
+                    DeckResult::Unverified
+                } else {
+                    DeckResult::Failed
+                };
+                self.finish(now, &mut actions, result);
             }
             (phase, _) => self.phase = phase,
         }

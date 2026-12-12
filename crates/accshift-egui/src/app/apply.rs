@@ -77,6 +77,18 @@ impl AppModel {
             Action::AccountSwitch(id) => self.account_switch(&id),
             Action::AccountActivate(id) => self.account_activate(&id),
             Action::AddAccount => self.add_account(),
+            Action::CancelSetup => self.cancel_add_flow(),
+            Action::RevealSetup => {
+                if let Some(flow) = self
+                    .booted
+                    .as_ref()
+                    .and_then(|b| b.accounts.add_flow.flow())
+                {
+                    self.change_tab(flow.platform_id.clone());
+                    self.navigate_to_folder(None);
+                    self.apply_one(ctx, Action::SearchChanged(String::new()));
+                }
+            }
             Action::SetupChip(section, chip) => self.apply_setup_chip(ctx, section, chip),
             Action::ApplyUpdate => self.apply_update(ctx),
             Action::NavigateToFolder(folder) => self.navigate_to_folder(folder),
@@ -190,6 +202,16 @@ impl AppModel {
             .cancel_add_flow_if_conflicting(&self.jobs, &tab, &tab, Some(id));
     }
 
+    pub(super) fn reconnect_roblox(&mut self, id: String) {
+        if let Some(b) = self
+            .booted
+            .as_mut()
+            .filter(|b| b.nav.active_tab == "roblox")
+        {
+            b.accounts.reconnect_roblox(&self.jobs, &mut b.stores, id);
+        }
+    }
+
     /// The title bar's plus: starts the add-account flow.
     fn add_account(&mut self) {
         if let Some(b) = self.booted.as_mut() {
@@ -198,7 +220,7 @@ impl AppModel {
         }
     }
 
-    /// Opens `folder`, `None` being the root, dropping a pending setup. The
+    /// Opens `folder`, `None` being the root, keeping a pending setup. The
     /// folder already open (the breadcrumb's current crumb) changes nothing.
     fn navigate_to_folder(&mut self, folder: Option<String>) {
         let Some(b) = self.booted.as_mut() else {
@@ -208,22 +230,15 @@ impl AppModel {
             return;
         }
         let tab = b.nav.active_tab.clone();
-        b.accounts
-            .cancel_add_flow_if_conflicting(&self.jobs, &tab, &tab, None);
         b.accounts.navigate_to(&b.stores, &tab, folder);
     }
 
-    /// The back card: the parent folder, dropping a pending setup when it
-    /// leaves a folder.
+    /// The back card opens the parent folder.
     fn navigate_back(&mut self) {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
         let tab = b.nav.active_tab.clone();
-        if b.accounts.navigation.current_folder_id().is_some() {
-            b.accounts
-                .cancel_add_flow_if_conflicting(&self.jobs, &tab, &tab, None);
-        }
         b.accounts.navigate_back(&b.stores, &tab);
     }
 
@@ -241,8 +256,7 @@ impl AppModel {
         b.nav.show_personas = true;
     }
 
-    /// A platform tab: leaves personas; a usable other tab cancels the old
-    /// tab's setup, closes bulk edit and settings and loads the new one.
+    /// Browsing a different platform does not abandon a pending sign-in.
     fn change_tab(&mut self, tab: String) {
         let Some(b) = self.booted.as_mut() else {
             return;
@@ -255,8 +269,6 @@ impl AppModel {
             b.nav.show_settings = false;
             return;
         }
-        let previous = b.nav.active_tab.clone();
-        b.accounts.cancel_add_flow(&self.jobs, &previous);
         b.bulk.close();
         b.nav.show_settings = false;
         b.nav.active_tab = tab.clone();
@@ -306,7 +318,68 @@ impl AppModel {
             }
             ToastEvent::Close(id) => self.toasts.remove(id),
             ToastEvent::Action(id) => {
-                self.toasts.activate_action(id);
+                if self.backup.holds_writes()
+                    || self.backup.restart_needed()
+                    || self.deep_links.controller.is_busy()
+                {
+                    return;
+                }
+                let Some(b) = self.booted.as_ref() else {
+                    return;
+                };
+                if !b.search_allowed()
+                    || self.menu_switch.is_some()
+                    || b.personas.switching()
+                    || b.accounts.loading.switching_platform().is_some()
+                    || b.accounts.add_flow.is_active()
+                {
+                    return;
+                }
+                let Some(action) = self.toasts.activate_action(id) else {
+                    return;
+                };
+                if action == "platforms" {
+                    if self.settings_panel.is_none() {
+                        self.toggle_settings_panel();
+                    }
+                    self.focus_platform_search();
+                } else if let Some((platform, reconnect)) = action
+                    .strip_prefix("add:")
+                    .map(|platform| (platform, None))
+                    .or_else(|| {
+                        action
+                            .strip_prefix("roblox-reconnect:")
+                            .map(|id| ("roblox", Some(id)))
+                    })
+                {
+                    if b.stores
+                        .settings()
+                        .enabled_platforms
+                        .iter()
+                        .any(|id| id == platform)
+                        && platforms::usable(&b.platforms, platform, b.runtime_os)
+                    {
+                        self.change_tab(platform.to_owned());
+                        if let Some(id) = reconnect {
+                            self.reconnect_roblox(id.to_owned());
+                        } else {
+                            self.add_account();
+                        }
+                    }
+                } else if let Some((platform, account)) = action
+                    .strip_prefix("switch:")
+                    .and_then(|target| target.split_once(':'))
+                {
+                    // The shortcut path resolves exact IDs and checks the PIN,
+                    // enabled platforms and account presence again.
+                    self.deep_links.controller.on_shortcut(
+                        accshift_app::lifecycle::deep_link::DeepLinkSwitchRequest {
+                            platform_id: platform.to_owned(),
+                            account_ref: account.to_owned(),
+                        },
+                        Instant::now(),
+                    );
+                }
             }
         }
     }
@@ -314,12 +387,13 @@ impl AppModel {
     /// The command palette mounted as `mount` closes on any event; a run
     /// command then runs.
     fn apply_palette(&mut self, ctx: &Context, mount: u64, event: PaletteEvent) {
-        if !self.palette.as_ref().is_some_and(|p| p.mount == mount) {
+        let Some(palette) = self.palette.as_ref().filter(|p| p.mount == mount) else {
             return;
-        }
+        };
+        let query = palette.view.model.query().to_owned();
         self.set_palette_open(ctx, false);
         if let PaletteEvent::Run(action) = event {
-            self.run_palette(ctx, action);
+            self.run_palette(ctx, action, &query);
         }
     }
 }

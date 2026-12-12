@@ -601,6 +601,19 @@ impl Backend for Scripted {
         }
         self.inner.riot_capture_profile(profile_id)
     }
+
+    fn riot_open_client(&self) -> BackendResult<()> {
+        self.record("riot_open_client", String::new());
+        self.inner.riot_open_client()
+    }
+
+    fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {
+        self.record("riot_reconnect_profile", profile_id.to_string());
+        if let Some(answer) = self.next("riot_reconnect_profile") {
+            return answer;
+        }
+        self.inner.riot_reconnect_profile(profile_id)
+    }
     fn riot_check_sessions(&self) -> BackendResult<Vec<String>> {
         self.record("riot_check_sessions", String::new());
         if let Some(answer) = self.next("riot_check_sessions") {

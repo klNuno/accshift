@@ -57,6 +57,11 @@ impl Toast {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoadingEvent {
     Toast(Toast),
+    AddFailed {
+        platform_id: String,
+        roblox_reconnect_id: Option<String>,
+        toast: Toast,
+    },
     /// A toast that stays until [`LoadingEvent::DismissToast`] with its text.
     StickyToast(Toast),
     /// Remove the sticky toast showing this text.
@@ -78,9 +83,6 @@ pub enum LoadingEvent {
     },
     /// Minimize the window after a switch, when the setting asks.
     MinimizeWindow,
-    /// A switch finished; `succeeded` is whether it switched.
-    SwitchFinished {
-        account_id: String,
-        succeeded: bool,
-    },
+    /// Report even if the operation's original tab is no longer visible.
+    SwitchFinished(loader::SwitchReport),
 }

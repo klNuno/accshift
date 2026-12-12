@@ -100,7 +100,10 @@ pub enum AppEffect {
     RemoveAccount(String),
     /// Write the text to the clipboard, then
     /// [`toasts::copy_result_toast`] with the label resolved.
-    CopyToClipboard { text: String, label: Text },
+    CopyToClipboard {
+        text: String,
+        label: Text,
+    },
     /// Write several lines to the clipboard, then
     /// [`card_actions::bulk_urls_copied_toast`].
     CopyBulkUrls(Vec<String>),
@@ -110,6 +113,7 @@ pub enum AppEffect {
     CardNotesChanged,
     /// A menu task for `PlatformAdapter::run_task` on the job pool.
     RunPlatformTask(PlatformTask),
+    RobloxReconnect(String),
     /// Set the account label, then reload silently, with a
     /// `toast.renameAccountFailed` on error: run
     /// [`dialogs::rename_account_blocking`] on the pool and hand the result to
@@ -161,5 +165,8 @@ pub enum AppEffect {
     /// cards) was clicked: the id that caller gave it.
     CustomMenu(String),
     /// Count a persona switch in telemetry, errors ignored.
-    TrackPersonaSwitch { platforms: u64, succeeded: u64 },
+    TrackPersonaSwitch {
+        platforms: u64,
+        succeeded: u64,
+    },
 }

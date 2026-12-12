@@ -517,6 +517,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, ws: &mut Workspace, input: WorkspaceInput) 
         avatars,
         navigation,
         registry,
+        loading,
         clock,
         cs2,
         drag,
@@ -589,11 +590,31 @@ pub fn draw(ui: &mut Ui, rect: Rect, ws: &mut Workspace, input: WorkspaceInput) 
                 mode,
             };
             y += toolbar.draw(ui, &mut ws.search, &f, y, &mut actions);
-            if let Some(error) = &view.error {
-                y += body::error_banner(ui, &f, y, &error.resolve(locale));
+            if let Some(flow) = add_flow
+                .flow()
+                .filter(|_| setup.is_none() || mode == ViewMode::List)
+            {
+                let name = registry
+                    .definition(&flow.platform_id)
+                    .map_or(flow.platform_id.as_str(), |def| def.name.as_str());
+                y += body::setup_bar(ui, &f, y, name, setup.is_none(), &mut actions);
             }
-            if let Some(message) = Message::for_view(&view.body, locale) {
+            if let Some(error) = &view.error {
+                y += body::error_banner(ui, &f, y, &error.resolve(locale), &mut actions);
+            }
+            if let Some(message) =
+                Message::for_view(&view.body, locale).filter(|_| view.error.is_none())
+            {
                 y += body::center_message(ui, &f, y, &message);
+                if matches!(view.body, DisplayBody::NoAccounts { .. })
+                    && !loading.loader.adding()
+                    && !add_flow.is_active()
+                    && !bulk_edit
+                    && !navigation.is_searching()
+                    && path.is_empty()
+                {
+                    y += body::first_account(ui, &f, y, &mut actions);
+                }
             } else if let DisplayBody::Items {
                 items,
                 folder_empty,

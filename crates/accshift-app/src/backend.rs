@@ -10,9 +10,53 @@ use crate::types::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Only closed vocabulary codes are retained. The original error and its
+/// account, path or custom platform name never enter the clipboard preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupportDiagnostic {
+    platform: &'static str,
+    operation: &'static str,
+    cause: &'static str,
+}
+
+impl SupportDiagnostic {
+    pub(crate) fn new(
+        platform: &str,
+        operation: &str,
+        cause: accshift_core::error::PlatformErrorKind,
+    ) -> Self {
+        use accshift_core::telemetry::{self, OPERATIONS};
+        Self {
+            platform: telemetry::platform_code(platform),
+            operation: match operation {
+                "switch" => "switch",
+                "load" => "load",
+                "setup" => "setup",
+                _ => telemetry::code_from(operation, OPERATIONS),
+            },
+            cause: telemetry::error_code_for_kind(cause),
+        }
+    }
+
+    pub fn preview(self) -> String {
+        format!(
+            "Accshift {} · {} · {} · {}",
+            crate::lifecycle::updater::APP_VERSION,
+            self.platform,
+            self.operation,
+            self.cause
+        )
+    }
+}
+
 /// The logic layer the UI talks to. `Send + Sync` so one instance serves the
 /// whole job pool.
 pub trait Backend: Send + Sync {
+    /// Last error of this process, in memory only. Safe on the UI thread.
+    fn support_diagnostic(&self) -> Option<SupportDiagnostic> {
+        None
+    }
+
     // ---------------------------------------------------------------- app
 
     /// Legacy migration, client storage snapshot, custom themes, runtime OS and
@@ -187,6 +231,8 @@ pub trait Backend: Send + Sync {
     // ---------------------------------------------------------------- Riot, Roblox
 
     fn riot_capture_profile(&self, profile_id: &str) -> BackendResult<()>;
+    fn riot_open_client(&self) -> BackendResult<()>;
+    fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()>;
     /// Riot profile ids whose saved session is past its restore window,
     /// read offline from the snapshots. Unreadable ones are left out.
     fn riot_check_sessions(&self) -> BackendResult<Vec<String>>;
@@ -270,4 +316,21 @@ pub trait Backend: Send + Sync {
     fn telemetry_track_streamer_mode(&self) -> BackendResult<()>;
     /// What the telemetry backend holds for this install (Mode B).
     fn telemetry_export(&self) -> BackendResult<Value>;
+}
+
+#[test]
+fn the_diagnostic_discards_personal_fields_and_unknown_codes() {
+    let line = SupportDiagnostic::new(
+        "player@example.org",
+        "C:/users/Player",
+        accshift_core::error::PlatformErrorKind::Io,
+    )
+    .preview();
+    assert_eq!(
+        line,
+        format!(
+            "Accshift {} · other · other · io",
+            crate::lifecycle::updater::APP_VERSION
+        )
+    );
 }

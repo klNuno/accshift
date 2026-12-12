@@ -144,6 +144,10 @@ pub fn expired_presentation() -> WarningPresentation {
 }
 
 impl RobloxSessions {
+    pub fn is_expired(&self, user_id: &str) -> bool {
+        self.dead.state(user_id) == Some(SessionState::Expired)
+    }
+
     /// A switch refused with HTTP 401 proves the cookie dead, whatever the
     /// health-check setting.
     pub fn mark_expired(&mut self, user_id: &str) {

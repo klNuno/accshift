@@ -439,10 +439,27 @@ fn failed_commands_record_their_operation_and_error_family() {
     assert!(real
         .platform_switch_account("steam", "", &json!({}))
         .is_err());
+    let diagnostic = real.support_diagnostic().unwrap().preview();
+    assert!(diagnostic.contains(" · steam · switch · "), "{diagnostic}");
     #[cfg(windows)]
     {
         assert!(real.roblox_add_account_by_cookie("  ").is_err());
         assert!(real.riot_capture_profile(" x").is_err());
+    }
+    // Invalid IDs fail locally, before a client can be touched.
+    assert!(real
+        .steam_switch_account_and_launch_game("test", "bad", false, "", "graceful")
+        .is_err());
+    let last = || real.support_diagnostic().unwrap().preview();
+    assert!(last().contains(" · steam · switch · "), "{}", last());
+    #[cfg(windows)]
+    {
+        assert!(real.riot_reconnect_profile(" x").is_err());
+        assert!(last().contains(" · riot · setup · "), "{}", last());
+        assert!(real
+            .riot_switch_profile_and_launch_game(" x", "bad")
+            .is_err());
+        assert!(last().contains(" · riot · switch · "), "{}", last());
     }
     // Unknown platform: refused before anything is recorded.
     assert!(real.platform_forget_account("nope", "x").is_err());
@@ -574,7 +591,6 @@ fn mode_a_toggle_and_onboarding_rules() {
     assert!(!real.telemetry_get_state().unwrap().onboarding_completed);
 
     real.telemetry_complete_onboarding(false, false).unwrap();
-    assert_eq!(fake.wait_for("/t/consent").body["choice"], "refused");
     let state = real.telemetry_get_state().unwrap();
     assert!(state.onboarding_completed && !state.mode_a_enabled);
     assert!(config(&scratch).telemetry.anonymous_id.is_empty());
@@ -584,6 +600,8 @@ fn mode_a_toggle_and_onboarding_rules() {
     real.telemetry_track_streamer_mode().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(fake.on("/t/track").is_empty());
+
+    assert!(fake.on("/t/consent").is_empty(), "refusal leaked");
 
     // Mode A on later: an anonymous id appears and events flow.
     real.telemetry_set_mode_a(true).unwrap();
@@ -700,4 +718,18 @@ fn a_failed_bridge_fetch_is_recorded_as_cs2_bridge_fetch() {
     assert_eq!(failed[0]["operation"], "cs2_bridge_fetch");
     assert_eq!(failed[0]["platform"], "steam");
     assert_eq!(failed[0]["error_code"], "other");
+}
+
+#[test]
+fn replay_cannot_revive_counters_and_downgrade_forgets_the_profile() {
+    let fake = Fake::start();
+    let (scratch, real) = on_fake("replay", &fake);
+    real.telemetry_complete_onboarding(true, true).unwrap();
+    fake.wait_for("/t/consent");
+    let id = config(&scratch).telemetry.install_id;
+    real.telemetry_complete_onboarding(false, false).unwrap();
+    assert!(config(&scratch).telemetry.install_id.is_empty());
+    assert_eq!(fake.wait_for("/t/forget").body["install_id"], id);
+    real.telemetry_complete_onboarding(true, false).unwrap();
+    assert!(!real.telemetry_get_state().unwrap().mode_a_enabled);
 }

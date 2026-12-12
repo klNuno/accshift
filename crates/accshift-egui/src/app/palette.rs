@@ -2,18 +2,22 @@
 //! read from the app, and its commands mapped onto the app's actions. The
 //! view is `ui::components::command_palette`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
+use accshift_app::accounts::loader::AccountLoader;
+use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::actions::palette::{
-    palette_commands, PaletteAction, PaletteCommand, RegistryInput,
+    fold_text, palette_commands, PaletteAction, PaletteCommand, PalettePlatform, RegistryInput,
 };
-use accshift_app::folders::FolderInfo;
-use accshift_app::platforms::PlatformDef as AppPlatformDef;
+use accshift_app::platforms::PlatformAccount;
 use accshift_app::stores::ViewMode;
+use accshift_app::text::Text;
 use egui::Context;
 
-use super::platforms::RuntimeOs;
-use super::{Action, AppModel};
+use super::personas::PersonasEvent;
+use super::platforms::{self, RuntimeOs};
+use super::{Action, AppModel, Booted};
 use crate::theme::Rgba;
 use crate::ui::components::command_palette::{self, PaletteView};
 
@@ -27,6 +31,46 @@ pub struct PaletteState {
 pub struct PaletteCommands {
     pub commands: Vec<PaletteCommand>,
     pub accents: Vec<Option<Rgba>>,
+}
+
+/// Only lists already read by the grid, shortcuts or personas. A cached
+/// result can identify a target but cannot authorize a switch.
+#[derive(Default)]
+pub(super) struct PaletteLists {
+    known: BTreeMap<String, Vec<PlatformAccount>>,
+    pending: Option<(String, String)>,
+}
+
+impl PaletteLists {
+    pub(super) fn remember(&mut self, platform: &str, accounts: &[PlatformAccount]) {
+        self.known.insert(platform.to_owned(), accounts.to_vec());
+    }
+
+    pub(super) fn leave_tab(&mut self, loader: &AccountLoader) {
+        self.pending = None;
+        if let Some(id) = loader.adapter_id() {
+            if loader.error().is_some() {
+                self.known.remove(id);
+            } else if !loader.loading() || !loader.accounts().is_empty() {
+                self.remember(id, loader.accounts());
+            }
+        }
+    }
+}
+
+fn enabled(b: &Booted, id: &str) -> bool {
+    b.stores
+        .settings()
+        .enabled_platforms
+        .iter()
+        .any(|p| p == id)
+        && platforms::usable(&b.platforms, id, b.runtime_os)
+}
+
+impl Booted {
+    pub(super) fn search_allowed(&self) -> bool {
+        !self.secure.is_obscured() && !self.secure.is_backend_locked() && !self.streamer.active()
+    }
 }
 
 impl AppModel {
@@ -51,7 +95,7 @@ impl AppModel {
 
     /// `commandRegistry.getCommands()`.
     pub(super) fn palette_commands(&self) -> PaletteCommands {
-        let Some(b) = self.booted.as_ref() else {
+        let Some(b) = self.booted.as_ref().filter(|b| b.search_allowed()) else {
             return PaletteCommands {
                 commands: Vec::new(),
                 accents: Vec::new(),
@@ -64,10 +108,18 @@ impl AppModel {
             .iter()
             .filter(|p| settings.enabled_platforms.contains(&p.id))
             .collect();
-        let defs = b.accounts.registry.defs();
-        let enabled_defs: Vec<&AppPlatformDef> = enabled
+        let loader = &b.accounts.loading.loader;
+        let enabled_defs: Vec<_> = enabled
             .iter()
-            .filter_map(|p| defs.iter().find(|d| d.id == p.id))
+            .filter_map(|p| {
+                let def = b.accounts.registry.definition(&p.id)?;
+                let accounts = if p.id == b.nav.active_tab {
+                    Some(loader.accounts())
+                } else {
+                    b.accounts.palette_lists.known.get(&p.id).map(Vec::as_slice)
+                };
+                Some(PalettePlatform { def, accounts })
+            })
             .collect();
         let unavailable: BTreeSet<String> = enabled
             .iter()
@@ -76,23 +128,15 @@ impl AppModel {
             .collect();
         let active = b.platforms.iter().find(|p| p.id == b.nav.active_tab);
         let usable = active.is_some_and(|p| p.supports(os));
-        let folders = b.stores.folders();
-        let current_folders: Vec<&FolderInfo> = b
-            .accounts
-            .navigation
-            .folder_items()
-            .iter()
-            .filter_map(|item| folders.folder(&item.id))
-            .collect();
-        let loader = &b.accounts.loading.loader;
         let commands = palette_commands(&RegistryInput {
-            accounts: loader.accounts(),
+            notes: Some(b.stores.account_card_notes()),
+            personas: b.stores.personas(),
             current_account_id: loader.current_account_id(),
             enabled_platforms: &enabled_defs,
             unavailable_platform_ids: &unavailable,
             active_tab: &b.nav.active_tab,
             active_tab_usable: usable,
-            current_folders: &current_folders,
+            folders: &b.stores.folders().folders,
             current_folder_id: b.accounts.navigation.current_folder_id(),
             bulk_edit_available: active.is_some_and(|p| p.bulk_edit)
                 && usable
@@ -114,22 +158,94 @@ impl AppModel {
         PaletteCommands { commands, accents }
     }
 
+    /// A result waits for the destination loader. A changed tab,
+    /// lock, failed read or removed account cancels it, without a name fallback.
+    pub(super) fn finish_palette_switch(&mut self) {
+        let Some(b) = self.booted.as_mut() else {
+            return;
+        };
+        let Some((platform, account)) = b.accounts.palette_lists.pending.as_ref() else {
+            return;
+        };
+        let loader = &b.accounts.loading.loader;
+        if !b.search_allowed()
+            || self.backup.restart_needed()
+            || b.nav.active_tab != *platform
+            || !enabled(b, platform)
+            || loader.adapter_id() != Some(platform.as_str())
+        {
+            b.accounts.palette_lists.pending = None;
+            return;
+        }
+        if loader.loading() {
+            return;
+        }
+        let account = account.clone();
+        b.accounts.palette_lists.pending = None;
+        if loader.error().is_some() {
+            return; // The destination grid shows the read error.
+        }
+        if loader.account(&account).is_some() {
+            self.switch_loaded_account(&account);
+        } else if let Some(def) = b.accounts.registry.definition(&b.nav.active_tab) {
+            let text = Text::with(
+                "toast.deepLinkAccountNotFound",
+                [
+                    ("platform", def.name.as_str()),
+                    ("account", account.as_str()),
+                ],
+            );
+            self.toasts
+                .push(Toast::new(text, ToastKind::Info), Instant::now());
+        }
+    }
+
     /// Runs a palette command, after the palette closed.
-    pub(super) fn run_palette(&mut self, ctx: &Context, action: PaletteAction) {
+    pub(super) fn run_palette(&mut self, ctx: &Context, action: PaletteAction, query: &str) {
+        let Some(b) = self.booted.as_mut().filter(|b| b.search_allowed()) else {
+            return;
+        };
         match action {
-            // `addFlow.cancelIfConflicting` then the switch, bulk edit or
-            // not.
-            PaletteAction::SwitchToAccount(account) => {
-                if let Some(b) = self.booted.as_mut() {
-                    let tab = b.nav.active_tab.clone();
-                    b.accounts.cancel_add_flow_if_conflicting(
-                        &self.jobs,
-                        &tab,
-                        &tab,
-                        Some(&account.id),
-                    );
+            PaletteAction::SwitchToAccount {
+                platform_id,
+                account_id,
+            } => {
+                if !enabled(b, &platform_id) || b.accounts.registry.adapter(&platform_id).is_none()
+                {
+                    return;
                 }
-                self.switch_account(&account);
+                if b.nav.active_tab != platform_id {
+                    self.apply_one(ctx, Action::TabChange(platform_id.clone()));
+                } else {
+                    let loader = &b.accounts.loading.loader;
+                    if loader.account(&account_id).is_none()
+                        || b.accounts.is_pending_setup(&account_id)
+                    {
+                        return;
+                    }
+                    if !loader.loading() {
+                        b.accounts.load(
+                            &self.jobs,
+                            &mut b.stores,
+                            &platform_id,
+                            super::accounts::load_options(true, true),
+                        );
+                    }
+                }
+                if let Some(b) = self
+                    .booted
+                    .as_mut()
+                    .filter(|b| b.accounts.loading.loader.loading())
+                {
+                    b.accounts.palette_lists.pending = Some((platform_id, account_id));
+                }
+            }
+            PaletteAction::SwitchPersona(id) => {
+                if b.stores.settings().personas_enabled
+                    && b.stores.personas().iter().any(|p| p.id == id)
+                {
+                    self.apply_personas(ctx, PersonasEvent::Switch(id));
+                }
             }
             PaletteAction::AddAccount => self.apply_one(ctx, Action::AddAccount),
             PaletteAction::RefreshAccounts => self.apply_one(ctx, Action::Refresh),
@@ -146,9 +262,38 @@ impl AppModel {
             PaletteAction::ToggleBulkEdit => self.apply_one(ctx, Action::BulkEdit),
             PaletteAction::OpenPersonas => self.apply_one(ctx, Action::OpenPersonas),
             PaletteAction::ApplyUpdate => self.apply_one(ctx, Action::ApplyUpdate),
-            PaletteAction::ChangeTab(tab) => self.apply_one(ctx, Action::TabChange(tab)),
-            PaletteAction::OpenFolder(id) => {
-                self.apply_one(ctx, Action::NavigateToFolder(Some(id)))
+            PaletteAction::ChangeTab(tab) => {
+                if enabled(b, &tab) {
+                    self.apply_one(ctx, Action::TabChange(tab));
+                }
+            }
+            PaletteAction::SearchPlatform(tab) => {
+                if !enabled(b, &tab) {
+                    return;
+                }
+                let folded = fold_text(query.trim());
+                let platform_query =
+                    b.accounts.registry.definition(&tab).is_some_and(|p| {
+                        fold_text(&p.name) == folded || fold_text(&p.id) == folded
+                    });
+                self.apply_one(ctx, Action::TabChange(tab));
+                if !platform_query {
+                    self.apply_one(ctx, Action::SearchChanged(query.to_string()));
+                }
+            }
+            PaletteAction::OpenFolder {
+                platform_id,
+                folder_id,
+            } => {
+                if enabled(b, &platform_id)
+                    && b.stores
+                        .folders()
+                        .folder(&folder_id)
+                        .is_some_and(|f| f.platform == platform_id)
+                {
+                    self.apply_one(ctx, Action::TabChange(platform_id));
+                    self.apply_one(ctx, Action::NavigateToFolder(Some(folder_id)));
+                }
             }
             PaletteAction::NavigateToParent => self.apply_one(ctx, Action::NavigateBack),
             PaletteAction::ToggleSettings => {

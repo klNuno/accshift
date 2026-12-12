@@ -97,7 +97,8 @@ pub(super) fn switch_and_launch_game(
             launch_options.to_string(),
             shutdown_mode.to_string(),
         )
-    })?)
+    })
+    .inspect_err(|error| backend.note_failure("steam", "switch", error))?)
 }
 
 /// Backs `Backend::steam_get_profile_info`.

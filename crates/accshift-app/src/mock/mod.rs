@@ -86,6 +86,7 @@ pub struct RecordedCall {
 }
 
 struct MockState {
+    diagnostic: Option<crate::backend::SupportDiagnostic>,
     runtime_os: String,
     /// Platform id to current account id, for `steam`, `riot` and `roblox`.
     current: BTreeMap<String, String>,

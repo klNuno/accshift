@@ -2,7 +2,9 @@
 //! halves, so a test can finish them in any order it needs.
 
 use accshift_app::accounts::avatars::ProfileSource;
-use accshift_app::accounts::loader::{AccountLoader, AddOutcome, LoadOptions, LoaderHooks};
+use accshift_app::accounts::loader::{
+    AccountLoader, AddOutcome, LoadOptions, LoaderHooks, SwitchStatus,
+};
 use accshift_app::error::BackendError;
 use accshift_app::platforms::warnings::WarningPresentation;
 use accshift_app::platforms::{
@@ -27,9 +29,6 @@ impl LoaderHooks for Hooks {
         self.0
     }
     fn no_accounts_toast(&self) -> Option<Text> {
-        None
-    }
-    fn load_error_toast(&self, _message: &str) -> Option<Text> {
         None
     }
     fn switch_error_toast(&self, _message: &str) -> Option<Text> {
@@ -167,8 +166,11 @@ fn keeps_the_account_a_load_read_when_the_switch_is_refused() {
         0.0,
     );
 
-    assert!(!outcome.succeeded);
-    assert!(outcome.toasts.is_empty(), "a PIN refusal shows no toast");
+    assert_eq!(outcome.report.status, SwitchStatus::Locked);
+    assert!(
+        outcome.report.feedback.is_none(),
+        "a PIN refusal shows no toast"
+    );
     assert_eq!(loader.current_account(), "alice");
 }
 
@@ -247,10 +249,16 @@ fn late_add_results_leave_the_new_tab_alone_and_returning_reloads_the_added_acco
         loader.set_adapter(Some("riot".into()));
         loader.clear_for_platform_change();
         let riot_load = loader.begin_load(&riot, LoadOptions::default());
-        assert_eq!(
-            loader.finish_add(&add, result, "Steam", true, &steam),
-            AddOutcome::Done
-        );
+        let outcome = loader.finish_add(&add, result.clone(), "Steam", true, &steam);
+        match result {
+            Err(_) => assert!(matches!(outcome, AddOutcome::Failed(_))),
+            Ok(result) => assert_eq!(
+                outcome,
+                result
+                    .setup_status
+                    .map_or(AddOutcome::Done, AddOutcome::SetupStarted)
+            ),
+        }
         assert_eq!(loader.error(), None);
         assert!(
             loader
@@ -305,6 +313,143 @@ fn names_the_platform_the_accounts_came_from_not_the_one_active_at_the_end() {
 }
 
 // ------------------------------------------------------------ failures
+
+#[test]
+fn switch_result_manual_login_clears_the_previous_active_account() {
+    let hooks = Hooks("riot");
+    let mut loader = riot_loader();
+    let load = loader.begin_load(&hooks, LoadOptions::default());
+    loader.finish_load(
+        &load,
+        snapshot(vec![alice(), bob()], "alice"),
+        &hooks,
+        None,
+        0.0,
+    );
+    let ticket = loader.begin_switch(&bob()).unwrap();
+    let outcome = loader.finish_switch(
+        &ticket,
+        Err(accshift_core::platforms::RIOT_SIGN_IN_REQUIRED.into()),
+        &hooks,
+    );
+    assert_eq!(outcome.report.status, SwitchStatus::SignInRequired);
+    assert_eq!(loader.current_account(), "");
+    assert_eq!(loader.error(), None);
+    assert_eq!(
+        outcome.report.feedback.unwrap().text.key_str(),
+        Some("riot.switchSignInRequired")
+    );
+}
+
+#[test]
+fn switch_result_refusal_does_not_report_a_load_error() {
+    let hooks = Hooks("steam");
+    let mut loader = AccountLoader::new(Some("steam".into()));
+    let load = loader.begin_load(&hooks, LoadOptions::default());
+    loader.finish_load(
+        &load,
+        snapshot(vec![alice(), bob()], "alice"),
+        &hooks,
+        None,
+        0.0,
+    );
+    let ticket = loader.begin_switch(&bob()).unwrap();
+    let outcome = loader.finish_switch(&ticket, Err("Steam is still running".into()), &hooks);
+    assert_eq!(loader.error(), None);
+    assert_eq!(loader.accounts(), [alice(), bob()]);
+    assert_eq!(loader.current_account(), "alice");
+    assert_eq!(
+        outcome.report.status,
+        SwitchStatus::Failed("Steam is still running".into())
+    );
+    assert_eq!(
+        outcome.report.feedback.unwrap().text,
+        Text::with("toast.switchSteamRunning", [("account", "Bob")])
+    );
+}
+
+#[test]
+fn switch_result_failed_add_keeps_the_grid_and_the_current_account() {
+    let hooks = Hooks("steam");
+    let mut loader = AccountLoader::new(Some("steam".into()));
+    let load = loader.begin_load(&hooks, LoadOptions::default());
+    loader.finish_load(&load, snapshot(vec![alice()], "alice"), &hooks, None, 0.0);
+    let add = loader.begin_add().unwrap();
+    let outcome = loader.finish_add(
+        &add,
+        Err("Steam is still running".into()),
+        "Steam",
+        false,
+        &hooks,
+    );
+    assert!(matches!(outcome, AddOutcome::Failed(_)));
+    assert_eq!(loader.error(), None);
+    assert_eq!(loader.current_account(), "alice");
+}
+
+#[test]
+fn switch_result_after_tab_change_does_not_apply_to_a_new_switch() {
+    for success in [true, false] {
+        let mut loader = riot_loader();
+        let old = loader.begin_switch(&bob()).unwrap();
+        loader.clear_for_platform_change();
+        loader.set_adapter(Some("steam".into()));
+        let hooks = Hooks("steam");
+        let load = loader.begin_load(&hooks, LoadOptions::default());
+        loader.finish_load(
+            &load,
+            snapshot(vec![alice(), bob()], "alice"),
+            &hooks,
+            None,
+            0.0,
+        );
+        let new = loader.begin_switch(&bob()).unwrap();
+        let result = if success {
+            Ok(())
+        } else {
+            Err("refused".into())
+        };
+        let outcome = loader.finish_switch(&old, result, &Hooks("riot"));
+        assert_eq!(outcome.report.status == SwitchStatus::Switched, success);
+        assert!(!outcome.report.applied);
+        assert_eq!(outcome.report.platform_id, "riot");
+        assert_eq!(outcome.report.account_id, "bob");
+        assert_ne!(outcome.report.switch_id, new.switch_id);
+        let feedback = outcome.report.feedback.unwrap();
+        if !success {
+            let message = feedback.text.resolve(Default::default());
+            assert!(
+                message.contains("refused") && message.contains("Bob"),
+                "{message}"
+            );
+        }
+        assert!(outcome.fetch_profile.is_none());
+        assert_eq!(loader.current_account(), "alice");
+        assert!(loader.switching());
+        assert_eq!(loader.error(), None);
+        assert_eq!(
+            loader.finish_switch(&new, Ok(()), &hooks).report.status,
+            SwitchStatus::Switched
+        );
+        assert_eq!(loader.current_account(), "bob");
+    }
+}
+
+#[test]
+fn switch_result_real_load_error_has_only_the_banner() {
+    let hooks = Hooks("steam");
+    let mut loader = AccountLoader::new(Some("steam".into()));
+    let load = loader.begin_load(&hooks, LoadOptions::default());
+    let outcome = loader.finish_load(
+        &load,
+        Err("Could not locate Steam installation".into()),
+        &hooks,
+        None,
+        60_000.0,
+    );
+    assert!(loader.error().is_some());
+    assert!(outcome.toasts.is_empty());
+}
 
 #[test]
 fn a_failed_load_clears_the_list_and_keeps_the_error() {
@@ -378,9 +523,6 @@ impl LoaderHooks for RiotAdapterHooks {
         "riot"
     }
     fn no_accounts_toast(&self) -> Option<Text> {
-        None
-    }
-    fn load_error_toast(&self, _message: &str) -> Option<Text> {
         None
     }
     fn switch_error_toast(&self, message: &str) -> Option<Text> {

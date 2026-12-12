@@ -30,6 +30,19 @@ pub struct WarningPresentation {
     pub chips: Vec<WarningChip>,
 }
 
+impl WarningPresentation {
+    /// Keep a session visible even when a ban takes the outline and tooltip.
+    pub fn session_label(&self) -> Option<&'static str> {
+        self.chips
+            .iter()
+            .find_map(|chip| match chip.text.key_str()? {
+                "session.expired" | "roblox.sessionExpired" => Some("session.reconnectLabel"),
+                "session.passwordNeeded" => Some("session.passwordLabel"),
+                _ => None,
+            })
+    }
+}
+
 /// What a warning load hands back: the map to show, how the load ended
 /// (`None` when it does not report an end) and the toasts to show.
 #[derive(Debug, Clone, PartialEq, Default)]

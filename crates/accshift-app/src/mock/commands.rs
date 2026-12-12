@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 impl Backend for MockBackend {
+    fn support_diagnostic(&self) -> Option<crate::backend::SupportDiagnostic> {
+        self.lock().diagnostic
+    }
+
     fn get_boot_payload(&self) -> BackendResult<BootPayload> {
         self.call("get_boot_payload", json!({}))
     }
@@ -87,6 +91,20 @@ impl Backend for MockBackend {
             "platform_switch_account",
             json!({ "platformId": platform_id, "accountId": account_id, "params": params }),
         )
+        .inspect_err(|error| {
+            use accshift_core::error::PlatformErrorKind;
+            let cause = match error.message.as_str() {
+                "Steam is running as administrator" | "Steam is still running" => {
+                    PlatformErrorKind::ClientRunning
+                }
+                _ => PlatformErrorKind::Other,
+            };
+            self.lock().diagnostic = Some(crate::backend::SupportDiagnostic::new(
+                platform_id,
+                "switch",
+                cause,
+            ));
+        })
     }
     fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
         self.call(
@@ -331,6 +349,19 @@ impl Backend for MockBackend {
     }
     fn riot_capture_profile(&self, profile_id: &str) -> BackendResult<()> {
         self.call("riot_capture_profile", json!({ "profileId": profile_id }))
+    }
+
+    fn riot_open_client(&self) -> BackendResult<()> {
+        Ok(())
+    }
+
+    fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {
+        if !self.is_mocked("riot_reconnect_profile") {
+            return Err(crate::error::BackendError::new(
+                accshift_core::platforms::RECONNECT_UNVERIFIED,
+            ));
+        }
+        self.call("riot_reconnect_profile", json!({ "profileId": profile_id }))
     }
     fn riot_check_sessions(&self) -> BackendResult<Vec<String>> {
         self.call("riot_check_sessions", json!({}))

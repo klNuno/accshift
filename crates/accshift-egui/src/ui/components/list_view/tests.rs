@@ -365,6 +365,27 @@ fn the_menu_keys_open_a_focused_rows_menu() {
     assert!(events.is_empty(), "{events:?}");
 }
 
+#[test]
+fn reconnect_is_visible_without_hover_in_both_layouts() {
+    use crate::ui::components::account_card;
+    use accshift_app::platforms::session_marks::{presentation, SessionState};
+    let bench = Bench::new(Vec::new());
+    let DisplayItem::Account(mut a) = account("sample", false, false) else {
+        unreachable!()
+    };
+    a.show_last_login = true;
+    a.show_note_inline = true;
+    a.note = "keep".into();
+    let card = |a: &AccountCardItem| account_card::height(&bench.ctx, &bench.vars, a, false);
+    let clean = card(&a);
+    let row = info_height(&bench.vars, Some(&a));
+    for state in [SessionState::Expired, SessionState::PasswordNeeded] {
+        a.warning = Some(presentation(state));
+        assert_eq!(info_height(&bench.vars, Some(&a)), row + 12.0);
+        assert!(card(&a) > clean);
+    }
+}
+
 /// An account in setup keeps its status line even with usernames hidden
 /// (the list has no side panel to show it in), shows no last login line,
 /// and a blank note shows no note block.

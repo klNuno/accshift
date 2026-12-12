@@ -1,5 +1,4 @@
-//! The avatar: its box, the picture or the initials, the loaders, the play
-//! overlay of an armed card and the active outline.
+//! The avatar: its box, the picture or the initials, the loaders and the active outline.
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{pos2, vec2, Painter, Pos2, Rect, Shape, Vec2};
@@ -8,7 +7,7 @@ use accshift_app::actions::avatar_fallback::avatar_initials;
 
 use super::look::Look;
 use super::measure::line_box;
-use super::{confirm, AvatarContent, AvatarPicture, Card, Loader, State};
+use super::{AvatarContent, AvatarPicture, Card, Loader, State};
 use crate::app::vars::Vars;
 use crate::theme::Rgba;
 use crate::ui::anim::{self, Animation, Keyframes, Timing};
@@ -35,9 +34,9 @@ struct AvatarBox {
 }
 
 impl AvatarBox {
-    fn new(card: &Card, lift: f32) -> Self {
+    fn new(card: &Card, lift: f32, shown: f32) -> Self {
         let layout = card.layout();
-        let size = card.v().grid_card_avatar_size();
+        let size = card.v().grid_card_avatar_size() * (1.0 - 0.18 * shown);
         let rect = Rect::from_min_size(
             pos2(
                 card.content_left() + snap::centre(card.content_w(), size, card.ppp),
@@ -75,19 +74,10 @@ impl AvatarBox {
     }
 }
 
-/// Paints the avatar layers, in order: the box, its content, the loader,
-/// the play overlay (`shown` is the armed overlays' fade in) and the active
-/// outline.
-pub(super) fn paint(
-    card: &Card,
-    painter: &Painter,
-    look: &Look,
-    st: &mut State,
-    armed: bool,
-    shown: f32,
-) {
+/// Paints the avatar layers, in order: the box, its content, the loader and the active outline.
+pub(super) fn paint(card: &Card, painter: &Painter, look: &Look, st: &mut State, shown: f32) {
     let v = card.v();
-    let avatar = AvatarBox::new(card, look.avatar_lift);
+    let avatar = AvatarBox::new(card, look.avatar_lift, shown);
     BoxStyle {
         background: look.avatar_bg,
         radius: Corners::all(v.avatar_radius),
@@ -96,9 +86,6 @@ pub(super) fn paint(
     .paint_transformed(painter, avatar.rect, avatar.transform);
     paint_content(card, painter, &avatar, look);
     paint_loaders(card, painter, avatar.mapped.center(), st);
-    if armed {
-        confirm::paint_play(painter, avatar.mapped.center(), shown, v);
-    }
     if card.item().active {
         BoxStyle {
             radius: Corners::all(v.avatar_radius),
@@ -161,14 +148,14 @@ fn paint_content(card: &Card, painter: &Painter, avatar: &AvatarBox, look: &Look
     }
 }
 
-/// The initials, centred in the avatar box. Armed or switching, they blur
+/// The initials, centred in the avatar box. While switching, they blur
 /// 4 px and dim to half, the filter interpolated as one: the glyph coverage
 /// through a gaussian of sigma 4 px, as a text shadow of blur radius 8 px
 /// in place of the text.
 fn paint_initials(card: &Card, layer: &Painter, mapped: Rect, text_blur: f32) {
     let ctx = &card.ctx;
     let v = card.v();
-    let size = v.grid_card_avatar_size();
+    let size = mapped.height();
     let dim = 1.0 - 0.5 * text_blur;
     let fg = v.fg;
     let color = Rgba::new(fg.r * dim, fg.g * dim, fg.b * dim, fg.a);

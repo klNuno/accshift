@@ -271,6 +271,8 @@ pub(super) struct BackupFlow {
     /// The previewed file the confirm is about, its digest and its ticket.
     pending_restore: Option<(String, String, ConfirmTicket)>,
     stage: Stage,
+    references: Option<super::restore_check::References>,
+    inventory: Option<Pending<Vec<super::restore_check::CheckRow>>>,
 }
 
 impl BackupFlow {
@@ -455,11 +457,31 @@ impl AppModel {
         self.drain_boundary();
         self.poll_export();
         self.poll_restore(ctx);
+        self.poll_inventory();
         let busy = self.backup.busy();
         self.backup.card.busy = busy;
         if let Some(panel) = self.settings_panel.as_mut() {
             panel.backup = self.backup.card.clone();
         }
+    }
+
+    fn poll_inventory(&mut self) {
+        let Some(check) = self.backup.inventory.as_mut() else {
+            return;
+        };
+        let rows = match check.poll() {
+            Poll::Waiting => return,
+            Poll::Ready(rows) => rows,
+            Poll::Gone => vec![super::restore_check::CheckRow {
+                title: translate(self.backup_locale(), "settings.restoreUnknown"),
+                detail: String::new(),
+                open: None,
+                configure: false,
+            }],
+        };
+        self.backup.card.checking = false;
+        self.backup.card.checks = Some(rows);
+        self.backup.inventory = None;
     }
 
     fn poll_backup_job(&mut self, ctx: &Context) {
@@ -519,6 +541,10 @@ impl AppModel {
         if self.backup.holds_writes() {
             return;
         }
+        self.backup.inventory = None;
+        self.backup.references = None;
+        self.backup.card.checking = false;
+        self.backup.card.checks = None;
         self.hold_boundary(path, digest, Purpose::Restore);
     }
 
@@ -748,7 +774,29 @@ impl AppModel {
         if !read.themes.whole {
             self.unsee_themes();
         }
+        if let Some(b) = self.booted.as_ref() {
+            self.backup.references = Some(super::restore_check::References::collect(
+                &b.stores,
+                b.stores.settings().language,
+            ));
+        }
         self.apply_external_refresh(ctx, &changed);
+        self.check_restored_accounts();
+    }
+
+    pub(super) fn check_restored_accounts(&mut self) {
+        let (Some(b), Some(refs)) = (&self.booted, self.backup.references.clone()) else {
+            return;
+        };
+        let registry = b.accounts.registry.clone();
+        let enabled = b.stores.settings().enabled_platforms.clone();
+        let locale = b.stores.settings().language;
+        let os = b.runtime_os;
+        self.backup.card.checking = true;
+        self.backup.inventory = Some(
+            self.jobs
+                .run(move |backend| refs.check(backend, &registry, &enabled, os, locale)),
+        );
     }
 
     /// A restore job ended: on success the restored descriptors are

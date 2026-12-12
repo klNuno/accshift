@@ -16,6 +16,8 @@ pub struct BackupState {
     pub notice: String,
     /// The notice is an error.
     pub error: bool,
+    pub checking: bool,
+    pub checks: Option<Vec<super::super::restore_check::CheckRow>>,
 }
 
 /// The confirm a picked backup asks, with what it holds.

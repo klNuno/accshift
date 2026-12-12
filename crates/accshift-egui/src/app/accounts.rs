@@ -49,7 +49,7 @@ use super::platforms::RuntimeOs;
 
 /// `loadAccounts(silent, showRefreshedToast, forceRefresh, checkBans,
 /// deferBackground)`.
-fn load_options(silent: bool, defer_background: bool) -> LoadOptions {
+pub(super) fn load_options(silent: bool, defer_background: bool) -> LoadOptions {
     LoadOptions {
         silent,
         show_refreshed_toast: false,
@@ -183,6 +183,7 @@ pub struct Accounts {
     /// The ids of the tab's list that just loaded, with its platform: the
     /// shortcuts set aside the bindings it lacks.
     pub landed: Option<(String, Vec<String>)>,
+    pub(super) palette_lists: super::palette::PaletteLists,
 }
 
 /// The add flow's view of the app on `tab`.
@@ -253,6 +254,7 @@ impl Accounts {
             add_flow: PlatformAddFlow::new(),
             setup: None,
             landed: None,
+            palette_lists: Default::default(),
         };
         accounts
             .navigation
@@ -323,6 +325,17 @@ impl Accounts {
         })
     }
 
+    pub fn reconnect_roblox(&mut self, jobs: &Jobs, stores: &mut ClientStores, id: String) {
+        let active = self.add_flow.is_active();
+        if self.with_loading(jobs, stores, "roblox", |loading, ctx| {
+            loading.start_setup(ctx, active, Some(id))
+        }) {
+            // Quick Login's code is shown at the root, never inside a search.
+            self.navigate_to(stores, "roblox", None);
+            self.set_search("", Instant::now());
+        }
+    }
+
     /// Runs an add flow handler with the app's view of `tab`.
     fn with_add_flow<R>(
         &mut self,
@@ -340,6 +353,10 @@ impl Accounts {
             now,
         };
         run(&mut self.add_flow, &ctx)
+    }
+
+    pub fn resume_add_flow(&mut self, jobs: &Jobs, tab: &str) {
+        self.with_add_flow(jobs, tab, Instant::now(), |flow, ctx| flow.poll_now(ctx));
     }
 
     /// `addFlow.cancel()`.
@@ -368,9 +385,10 @@ impl Accounts {
     }
 
     /// A tab change, once the tab is known usable and different:
-    /// everything in flight dropped, the folder reset, the accounts loaded
+    /// the grid reset, switch results kept, the accounts loaded
     /// silently, the search cleared.
     pub fn change_tab(&mut self, jobs: &Jobs, stores: &mut ClientStores, tab: &str) {
+        self.palette_lists.leave_tab(&self.loading.loader);
         self.loading.switch_tab(&self.registry, tab);
         self.navigation.set_current_folder_id(None);
         self.navigation.refresh_current_items(stores, tab);
@@ -384,6 +402,7 @@ impl Accounts {
     /// and everything in flight for them go, and the tab loads again,
     /// silently.
     pub fn reload_source(&mut self, jobs: &Jobs, stores: &mut ClientStores, tab: &str) {
+        self.palette_lists = Default::default();
         self.loading.switch_tab(&self.registry, tab);
         self.navigation.refresh_current_items(stores, tab);
         self.load(jobs, stores, tab, load_options(true, false));
@@ -492,6 +511,7 @@ impl Accounts {
         tab: &str,
         expanded_folders: bool,
         grid_hidden: bool,
+        search_notes: bool,
         locale: Locale,
         now: Instant,
     ) -> (Vec<LoadingEvent>, Vec<AddFlowEvent>) {
@@ -568,6 +588,7 @@ impl Accounts {
         );
         self.pipeline.tick(now);
         self.lists = self.pipeline.compute(&PipelineInput {
+            search_notes,
             navigation: &self.navigation,
             drag: DragPreview {
                 is_dragging: self.drag.is_dragging(),

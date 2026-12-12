@@ -76,6 +76,7 @@ impl Lines {
 /// What the meta stack holds.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Meta {
+    pub session: Option<&'static str>,
     /// A note shown as an icon in the username row, not inline.
     pub icon: bool,
     /// The username, with its max-content width.
@@ -95,6 +96,7 @@ impl Meta {
         let row = has_username || badge;
         let ppp = ctx.pixels_per_point();
         Self {
+            session: item.warning.as_ref().and_then(|w| w.session_label()),
             icon: row && !note.is_empty() && !item.show_note_inline,
             username: has_username.then(|| {
                 let w = text::measure(ctx, &item.username, &meta_style(400, 10.0, v.fg_muted))
@@ -113,7 +115,7 @@ impl Meta {
     }
 
     pub fn any(&self) -> bool {
-        self.row() || self.note || self.last_login
+        self.session.is_some() || self.row() || self.note || self.last_login
     }
 
     /// The tallest of the row's items.
@@ -130,6 +132,7 @@ impl Meta {
 
     fn height(&self, lines: &Lines) -> f32 {
         let rows = [
+            self.session.map(|_| lines.meta.height),
             self.row().then(|| self.row_height(lines)),
             self.note.then_some(lines.note.height),
             self.last_login.then_some(lines.meta.height),

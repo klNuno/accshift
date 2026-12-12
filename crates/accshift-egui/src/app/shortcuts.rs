@@ -594,6 +594,7 @@ impl AppModel {
         for (platform, accounts) in landed {
             let ids: Vec<String> = accounts.iter().map(|a| a.id.clone()).collect();
             s.set_aside(&b.stores.settings().global_shortcuts, &platform, &ids);
+            b.accounts.palette_lists.remember(&platform, &accounts);
             s.lists.insert(platform, accounts);
         }
     }

@@ -320,17 +320,14 @@ impl AccountLoading {
 
     fn poll_switches(&mut self, ctx: &mut LoadingContext<'_>, events: &mut Vec<LoadingEvent>) {
         let mut waiting = Vec::new();
-        for (ticket, mut pending) in std::mem::take(&mut self.switches) {
+        for (ticket, adapter, mut pending) in std::mem::take(&mut self.switches) {
             let result = match pending.poll() {
                 Poll::Waiting => {
-                    waiting.push((ticket, pending));
+                    waiting.push((ticket, adapter, pending));
                     continue;
                 }
                 Poll::Ready(result) => result,
                 Poll::Gone => Err(BackendError::new("account switch job died")),
-            };
-            let Some(adapter) = ctx.registry.adapter(&ticket.platform_id) else {
-                continue;
             };
             let caches = Arc::clone(&self.caches);
             let outcome = {
@@ -342,7 +339,6 @@ impl AccountLoading {
                 };
                 self.loader.finish_switch(&ticket, result, &hooks)
             };
-            events.extend(outcome.toasts.into_iter().map(LoadingEvent::Toast));
             if let Some(steam_id) = outcome.cs2_check {
                 events.push(LoadingEvent::Cs2Check { steam_id });
             }
@@ -355,11 +351,13 @@ impl AccountLoading {
                 });
                 self.switch_profiles.push((account, pending));
             }
-            events.push(LoadingEvent::SwitchFinished {
-                account_id: ticket.account.id.clone(),
-                succeeded: outcome.succeeded,
-            });
-            if outcome.succeeded && ctx.stores.settings().minimize_on_account_switch {
+            let report = outcome.report;
+            let minimize = report.applied
+                && report.status == SwitchStatus::Switched
+                && ctx.stores.settings().minimize_on_account_switch;
+            self.last_switch = Some(report.clone());
+            events.push(LoadingEvent::SwitchFinished(report));
+            if minimize {
                 events.push(LoadingEvent::MinimizeWindow);
             }
         }
@@ -420,7 +418,11 @@ impl AccountLoading {
                     status,
                 }),
                 AddOutcome::Reload(load) => self.spawn_load(ctx, adapter, load),
-                AddOutcome::Failed(toast) => events.push(LoadingEvent::Toast(toast)),
+                AddOutcome::Failed(toast) => events.push(LoadingEvent::AddFailed {
+                    platform_id: ticket.platform_id,
+                    roblox_reconnect_id: ticket.roblox_reconnect_id,
+                    toast,
+                }),
                 AddOutcome::Done => {}
             }
         }

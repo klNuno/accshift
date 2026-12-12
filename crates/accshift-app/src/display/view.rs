@@ -318,6 +318,14 @@ fn rendered_accounts<'a>(ctx: &CardContext<'a>) -> HashMap<&'a str, &'a Platform
 /// one.
 fn error_banner(ctx: &CardContext<'_>) -> Option<Text> {
     ctx.loader.error().map(|message| {
+        let reason = message.to_ascii_lowercase();
+        if ["access denied", "access is denied", "permission denied"]
+            .iter()
+            .any(|key| reason.contains(key))
+            || (cfg!(windows) && reason.contains("os error 5)"))
+        {
+            return Text::key("app.loadDenied");
+        }
         ctx.adapter
             .and_then(|adapter| adapter.load_error_toast(message))
             .unwrap_or_else(|| Text::key("app.loadErrorGeneric"))

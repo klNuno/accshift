@@ -59,6 +59,7 @@ impl AppModel {
                     }
                 }
                 AppEffect::RunPlatformTask(task) => self.run_platform_task(task),
+                AppEffect::RobloxReconnect(id) => self.reconnect_roblox(id),
                 AppEffect::RenameAccount {
                     platform_id,
                     account_id,
@@ -116,7 +117,7 @@ impl AppModel {
 
     /// Writes `text` to the clipboard and toasts `label`. Nothing before
     /// boot.
-    fn copy_to_clipboard(&mut self, ctx: &Context, text: String, label: Text) {
+    pub(super) fn copy_to_clipboard(&mut self, ctx: &Context, text: String, label: Text) {
         let Some(locale) = self.booted.as_ref().map(|b| b.locale) else {
             return;
         };
@@ -148,7 +149,7 @@ impl AppModel {
     }
 
     /// Cancels the active tab's add-account setup.
-    fn cancel_add_flow(&mut self) {
+    pub(super) fn cancel_add_flow(&mut self) {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
@@ -175,11 +176,29 @@ impl AppModel {
         let Some(adapter) = b.accounts.registry.adapter(&b.nav.active_tab) else {
             return;
         };
+        let platform = match &task {
+            PlatformTask::SteamOpenClient { .. }
+            | PlatformTask::SteamSwitchMode { .. }
+            | PlatformTask::SteamRunGame { .. } => Some("Steam"),
+            PlatformTask::RiotRunGame { .. } => Some("Riot Games"),
+            _ => None,
+        };
+        if platform.is_some()
+            && (self.menu_switch.is_some()
+                || b.personas.switching()
+                || b.accounts.loading.switching_platform().is_some())
+        {
+            return;
+        }
         let settings = b.stores.settings().clone();
         let job = self
             .jobs
             .run(move |backend| adapter.run_task(&task, backend, &settings));
-        self.task_jobs.push(job);
+        if let Some(platform) = platform {
+            self.menu_switch = Some((platform, job));
+        } else {
+            self.task_jobs.push(job);
+        }
     }
 
     /// The adapter's account label set on the job pool.
@@ -200,7 +219,14 @@ impl AppModel {
     /// Lands finished menu tasks and renames, each task's effects in the
     /// order it reported them.
     pub(super) fn pump_tasks(&mut self, ctx: &Context) {
-        let outcomes = take_finished(&mut self.task_jobs);
+        let mut outcomes = take_finished(&mut self.task_jobs);
+        if let Some((platform, mut job)) = self.menu_switch.take() {
+            match job.poll() {
+                Poll::Waiting => self.menu_switch = Some((platform, job)),
+                Poll::Ready(outcome) => outcomes.push(outcome),
+                Poll::Gone => {}
+            }
+        }
         let renames = take_finished(&mut self.rename_jobs);
         for effect in outcomes.into_iter().flat_map(|o| o.effects) {
             self.apply_task_effect(effect);
@@ -247,6 +273,9 @@ impl AppModel {
     /// switch runs; the outcome comes back from the loader. False when it
     /// did not start.
     pub(super) fn switch_account(&mut self, account: &PlatformAccount) -> bool {
+        if self.menu_switch.is_some() {
+            return false;
+        }
         let Some(b) = self.booted.as_mut() else {
             return false;
         };
@@ -256,6 +285,26 @@ impl AppModel {
             .switch(&self.jobs, &mut b.stores, &tab, account, persona_switching)
     }
 
+    pub(super) fn recovery_toast(
+        &mut self,
+        toast: accshift_app::accounts::Toast,
+        key: &str,
+        id: String,
+    ) {
+        self.toasts.add(
+            toast.text,
+            AddToastOptions {
+                kind: toast.kind.into(),
+                action: Some(toasts::ToastAction {
+                    label: Text::key(key),
+                    id,
+                }),
+                duration: toasts::DurationRequest::Sticky,
+            },
+            Instant::now(),
+        );
+    }
+
     /// What the account loader's outcomes ask of the app: its toasts, and
     /// minimizing the window after a successful switch when the setting asks.
     /// A finished switch also answers the deep link that ran it;
@@ -263,6 +312,23 @@ impl AppModel {
     pub(super) fn apply_loading_events(&mut self, ctx: &Context, events: Vec<LoadingEvent>) {
         for event in events {
             match event {
+                LoadingEvent::AddFailed {
+                    platform_id,
+                    roblox_reconnect_id,
+                    toast,
+                } => {
+                    if toast.text.key_str() == Some("toast.addAccountClientMissing") {
+                        self.recovery_toast(toast, "settings.platforms", "platforms".into());
+                    } else if let Some(id) = roblox_reconnect_id {
+                        self.recovery_toast(
+                            toast,
+                            "common.retry",
+                            format!("roblox-reconnect:{id}"),
+                        );
+                    } else {
+                        self.recovery_toast(toast, "common.retry", format!("add:{platform_id}"));
+                    }
+                }
                 LoadingEvent::Toast(toast) => {
                     self.toasts.push(toast, Instant::now());
                 }
@@ -271,10 +337,7 @@ impl AppModel {
                 }
                 LoadingEvent::DismissToast(text) => self.toasts.remove_text(&text),
                 LoadingEvent::MinimizeWindow => self.apply_one(ctx, Action::Minimize),
-                LoadingEvent::SwitchFinished {
-                    account_id,
-                    succeeded,
-                } => self.deep_link_switch_finished(ctx, &account_id, succeeded),
+                LoadingEvent::SwitchFinished(report) => self.deep_link_switch_finished(ctx, report),
                 LoadingEvent::AddFlowStarted { .. }
                 | LoadingEvent::AccountsLoaded { .. }
                 | LoadingEvent::Cs2Check { .. } => {}
@@ -309,8 +372,7 @@ impl AppModel {
         }
     }
 
-    /// A clickable chip of the setup card: Close cancels the setup, Roblox's
-    /// "Copy code" copies the quick login code.
+    /// Setup actions: resume the check, cancel or copy a Roblox login code.
     pub(super) fn apply_setup_chip(&mut self, ctx: &Context, section: usize, chip: usize) {
         let Some(action) = self.booted.as_ref().and_then(|b| {
             b.accounts
@@ -322,6 +384,11 @@ impl AppModel {
             return;
         };
         match action {
+            SetupChipAction::Resume => {
+                if let Some(b) = self.booted.as_mut() {
+                    b.accounts.resume_add_flow(&self.jobs, &b.nav.active_tab);
+                }
+            }
             SetupChipAction::Cancel => self.cancel_add_flow(),
             SetupChipAction::CopyCode(code) => {
                 self.copy_to_clipboard(ctx, code.clone(), Text::raw(code));

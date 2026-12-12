@@ -4,14 +4,15 @@
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::actions::palette::{
     fold_text, fuzzy_score_all, palette_commands, run_command, CommandPalette, FoldCache,
-    PaletteAction, PaletteRow, PaletteSection, RegistryInput, EMPTY_QUERY_ACCOUNT_LIMIT,
+    PaletteAction, PaletteCommand, PalettePlatform, PaletteRow, PaletteSection, RegistryInput,
+    EMPTY_QUERY_ACCOUNT_LIMIT,
 };
 use accshift_app::actions::toasts::{
     resolve_toast_duration, AddToastOptions, DurationRequest, ToastAction, ToastQueue, ToastType,
     DEFAULT_DURATION_MS, MAX_TOASTS,
 };
 use accshift_app::i18n::Locale;
-use accshift_app::platforms::PlatformAccount;
+use accshift_app::platforms::{PlatformAccount, PlatformRegistry};
 use accshift_app::stores::ViewMode;
 use accshift_app::text::Text;
 use std::collections::BTreeSet;
@@ -191,26 +192,31 @@ fn account(id: &str, name: &str, username: &str) -> PlatformAccount {
     }
 }
 
-fn input<'a>(
-    accounts: &'a [PlatformAccount],
-    current: Option<&'a str>,
-    unavailable: &'a BTreeSet<String>,
-) -> RegistryInput<'a> {
-    RegistryInput {
-        accounts,
+fn steam_commands(
+    accounts: &[PlatformAccount],
+    current: Option<&str>,
+    unavailable: &BTreeSet<String>,
+) -> Vec<PaletteCommand> {
+    let registry = PlatformRegistry::shipped();
+    palette_commands(&RegistryInput {
+        notes: None,
+        personas: &[],
         current_account_id: current,
-        enabled_platforms: &[],
+        enabled_platforms: &[PalettePlatform {
+            def: registry.definition("steam").unwrap(),
+            accounts: Some(accounts),
+        }],
         unavailable_platform_ids: unavailable,
         active_tab: "steam",
         active_tab_usable: true,
-        current_folders: &[],
+        folders: &[],
         current_folder_id: None,
         bulk_edit_available: false,
         personas_enabled: false,
         update_ready: false,
         view_mode: ViewMode::Grid,
         is_mac: false,
-    }
+    })
 }
 
 #[test]
@@ -220,14 +226,14 @@ fn registry_marks_the_current_account_active_once_through_the_badge_alone() {
         account("b", "alt", "alt_login"),
     ];
     let unavailable = BTreeSet::new();
-    let all = palette_commands(&input(&accounts, Some("a"), &unavailable));
+    let all = steam_commands(&accounts, Some("a"), &unavailable);
     let commands: Vec<_> = all
         .iter()
         .filter(|command| command.section == PaletteSection::Accounts)
         .collect();
     let by_id = |id: &str| commands.iter().find(|c| c.id == id).expect(id);
-    assert!(by_id("account:a").active);
-    assert!(!by_id("account:b").active);
+    assert!(by_id("account:steam:a").active);
+    assert!(!by_id("account:steam:b").active);
     assert!(commands.iter().all(|command| command.hint.is_none()));
     let add = all
         .iter()
@@ -264,12 +270,23 @@ fn fuzzy_keyword_hits_count_two_less_than_title_hits() {
 }
 
 #[test]
+fn palette_prefers_an_exact_login_over_a_partial_display_name() {
+    let accounts = [account("a", "mains", ""), account("b", "second", "main")];
+    let unavailable = BTreeSet::new();
+    let commands = steam_commands(&accounts, None, &unavailable);
+    let mut palette = CommandPalette::new();
+    palette.set_query("main");
+    let flat = palette.flat_commands(&commands, Locale::En);
+    assert_eq!(commands[flat[0]].title.resolve(Locale::En), "second");
+}
+
+#[test]
 fn palette_idle_shows_six_accounts_then_the_other_commands() {
     let accounts: Vec<_> = (0..9)
         .map(|n| account(&format!("a{n}"), &format!("acc {n}"), ""))
         .collect();
     let unavailable = BTreeSet::new();
-    let commands = palette_commands(&input(&accounts, None, &unavailable));
+    let commands = steam_commands(&accounts, None, &unavailable);
     let mut palette = CommandPalette::new();
     let filtered = palette.filtered(&commands, Locale::En);
     let shown_accounts = filtered
@@ -292,14 +309,17 @@ fn palette_query_ranks_matches_moves_and_runs_the_highlighted_command() {
         account("b", "alt", "alt_login"),
     ];
     let unavailable = BTreeSet::new();
-    let commands = palette_commands(&input(&accounts, Some("a"), &unavailable));
+    let commands = steam_commands(&accounts, Some("a"), &unavailable);
     let mut palette = CommandPalette::new();
     palette.set_query("alt");
     let flat = palette.flat_commands(&commands, Locale::En);
-    assert_eq!(commands[flat[0]].id, "account:b");
+    assert_eq!(commands[flat[0]].id, "account:steam:b");
     assert_eq!(
         palette.enter(&commands, Locale::En),
-        Some(PaletteAction::SwitchToAccount(accounts[1].clone()))
+        Some(PaletteAction::SwitchToAccount {
+            platform_id: "steam".into(),
+            account_id: "b".into()
+        })
     );
 
     palette.move_active(-1, flat.len());

@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use accshift_app::accounts::loader::LoadOptions;
+use accshift_app::accounts::loader::{LoadOptions, SwitchReport, SwitchStatus};
 use accshift_app::accounts::loading::AccountLoading;
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::actions::dialogs::{ConfirmConfig, ConfirmTicket};
@@ -27,6 +27,8 @@ use egui::Context;
 
 use super::{Action, AppModel};
 
+mod deck;
+
 /// What the controller's last action waits for.
 enum Waiting {
     /// The accounts of one platform.
@@ -36,8 +38,8 @@ enum Waiting {
     Reload,
     /// The switch confirm: the confirm dialog's ticket.
     Confirm(ConfirmTicket),
-    /// The switch of this account id.
-    Switch(String),
+    /// The operation id, unique across tabs even for identical account ids.
+    Switch(u64),
 }
 
 /// The controller and what it waits for.
@@ -45,6 +47,7 @@ enum Waiting {
 pub(super) struct DeepLinks {
     pub(super) controller: DeepLinkController,
     waiting: Option<Waiting>,
+    verification: Option<deck::Verification>,
 }
 
 impl DeepLinks {
@@ -86,6 +89,7 @@ impl AppModel {
     /// Settles what the last action waits for, then lets the controller go
     /// as far as the app allows. Once per frame, after the loaders ran.
     pub(super) fn tick_deep_links(&mut self, ctx: &Context) {
+        self.tick_deck_verification();
         let step = match self.deep_links.waiting.take() {
             None => None,
             Some(Waiting::PlatformAccounts(mut job)) => match job.poll() {
@@ -148,17 +152,37 @@ impl AppModel {
     }
 
     /// A finished switch: the switch's answer, when it ran it.
-    pub(super) fn deep_link_switch_finished(
-        &mut self,
-        ctx: &Context,
-        account_id: &str,
-        succeeded: bool,
-    ) {
-        if !matches!(&self.deep_links.waiting, Some(Waiting::Switch(id)) if id == account_id) {
-            return;
+    pub(super) fn deep_link_switch_finished(&mut self, ctx: &Context, report: SwitchReport) {
+        let linked =
+            matches!(self.deep_links.waiting, Some(Waiting::Switch(id)) if id == report.switch_id);
+        let switched = report.status == SwitchStatus::Switched;
+        if report.platform_id == "steam" {
+            self.cancel_deck_verification();
         }
-        self.deep_links.waiting = None;
-        self.step_deep_link(ctx, Step::Answer(DeepLinkAnswer::Switched(succeeded)));
+        // A visible grid marks success itself. For links the controller
+        // supplies the success message, including after a tab change.
+        if !switched || (!linked && !report.applied) {
+            if let Some(toast) = report.feedback {
+                if matches!(report.status, SwitchStatus::Failed(_)) {
+                    self.recovery_toast(
+                        toast,
+                        "common.retry",
+                        format!("switch:{}:{}", report.platform_id, report.account_id),
+                    );
+                } else {
+                    self.toasts.push_sticky(toast, Instant::now());
+                }
+            }
+        }
+        if linked {
+            self.deep_links.waiting = None;
+            let answer = match report.status {
+                SwitchStatus::Locked => DeepLinkAnswer::Locked,
+                SwitchStatus::SignInRequired => DeepLinkAnswer::SignInRequired,
+                _ => DeepLinkAnswer::Switched(switched),
+            };
+            self.step_deep_link(ctx, Step::Answer(answer));
+        }
     }
 
     fn step_deep_link(&mut self, ctx: &Context, step: Step) {
@@ -197,6 +221,11 @@ impl AppModel {
     fn apply_deep_link_actions(&mut self, ctx: &Context, actions: Vec<DeepLinkAction>) {
         for action in actions {
             match action {
+                DeepLinkAction::Deck(action) => self.deck_action(ctx, action),
+                DeepLinkAction::Toast(text) if text.key_str() == Some("toast.deepLinkSwitched") => {
+                    self.toasts
+                        .push_sticky(Toast::new(text, ToastKind::Success), Instant::now());
+                }
                 DeepLinkAction::Toast(text) => {
                     self.toasts
                         .push(Toast::new(text, ToastKind::Default), Instant::now());
@@ -270,8 +299,12 @@ impl AppModel {
                     } else {
                         self.switch_account(&account)
                     };
-                    if started {
-                        self.deep_links.waiting = Some(Waiting::Switch(account.id));
+                    let operation = self
+                        .booted
+                        .as_ref()
+                        .and_then(|b| b.accounts.loading.loader.active_switch_id());
+                    if let Some(id) = operation.filter(|_| started) {
+                        self.deep_links.waiting = Some(Waiting::Switch(id));
                     } else {
                         self.step_deep_link(ctx, Step::Answer(DeepLinkAnswer::Switched(false)));
                     }

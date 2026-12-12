@@ -207,6 +207,7 @@ impl RealBackend {
         result: Result<T, PlatformError>,
     ) -> BackendResult<T> {
         if let Err(error) = &result {
+            self.note_failure(platform_id.unwrap_or_default(), operation, error);
             self.telemetry.track(Event::OperationFailed {
                 operation: operation.to_string(),
                 platform: platform_id.map(str::to_string),
@@ -401,15 +402,14 @@ pub(super) fn retry_forget(backend: &RealBackend) -> BackendResult<()> {
     Ok(backend.retry_pending_forgets()?)
 }
 
-/// Backs `Backend::telemetry_complete_onboarding`. The
-/// aggregate `/consent` counter goes out on a thread of its own, refusal
-/// included, and never delays the answer.
+/// The tour's basic choice keeps an existing opt-out. Only the explicit
+/// enhanced choice or the privacy settings can opt back in.
 pub(super) fn complete_onboarding(
     backend: &RealBackend,
     mode_a_enabled: bool,
     mode_b_enabled: bool,
 ) -> BackendResult<()> {
-    let choice = match (mode_a_enabled, mode_b_enabled) {
+    let mut choice = match (mode_a_enabled, mode_b_enabled) {
         (false, false) => telemetry::ConsentChoice::Refused,
         (true, false) => telemetry::ConsentChoice::Basic,
         (true, true) => telemetry::ConsentChoice::Enhanced,
@@ -417,17 +417,34 @@ pub(super) fn complete_onboarding(
     };
     let c = &*backend.ctx;
     config::update_config(c, |cfg| {
-        cfg.telemetry.onboarding_completed = true;
-        cfg.telemetry.mode_a_enabled = mode_a_enabled;
-        cfg.telemetry.mode_b_enabled = mode_b_enabled;
-        if mode_a_enabled && !telemetry::install_id::is_valid(&cfg.telemetry.anonymous_id) {
-            cfg.telemetry.anonymous_id = telemetry::install_id::generate();
+        let t = &mut cfg.telemetry;
+        if choice == telemetry::ConsentChoice::Basic && t.onboarding_completed && !t.mode_a_enabled
+        {
+            choice = telemetry::ConsentChoice::Refused;
         }
-        if mode_b_enabled && cfg.telemetry.install_id.is_empty() {
-            cfg.telemetry.install_id = telemetry::install_id::generate();
+        t.onboarding_completed = true;
+        t.mode_a_enabled = choice != telemetry::ConsentChoice::Refused;
+        if mode_b_enabled {
+            t.mode_b_enabled = true;
+        } else {
+            stage_mode_b_opt_out(t);
+        }
+        if t.mode_a_enabled && !telemetry::install_id::is_valid(&t.anonymous_id) {
+            t.anonymous_id = telemetry::install_id::generate();
+        }
+        if mode_b_enabled && t.install_id.is_empty() {
+            t.install_id = telemetry::install_id::generate();
         }
     })?;
     backend.telemetry.refresh_consent(c);
+    // Deletion is independent of analytics. A failed request stays in the
+    // outbox, without making the saved opt-out look like a failed choice.
+    if !mode_b_enabled {
+        let _ = backend.retry_pending_forgets();
+    }
+    if choice == telemetry::ConsentChoice::Refused {
+        return Ok(());
+    }
 
     let Some(endpoint) = backend.telemetry.endpoint.clone() else {
         return Ok(());

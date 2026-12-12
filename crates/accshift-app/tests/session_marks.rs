@@ -75,6 +75,53 @@ fn assert_blue_session_chip(warning: &WarningPresentation, chip: &str, tooltip: 
 }
 
 #[test]
+fn steam_reconnect_passes_the_id_and_distinguishes_recurring_passwords() {
+    use accshift_app::menu::{MenuActionBody, MenuCommand, PlatformTask};
+    use accshift_app::platforms::adapter::MenuContext;
+    let backend = support::scripted("dev");
+    let (adapter, warnings) = warnings("steam", &backend);
+    let accounts = adapter.load_accounts(&backend).unwrap();
+    let stores = stores(&backend);
+    let ctx = MenuContext {
+        current_account_id: None,
+        stores: &stores,
+        input_dialog: true,
+    };
+    for (id, label, message) in [
+        (
+            STEAM_EXPIRED,
+            "session.reconnectLabel",
+            "session.reconnectSteam",
+        ),
+        (
+            STEAM_PASSWORD,
+            "session.passwordLabel",
+            "session.steamEveryTime",
+        ),
+    ] {
+        let account = accounts.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(warnings[id].session_label(), Some(label));
+        let actions = adapter.context_menu_actions(account, &ctx);
+        let MenuActionBody::Item {
+            command: Some(MenuCommand::Confirm(request)),
+            ..
+        } = &actions[0].body
+        else {
+            panic!()
+        };
+        assert_eq!(request.message.key_str(), Some(message));
+        assert_eq!(
+            request.on_confirm,
+            PlatformTask::SteamOpenClient {
+                steam_id: id.into(),
+                username: account.username.clone(),
+                force_restart: false,
+            }
+        );
+    }
+}
+
+#[test]
 fn steam_shows_password_needed_and_an_after_the_fact_mark_in_blue() {
     let backend = support::scripted("dev");
     let (_, warnings) = warnings("steam", &backend);

@@ -102,6 +102,7 @@ pub struct SettingsPanel {
     pub theme_import: Option<ThemeImport>,
     /// The Privacy tab's backup card.
     pub backup: super::BackupState,
+    pub diagnostic: Option<accshift_app::backend::SupportDiagnostic>,
     /// The General tab's about card: where the update flow stands.
     pub update: super::UpdateStatus,
     /// The scroll offset of the tab's content.
@@ -266,6 +267,7 @@ impl SettingsPanel {
             preview_path: String::new(),
             pending_removal: None,
             backup: super::BackupState::default(),
+            diagnostic: jobs.backend().support_diagnostic(),
             update: super::UpdateStatus::default(),
             scroll: 0.0,
             reveal_listening: false,

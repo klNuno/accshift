@@ -557,6 +557,87 @@ fn the_pending_card_hides_in_folders_searches_and_other_tabs() {
 }
 
 #[test]
+fn roblox_reconnect_refuses_another_account_without_clearing_either_mark() {
+    let mut rig = Rig::new("roblox");
+    let adapter = rig.registry.adapter("roblox").unwrap();
+    for id in ["11", "22"] {
+        adapter.state().roblox_sessions.mark_expired(id);
+    }
+    let actions = adapter.context_menu_actions(
+        &accshift_app::platforms::PlatformAccount {
+            id: "11".into(),
+            display_name: "Sample".into(),
+            username: "user".into(),
+            last_login_at_sec: None,
+        },
+        &accshift_app::platforms::adapter::MenuContext {
+            current_account_id: None,
+            stores: &rig.stores,
+            input_dialog: true,
+        },
+    );
+    assert_eq!(actions[0].id, "session.reconnect.11");
+    rig.backend.push(
+        "platform_begin_setup",
+        Ok(setup_json("quick", "waiting_for_login", "", "CODE", "")),
+    );
+    let started = adapter
+        .reconnect_roblox(rig.backend.as_ref(), "11")
+        .unwrap()
+        .setup_status
+        .unwrap();
+    assert!(rig.backend.calls("platform_begin_setup")[0].contains("reconnectAccountId"));
+    rig.with_ctx(0, |flow, ctx, _| flow.start(ctx, "roblox", started));
+    rig.backend.push(
+        "platform_get_setup_status",
+        Ok(setup_json("quick", "ready", "22", "Another", "")),
+    );
+    rig.with_ctx(1, |flow, ctx, _| flow.poll_now(ctx));
+    let events = rig.tick(2);
+    assert!(!events.contains(&silent_load()));
+    assert_eq!(
+        adapter.state().roblox_sessions.warning_map().warnings.len(),
+        2
+    );
+    let content = rig
+        .flow
+        .setup_extension_content("quick", Locale::Fr)
+        .unwrap();
+    assert_eq!(
+        content.sections[0].text,
+        Some(Text::key("session.reconnectRefused"))
+    );
+    rig.flow.stop();
+    rig.backend.push(
+        "platform_begin_setup",
+        Ok(setup_json("retry", "waiting_for_login", "", "CODE", "")),
+    );
+    let started = adapter
+        .reconnect_roblox(rig.backend.as_ref(), "11")
+        .unwrap()
+        .setup_status
+        .unwrap();
+    rig.with_ctx(3, |flow, ctx, _| flow.start(ctx, "roblox", started));
+    rig.backend.push(
+        "platform_get_setup_status",
+        Ok(setup_json("retry", "ready", "11", "Sample", "")),
+    );
+    rig.with_ctx(4, |flow, ctx, _| flow.poll_now(ctx));
+    let events = rig.tick(5);
+    assert!(events.contains(&silent_load()));
+    assert!(events.contains(&AddFlowEvent::Toast(Toast::new(
+        Text::key("session.reconnected"),
+        ToastKind::Default
+    ))));
+    assert!(!adapter.state().roblox_sessions.is_expired("11"));
+    assert!(adapter.state().roblox_sessions.is_expired("22"));
+    assert!(rig
+        .backend
+        .calls("telemetry_track_account_added")
+        .is_empty());
+}
+
+#[test]
 fn roblox_offers_the_quick_login_code() {
     let mut rig = Rig::new("roblox");
     let mut started = status("r-1", "waiting_for_login");
@@ -572,6 +653,72 @@ fn roblox_offers_the_quick_login_code() {
         Some(&SetupChipAction::CopyCode("ABC123".into()))
     );
     rig.flow.stop();
+}
+
+#[test]
+fn switch_result_resume_checks_the_existing_riot_setup_once() {
+    let mut rig = Rig::new("riot");
+    rig.begin(
+        "riot",
+        setup_json("riot-1", "waiting_for_login", "", "Alice", ""),
+    );
+    rig.backend.push(
+        "platform_get_setup_status",
+        Ok(setup_json("riot-1", "ready", "riot-1", "Alice", "")),
+    );
+    rig.with_ctx(1, |flow, ctx, _| {
+        flow.poll_now(ctx);
+        flow.poll_now(ctx);
+    });
+    let events = rig.tick(2);
+    assert_eq!(rig.backend.calls("platform_get_setup_status").len(), 1);
+    assert_eq!(rig.backend.calls("platform_begin_setup").len(), 1);
+    assert!(events.contains(&silent_load()));
+    assert!(!rig.flow.is_active());
+}
+
+#[test]
+fn switch_result_riot_detection_never_claims_a_saved_session() {
+    for (state, error) in [
+        ("waiting_for_login", None),
+        (
+            "waiting_for_login",
+            Some(accshift_core::platforms::RIOT_SETUP_NOT_PERSISTED),
+        ),
+        ("capturing", None),
+    ] {
+        let mut rig = Rig::new("riot");
+        let mut started = status("riot-1", state);
+        started.account_display_name = Some("Alice".into());
+        started.error_message = error.map(String::from);
+        rig.with_ctx(0, |flow, ctx, _| flow.start(ctx, "riot", started));
+        let pending = rig.flow.pending_setup_account(&rig.view()).unwrap();
+        let expected = if error.is_some() {
+            "riot.setupNotPersisted"
+        } else if state == "capturing" {
+            "riot.setupCapturing"
+        } else {
+            "riot.setupDetected"
+        };
+        assert_eq!(pending.username, Text::key(expected));
+        let card = rig
+            .flow
+            .setup_extension_content("riot-1", Locale::default())
+            .unwrap();
+        assert!(card
+            .sections
+            .iter()
+            .flat_map(|s| &s.chips)
+            .all(|c| c.tone != ChipTone::Green));
+        if state == "waiting_for_login" {
+            assert_eq!(
+                card.sections[1].title,
+                Some(Text::key("riot.setupDetected"))
+            );
+            assert_eq!(card.chip_action(1, 0), Some(&SetupChipAction::Resume));
+            assert_eq!(card.chip_action(1, 1), Some(&SetupChipAction::Cancel));
+        }
+    }
 }
 
 /// The core's "Stay signed in" message showed in English in a French app;

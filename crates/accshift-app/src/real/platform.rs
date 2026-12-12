@@ -10,9 +10,25 @@ use accshift_core::platforms::{self, require_service};
 use accshift_core::telemetry::{self, Event};
 use serde_json::Value;
 
+impl RealBackend {
+    pub(super) fn note_failure(&self, platform: &str, operation: &str, error: &PlatformError) {
+        let diagnostic = crate::backend::SupportDiagnostic::new(platform, operation, error.kind);
+        *self.diagnostic.lock().unwrap_or_else(|e| e.into_inner()) = Some(diagnostic);
+    }
+
+    // Some launchers report a terminal failure inside a successful poll.
+    fn note_setup_status(&self, platform: &str, status: &SetupStatus) {
+        if status.state == "failed" {
+            self.note_failure(platform, "setup", &PlatformError::other("setup failed"));
+        }
+    }
+}
+
 /// Backs `Backend::platform_get_accounts`.
 pub(super) fn get_accounts(backend: &RealBackend, platform_id: &str) -> BackendResult<Value> {
-    Ok(require_service(platform_id)?.get_accounts(backend.ctx.clone())?)
+    Ok(require_service(platform_id)?
+        .get_accounts(backend.ctx.clone())
+        .inspect_err(|error| backend.note_failure(platform_id, "load", error))?)
 }
 
 /// Backs `Backend::platform_get_startup_snapshot`.
@@ -20,7 +36,9 @@ pub(super) fn get_startup_snapshot(
     backend: &RealBackend,
     platform_id: &str,
 ) -> BackendResult<Value> {
-    Ok(require_service(platform_id)?.get_startup_snapshot(backend.ctx.clone())?)
+    Ok(require_service(platform_id)?
+        .get_startup_snapshot(backend.ctx.clone())
+        .inspect_err(|error| backend.note_failure(platform_id, "load", error))?)
 }
 
 /// Backs `Backend::platform_get_current_account`.
@@ -48,6 +66,9 @@ pub(super) fn switch_account(
         service.switch_account(c, account_id, params.clone())
     });
     let duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    if let Err(error) = &result {
+        backend.note_failure(platform_id, "switch", error);
+    }
     let error_code = result
         .as_ref()
         .err()
@@ -81,7 +102,9 @@ pub(super) fn begin_setup(
 ) -> BackendResult<SetupStatus> {
     let service = require_service(platform_id)?;
     let result = locked(&backend.ctx, |c| service.begin_setup(c, params.clone()));
-    backend.track_operation("account_add", Some(platform_id), result)
+    backend
+        .track_operation("account_add", Some(platform_id), result)
+        .inspect(|status| backend.note_setup_status(platform_id, status))
 }
 
 /// The holding state a status poll answers while someone else holds the
@@ -106,7 +129,10 @@ pub(super) fn get_setup_status(
     let service = require_service(platform_id)?;
     let c = &backend.ctx;
     match accshift_core::lock::acquire_exclusive(&**c, LOCK_TIMEOUT) {
-        Ok(_lock) => Ok(service.get_setup_status(c.clone(), setup_id)?),
+        Ok(_lock) => Ok(service
+            .get_setup_status(c.clone(), setup_id)
+            .inspect(|status| backend.note_setup_status(platform_id, status))
+            .inspect_err(|error| backend.note_failure(platform_id, "setup", error))?),
         Err(accshift_core::lock::LockError::Contended) => Ok(busy_status(setup_id)),
         Err(e) => Err(PlatformError::from(e).into()),
     }

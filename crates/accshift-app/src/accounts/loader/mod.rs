@@ -43,8 +43,6 @@ pub trait LoaderHooks: ProfileSource {
     fn platform_id(&self) -> &str;
     /// The toast for a tab with no accounts.
     fn no_accounts_toast(&self) -> Option<Text>;
-    /// The dedicated toast for a failed load, `None` for the generic one.
-    fn load_error_toast(&self, message: &str) -> Option<Text>;
     /// The dedicated toast for a failed switch, `None` for the generic one.
     fn switch_error_toast(&self, message: &str) -> Option<Text>;
     /// The dedicated toast for a failed add, `None` for the generic one.
@@ -108,19 +106,39 @@ pub struct LoadOutcome {
 /// A switch in flight.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwitchTicket {
-    switch_id: u64,
+    pub switch_id: u64,
+    pub(crate) platform_name: String,
     pub account: PlatformAccount,
     /// The account being left.
     pub previous_account_id: Option<String>,
     pub platform_id: String,
 }
 
+/// Outcome of the operation, independent of the lifetime of the grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchStatus {
+    Switched,
+    SignInRequired,
+    Locked,
+    Failed(BackendError),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitchReport {
+    pub switch_id: u64,
+    pub platform_id: String,
+    pub account_id: String,
+    pub status: SwitchStatus,
+    /// Localized explanation, absent for a PIN refusal.
+    pub feedback: Option<Toast>,
+    /// False if the original grid was replaced during the switch.
+    pub applied: bool,
+}
+
 /// What [`AccountLoader::finish_switch`] asks of the caller.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SwitchOutcome {
-    /// Whether the switch went through.
-    pub succeeded: bool,
-    pub toasts: Vec<Toast>,
+    pub report: SwitchReport,
     /// Steam: the previous account, whose CS2 data needs a re-check.
     pub cs2_check: Option<String>,
     /// Fetch this account's profile and hand it to
@@ -132,6 +150,7 @@ pub struct SwitchOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddTicket {
     pub platform_id: String,
+    pub(crate) roblox_reconnect_id: Option<String>,
     epoch: u64,
 }
 
@@ -215,7 +234,6 @@ pub struct AccountLoader {
     avatars: AvatarStates,
     warning_states: BTreeMap<String, WarningPresentation>,
     warnings_version: u64,
-    last_load_error_toast_at: f64,
     last_no_accounts_toast_at: f64,
     latest_load_id: u64,
     latest_prime_run: Arc<AtomicU64>,
@@ -320,6 +338,10 @@ impl AccountLoader {
 
     pub fn switching_account_id(&self) -> Option<&str> {
         self.switching_account_id.as_deref()
+    }
+
+    pub fn active_switch_id(&self) -> Option<u64> {
+        self.switching.then_some(self.latest_switch_id)
     }
 
     pub fn error(&self) -> Option<&str> {

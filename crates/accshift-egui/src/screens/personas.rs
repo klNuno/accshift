@@ -20,9 +20,11 @@
 //!   45 % in `color-mix(accent 75%, --fg-muted)` on `color-mix(accent 16%,
 //!   --bg-muted)`.
 
+use accshift_app::actions::personas::{PersonaController, PersonaStep};
 use accshift_app::i18n::{translate, Locale};
 use accshift_app::jobs::Jobs;
 use accshift_app::personas::{Persona, PersonaAssignment};
+use accshift_app::text::Text;
 use accshift_theme::ResolvedTheme;
 use egui::accesskit::Role;
 use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui, Vec2};
@@ -36,7 +38,7 @@ use crate::screens::persona_wizard::{self, Outcome};
 use crate::theme::Rgba;
 use crate::ui::anim::{self, Timing, Transition};
 use crate::ui::backdrop_filter::Mark;
-use crate::ui::components::controls::scroll;
+use crate::ui::components::controls::{button, scroll, FocusCtx};
 use crate::ui::components::{context_click_pos, icon, platform_icons};
 use crate::ui::paint::{self, Border, BoxStyle, Corners, Transform};
 use crate::ui::text::{self, LineHeight, TextStyle};
@@ -69,9 +71,8 @@ pub struct PersonasInput<'a> {
     pub vars: &'a Vars,
     pub resolved: &'a ResolvedTheme,
     pub locale: Locale,
-    pub personas: &'a [Persona],
-    /// The persona whose switch is running.
-    pub switching_id: Option<&'a str>,
+    pub controller: &'a PersonaController,
+    pub focus_visible: bool,
     pub panel: &'a mut PersonasPanel,
     pub avatars: &'a mut AvatarTextures,
     pub jobs: &'a Jobs,
@@ -106,12 +107,99 @@ struct Layout {
     col: f32,
     /// Row tops, relative to the grid, and each row's height.
     rows: Vec<(f32, f32)>,
+    reports: Vec<Vec<ReportLine>>,
     grid_h: f32,
     hint_h: f32,
 }
 
-fn layout(ui: &Ui, width: f32, personas: usize, v: &Vars, locale: Locale) -> Layout {
+const ACTION_H: f32 = 28.0;
+
+struct ReportLine {
+    platform: String,
+    label: String,
+    style: TextStyle,
+    height: f32,
+    action: Option<(String, String)>,
+}
+
+impl ReportLine {
+    fn total_height(&self) -> f32 {
+        4.0 + self.height
+            + if self.action.is_some() {
+                ACTION_H + 4.0
+            } else {
+                0.0
+            }
+    }
+}
+
+fn report(ui: &Ui, input: &PersonasInput, persona: &Persona, width: f32) -> Vec<ReportLine> {
+    let v = input.vars;
+    let mut lines = Vec::new();
+    for a in &persona.assignments {
+        let Some(status) = input.controller.status(&persona.id, a) else {
+            continue;
+        };
+        let Some(platform) = input.panel.platforms.iter().find(|p| p.id == a.platform_id) else {
+            continue;
+        };
+        let localized =
+            |key| Text::with(key, [("platform", platform.name.as_str())]).resolve(input.locale);
+        let (key, color) = match status {
+            PersonaStep::Done => ("personas.stepDone", v.success),
+            PersonaStep::SignInRequired => ("personas.stepSignIn", v.warning),
+            PersonaStep::Failed => ("personas.stepFailed", v.danger),
+            PersonaStep::Missing => ("personas.stepMissing", v.warning),
+            PersonaStep::Locked => ("personas.stepLocked", v.warning),
+            PersonaStep::Unattempted => ("personas.stepUnattempted", v.fg_muted),
+        };
+        let label = localized(key);
+        let style = TextStyle::new(11.0, 600)
+            .line_height(LineHeight::Number(1.5))
+            .overflow_anywhere()
+            .color(color.to_color32());
+        let height = text::layout(
+            ui.ctx(),
+            &label,
+            &style,
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 1e6)),
+        )
+        .map_or(16.5, |l| l.height);
+        let action = (status != PersonaStep::Done).then(|| {
+            let (key, short) = if status == PersonaStep::Missing {
+                ("personas.chooseAccount", "personas.chooseReplacement")
+            } else {
+                ("personas.retryPlatform", "common.retry")
+            };
+            let full = localized(key);
+            let label = if button::size(ui.ctx(), &full, &button::theme_action_style(v)).x > width {
+                translate(input.locale, short)
+            } else {
+                full.clone()
+            };
+            (label, full)
+        });
+        lines.push(ReportLine {
+            platform: a.platform_id.clone(),
+            label,
+            style,
+            height,
+            action,
+        });
+    }
+    lines
+}
+
+fn layout(ui: &Ui, width: f32, input: &PersonasInput) -> Layout {
+    let personas = input.controller.personas().len();
     let (count, col) = columns(width);
+    let inner = col - 2.0 * inset(ui.ctx().pixels_per_point());
+    let reports: Vec<_> = input
+        .controller
+        .personas()
+        .iter()
+        .map(|p| report(ui, input, p, inner))
+        .collect();
     let items = personas + 1;
     let mut rows = Vec::new();
     let mut top = 0.0;
@@ -121,6 +209,10 @@ fn layout(ui: &Ui, width: f32, personas: usize, v: &Vars, locale: Locale) -> Lay
         // alone keeps its own minimum.
         let h = if first < personas {
             card_height(col)
+                + reports[first..(first + count).min(personas)]
+                    .iter()
+                    .map(|lines| lines.iter().map(ReportLine::total_height).sum::<f32>())
+                    .fold(0.0, f32::max)
         } else {
             NEW_MIN_H.max(2.0 * inset(ui.ctx().pixels_per_point()) + PLUS + NAME_GAP + NEW_LABEL_H)
         };
@@ -129,9 +221,9 @@ fn layout(ui: &Ui, width: f32, personas: usize, v: &Vars, locale: Locale) -> Lay
     }
     let grid_h = (top - GAP).max(0.0);
     let hint_h = if personas == 0 {
-        let style = hint_style(v);
+        let style = hint_style(input.vars);
         let w = width - 4.0;
-        let text = translate(locale, "personas.emptyHint");
+        let text = translate(input.locale, "personas.emptyHint");
         text::layout(
             ui.ctx(),
             &text,
@@ -146,6 +238,7 @@ fn layout(ui: &Ui, width: f32, personas: usize, v: &Vars, locale: Locale) -> Lay
         count,
         col,
         rows,
+        reports,
         grid_h,
         hint_h,
     }
@@ -189,15 +282,9 @@ pub fn draw(ui: &mut Ui, rect: Rect, mut input: PersonasInput) -> Vec<Action> {
     }
     let v = input.vars;
     let full = rect.width() - 2.0 * PAD_X;
-    let mut lay = layout(ui, full, input.personas.len(), v, input.locale);
+    let mut lay = layout(ui, full, &input);
     if scroll::overflows(rect.height(), lay.content_h()) {
-        lay = layout(
-            ui,
-            full - scroll::WIDTH,
-            input.personas.len(),
-            v,
-            input.locale,
-        );
+        lay = layout(ui, full - scroll::WIDTH, &input);
     }
     let mut offset = input.panel.scroll;
     scroll::scroll(
@@ -211,19 +298,27 @@ pub fn draw(ui: &mut Ui, rect: Rect, mut input: PersonasInput) -> Vec<Action> {
     input.panel.scroll = offset;
     let origin = pos2(rect.left() + PAD_X, rect.top() + PAD_TOP - offset);
 
-    let disabled = input.switching_id.is_some();
-    let personas = input.personas;
+    let disabled = input.controller.switching();
+    let personas = input.controller.personas();
     for (i, persona) in personas.iter().enumerate() {
         let card = lay.item(origin, i);
         if !card.intersects(rect) {
             continue;
         }
-        let busy = input.switching_id == Some(persona.id.as_str());
-        if let Some(event) = persona_card(ui, card, persona, disabled, busy, &mut input) {
+        let busy = input.controller.switching_persona_id() == Some(persona.id.as_str());
+        if let Some(event) = persona_card(
+            ui,
+            card,
+            persona,
+            disabled,
+            busy,
+            &lay.reports[i],
+            &mut input,
+        ) {
             out.push(Action::Personas(event));
         }
     }
-    let new = lay.item(origin, input.personas.len());
+    let new = lay.item(origin, personas.len());
     if new_card(ui, new, v, input.locale) {
         out.push(Action::Personas(PersonasEvent::New));
     }
@@ -256,6 +351,7 @@ fn persona_card(
     persona: &Persona,
     disabled: bool,
     busy: bool,
+    report: &[ReportLine],
     input: &mut PersonasInput,
 ) -> Option<PersonasEvent> {
     let v = input.vars;
@@ -263,8 +359,13 @@ fn persona_card(
     let ppp = ctx.pixels_per_point();
     let id = Id::unique(("persona-card", persona.id.as_str()));
     let rect = snap::rect(layout, ppp);
+    // Keep recovery actions outside the full-switch hit area.
+    let mut hit = rect;
+    if !report.is_empty() {
+        hit.max.y = hit.top() + card_height(layout.width()) - PADDING;
+    }
     let response = ui.interact(
-        rect,
+        hit,
         id,
         if disabled {
             Sense::hover()
@@ -391,10 +492,44 @@ fn persona_card(
         );
         Mark::End.paint(&painter, veil);
     }
+    let mut resume = None;
+    let mut top = name.bottom() + 2.0;
+    for line in report {
+        let at = pos2(cover.left(), top + 4.0);
+        text::paint(
+            &painter,
+            Rect::from_min_size(at, vec2(content_w, line.height)),
+            &line.label,
+            &line.style,
+        );
+        top = at.y + line.height;
+        if let Some((label, full)) = &line.action {
+            let rect = Rect::from_min_size(pos2(at.x, top + 4.0), vec2(content_w, ACTION_H));
+            let props = button::ButtonProps {
+                label,
+                aria_label: Some(full),
+                style: &button::theme_action_style(v),
+                enabled: !disabled,
+                vars: v,
+                focus: FocusCtx {
+                    visible: input.focus_visible,
+                },
+            };
+            if button::button(ui, rect, id.with(&line.platform), &props) {
+                resume = Some(PersonasEvent::Resume(
+                    persona.id.clone(),
+                    line.platform.clone(),
+                ));
+            }
+            top = rect.bottom();
+        }
+    }
     if group {
         Mark::End.paint(&painter, rect);
     }
-
+    if resume.is_some() {
+        return resume;
+    }
     if response.clicked() {
         return Some(PersonasEvent::Switch(persona.id.clone()));
     }

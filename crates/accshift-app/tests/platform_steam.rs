@@ -490,6 +490,76 @@ fn steam_menu_current_account() {
     assert!(!ids.contains(&"steam.switch.run.clear.7656".to_string()));
     assert_eq!(actions[2].label, Text::key("steam.runPick"));
     assert_eq!(actions[2].command(), None);
+    let show = actions
+        .iter()
+        .find(|action| action.id == "steam.show.7656")
+        .unwrap();
+    assert_eq!(show.label, Text::key("steam.showClient"));
+    assert!(matches!(
+        show.command(),
+        Some(MenuCommand::Task(PlatformTask::SteamOpenClient {
+            force_restart: false,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn steam_menu_restarts_without_requesting_a_persona_change() {
+    let actions = steam_context_menu_actions(&account("7656"), Some("7656"), None);
+    let restart = actions
+        .iter()
+        .find(|action| action.id == "steam.restart.7656")
+        .expect("restart action");
+    assert_eq!(restart.label, Text::key("steam.restartClient"));
+    let Some(MenuCommand::Task(task)) = restart.command() else {
+        panic!("restart task");
+    };
+    let backend = support::scripted("demo");
+    backend.push("platform_switch_account", Ok(Value::Null));
+    PlatformAdapter::shipped("steam")
+        .unwrap()
+        .run_task(task, &backend, &settings(0));
+    let calls = backend.calls("platform_switch_account");
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].contains("\"forceRestart\": Bool(true)"),
+        "{calls:?}"
+    );
+    assert!(calls[0].contains("7656") && !calls[0].contains("\"mode\""));
+}
+
+#[test]
+fn steam_menu_keeps_the_game_pending_on_switch_failure() {
+    let backend = support::scripted("demo");
+    backend.push("steam_switch_account_and_launch_game", Err("write failed"));
+    let game = DefaultGame {
+        app_id: "730".into(),
+        name: "CS2".into(),
+    };
+    let actions = steam_context_menu_actions(&account("7656"), None, Some(&game));
+    let Some(MenuCommand::Task(task)) = actions[2].command() else {
+        panic!("game task");
+    };
+    let outcome = PlatformAdapter::shipped("steam")
+        .unwrap()
+        .run_task(task, &backend, &settings(0));
+    assert_eq!(
+        outcome.toasts(),
+        vec![&Text::with(
+            "steam.gameOnHold",
+            [("game", "CS2"), ("error", "write failed")]
+        )]
+    );
+    backend.push(
+        "steam_switch_account_and_launch_game",
+        Err("pin_locked:locked"),
+    );
+    assert!(PlatformAdapter::shipped("steam")
+        .unwrap()
+        .run_task(task, &backend, &settings(0))
+        .toasts()
+        .is_empty());
 }
 
 #[test]

@@ -346,6 +346,32 @@ impl PlatformAdapter {
         })
     }
 
+    pub fn reconnect_roblox(
+        &self,
+        backend: &dyn Backend,
+        id: &str,
+    ) -> BackendResult<AddAccountResult> {
+        if self.kind != AdapterKind::Roblox || id.is_empty() {
+            return Err(BackendError::new(
+                accshift_core::platforms::RECONNECT_UNVERIFIED,
+            ));
+        }
+        let mut status = self
+            .api(backend)
+            .begin_setup(&json!({"reconnectAccountId": id}))?;
+        // A Quick Login starts with a code. Bind the pending flow to the same
+        // target the backend checks before saving, even across busy polls.
+        if status.state != "waiting_for_login" {
+            return Err(BackendError::new(
+                accshift_core::platforms::RECONNECT_UNVERIFIED,
+            ));
+        }
+        status.account_id = Some(id.to_owned());
+        Ok(AddAccountResult {
+            setup_status: Some(status),
+        })
+    }
+
     /// Polls an add flow. Roblox lifts a dead-session mark once a fresh
     /// cookie is stored for the account.
     pub fn poll_add_flow(
@@ -353,8 +379,22 @@ impl PlatformAdapter {
         backend: &dyn Backend,
         setup_id: &str,
     ) -> BackendResult<AddFlowStatus> {
+        self.poll_setup(backend, setup_id, None)
+    }
+
+    pub(crate) fn poll_setup(
+        &self,
+        backend: &dyn Backend,
+        setup_id: &str,
+        expected: Option<&str>,
+    ) -> BackendResult<AddFlowStatus> {
         let status = self.api(backend).get_setup_status(setup_id)?;
         if status.state == "ready" {
+            if expected.is_some() && status.account_id.as_deref() != expected {
+                return Err(BackendError::new(
+                    accshift_core::platforms::RECONNECT_UNVERIFIED,
+                ));
+            }
             if let Some(account_id) = status.account_id.as_deref().filter(|id| !id.is_empty()) {
                 let mut state = self.state();
                 if self.kind == AdapterKind::Roblox {
@@ -396,7 +436,7 @@ impl PlatformAdapter {
         account: &PlatformAccount,
         ctx: &MenuContext<'_>,
     ) -> Vec<MenuAction> {
-        match &self.kind {
+        let mut actions = match &self.kind {
             AdapterKind::Steam => steam_menu::steam_context_menu_actions(
                 account,
                 ctx.current_account_id,
@@ -434,7 +474,68 @@ impl PlatformAdapter {
                     Some(display),
                 )
             }
+        };
+        if let Some(action) = self.reconnect_action(account) {
+            // Legacy Riot profiles without a stored PUUID still need their
+            // separate, explicit first capture. Reconnect cannot claim them.
+            actions.insert(0, action);
         }
+        actions
+    }
+
+    fn reconnect_action(&self, account: &PlatformAccount) -> Option<MenuAction> {
+        use crate::menu::{ConfirmRequest, MenuCommand};
+        let id = &account.id;
+        let state = self.state();
+        let prompt = |message, label, on_confirm| {
+            Box::new(ConfirmRequest {
+                title: Text::key("session.reconnectAction"),
+                message: Text::with(message, [("account", account.display_name.as_str())]),
+                confirm_label: Some(Text::key(label)),
+                on_confirm,
+            })
+        };
+        let command = match &self.kind {
+            AdapterKind::Riot
+                if state.riot_sessions.is_expired(id)
+                    || state.session_marks.state(id) == Some(SessionState::Expired) =>
+            {
+                MenuCommand::RiotReconnect(prompt(
+                    "session.reconnectRiot",
+                    "session.verifyAndSave",
+                    PlatformTask::RiotCapture {
+                        profile_id: id.clone(),
+                        display_name: account.display_name.clone(),
+                        verified_only: true,
+                    },
+                ))
+            }
+            AdapterKind::Steam => {
+                let message = match state.session_marks.state(id)? {
+                    SessionState::Expired => "session.reconnectSteam",
+                    SessionState::PasswordNeeded => "session.steamEveryTime",
+                };
+                MenuCommand::Confirm(prompt(
+                    message,
+                    "session.openSteam",
+                    PlatformTask::SteamOpenClient {
+                        username: account.username.clone(),
+                        steam_id: id.clone(),
+                        force_restart: false,
+                    },
+                ))
+            }
+            AdapterKind::Roblox if state.roblox_sessions.is_expired(id) => {
+                MenuCommand::RobloxReconnect(id.clone())
+            }
+            _ => return None,
+        };
+        Some(MenuAction::item(
+            format!("session.reconnect.{id}"),
+            Some("platform.primary"),
+            Text::key("session.reconnectAction"),
+            command,
+        ))
     }
 
     /// Fills a submenu loaded on open. Runs on the job pool; the UI groups
@@ -492,6 +593,16 @@ impl PlatformAdapter {
         outcome: &mut TaskOutcome,
     ) -> BackendResult<()> {
         match task {
+            PlatformTask::SteamOpenClient {
+                username,
+                steam_id,
+                force_restart,
+            } => {
+                let mut params = steam_config(settings).params();
+                params["steamId"] = json!(steam_id);
+                params["forceRestart"] = json!(force_restart);
+                self.api(backend).switch_account(username, &params, None)
+            }
             PlatformTask::SteamSwitchMode {
                 username,
                 steam_id,
@@ -507,6 +618,7 @@ impl PlatformAdapter {
                 username,
                 steam_id,
                 app_id,
+                game_name,
                 remember,
             } => {
                 if let Some(game) = remember {
@@ -515,13 +627,25 @@ impl PlatformAdapter {
                         game: game.clone(),
                     });
                 }
-                steam::api::switch_account_and_launch_game(
+                if let Err(error) = steam::api::switch_account_and_launch_game(
                     backend,
                     username,
                     steam_id,
                     app_id,
                     &steam_config(settings),
-                )
+                ) {
+                    if error.is_pin_locked() {
+                        return Err(error);
+                    }
+                    outcome.push(TaskEffect::Toast(Text::with(
+                        "steam.gameOnHold",
+                        [
+                            ("game", game_name.as_str()),
+                            ("error", error.message.as_str()),
+                        ],
+                    )));
+                }
+                Ok(())
             }
             PlatformTask::SteamClearDefaultGame { steam_id } => {
                 outcome.push(TaskEffect::ClearDefaultGame {
@@ -550,11 +674,29 @@ impl PlatformAdapter {
                 )));
                 Ok(())
             }
+            PlatformTask::RiotOpenClient => backend.riot_open_client(),
             PlatformTask::RiotCapture {
                 profile_id,
                 display_name,
+                verified_only,
             } => {
-                backend.riot_capture_profile(profile_id)?;
+                if *verified_only {
+                    if let Err(error) = backend.riot_reconnect_profile(profile_id) {
+                        let key = match error.message.as_str() {
+                            accshift_core::platforms::RECONNECT_UNVERIFIED => {
+                                "session.reconnectRefused"
+                            }
+                            accshift_core::platforms::RIOT_SETUP_NOT_PERSISTED => {
+                                "riot.setupNotPersisted"
+                            }
+                            _ => return Err(error),
+                        };
+                        outcome.push(TaskEffect::Toast(Text::key(key)));
+                        return Ok(());
+                    }
+                } else {
+                    backend.riot_capture_profile(profile_id)?;
+                }
                 outcome.push(TaskEffect::Toast(Text::with(
                     "riot.capturedSession",
                     [("profile", display_name.as_str())],
@@ -569,6 +711,20 @@ impl PlatformAdapter {
                 if let Err(error) =
                     riot::switch_profile_and_launch_game(backend, profile_id, product_id)
                 {
+                    if error.message == accshift_core::platforms::RIOT_SIGN_IN_REQUIRED {
+                        let label = self
+                            .state()
+                            .riot_profiles
+                            .get(profile_id)
+                            .map(|p| riot::to_riot_account(p).display_name)
+                            .unwrap_or_else(|| profile_id.clone());
+                        outcome.push(TaskEffect::Toast(Text::with(
+                            "riot.switchSignInRequired",
+                            [("account", label)],
+                        )));
+                        outcome.push(TaskEffect::RefreshAccounts);
+                        return Ok(());
+                    }
                     let Some(toast) = riot::switch_error_toast(&error.message) else {
                         return Err(error);
                     };

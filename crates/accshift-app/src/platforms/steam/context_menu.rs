@@ -83,6 +83,7 @@ pub fn steam_context_menu_actions(
             username: account.username.clone(),
             steam_id: id.clone(),
             app_id: game.app_id.clone(),
+            game_name: game.name.clone(),
             remember: None,
         })
     });
@@ -110,6 +111,23 @@ pub fn steam_context_menu_actions(
             },
         ),
     ];
+    if is_current {
+        for (action, label, force_restart) in [
+            ("show", "steam.showClient", false),
+            ("restart", "steam.restartClient", true),
+        ] {
+            actions.push(MenuAction::item(
+                format!("steam.{action}.{id}"),
+                Some("platform.primary"),
+                Text::key(label),
+                MenuCommand::Task(PlatformTask::SteamOpenClient {
+                    username: account.username.clone(),
+                    steam_id: id.clone(),
+                    force_restart,
+                }),
+            ));
+        }
+    }
     if default_game.is_some() {
         actions.push(MenuAction::item(
             format!("steam.switch.run.clear.{id}"),
@@ -229,6 +247,7 @@ pub fn account_games_submenu(
                     username: username.to_string(),
                     steam_id: steam_id.to_string(),
                     app_id: game.app_id.clone(),
+                    game_name: game.name.clone(),
                     remember: Some(DefaultGame {
                         app_id: game.app_id.clone(),
                         name: game.name.clone(),

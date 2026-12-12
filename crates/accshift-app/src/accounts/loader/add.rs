@@ -11,9 +11,9 @@ impl AccountLoader {
         }
         let platform_id = self.adapter_id.clone()?;
         self.adding = true;
-        self.current_account.clear();
         Some(AddTicket {
             platform_id,
+            roblox_reconnect_id: None,
             epoch: self.add_epoch,
         })
     }
@@ -28,22 +28,24 @@ impl AccountLoader {
         reload_after_add: bool,
         hooks: &dyn LoaderHooks,
     ) -> AddOutcome {
-        if ticket.epoch != self.add_epoch
-            || self.adapter_id.as_deref() != Some(ticket.platform_id.as_str())
-        {
-            return AddOutcome::Done;
+        // The setup belongs to the app. Only the original grid may clear
+        // its active account, update its spinner or start a reload.
+        let owns_grid = ticket.epoch == self.add_epoch
+            && self.adapter_id.as_deref() == Some(ticket.platform_id.as_str());
+        if owns_grid {
+            self.adding = false;
         }
         let result = match result {
             Ok(result) => result,
             Err(error) => {
                 let message = error.message;
-                self.error = Some(message.clone());
-                self.adding = false;
                 let text = if is_client_missing(&message) {
                     Text::with(
                         "toast.addAccountClientMissing",
                         [("platform", platform_name)],
                     )
+                } else if ticket.platform_id == "steam" && message == "Steam is still running" {
+                    Text::key("toast.addSteamRunning")
                 } else {
                     hooks
                         .add_error_toast(&message)
@@ -52,9 +54,15 @@ impl AccountLoader {
                 return AddOutcome::Failed(Toast::new(text, ToastKind::Error));
             }
         };
+        if owns_grid {
+            self.current_account_epoch += 1;
+            self.current_account.clear();
+        }
         if let Some(status) = result.setup_status {
-            self.adding = false;
             return AddOutcome::SetupStarted(status);
+        }
+        if !owns_grid {
+            return AddOutcome::Done;
         }
         if reload_after_add {
             let ticket = self.begin_load(
@@ -64,10 +72,10 @@ impl AccountLoader {
                     ..LoadOptions::default()
                 },
             );
+            self.adding = true;
             self.add_reload_load_id = Some(ticket.load_id);
             return AddOutcome::Reload(ticket);
         }
-        self.adding = false;
         AddOutcome::Done
     }
 }

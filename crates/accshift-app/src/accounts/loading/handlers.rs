@@ -69,7 +69,18 @@ impl AccountLoading {
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
     ) -> bool {
+        self.start_setup(ctx, add_flow_active, None)
+    }
+
+    pub fn start_setup(
+        &mut self,
+        ctx: &mut LoadingContext<'_>,
+        add_flow_active: bool,
+        roblox_reconnect_id: Option<String>,
+    ) -> bool {
         if !is_platform_usable(ctx.registry, ctx.active_tab, ctx.runtime_os)
+            || (roblox_reconnect_id.is_some() && ctx.active_tab != "roblox")
+            || !self.adds.is_empty()
             || self.loader.adding()
             || add_flow_active
         {
@@ -78,13 +89,15 @@ impl AccountLoading {
         let Some(adapter) = ctx.adapter() else {
             return false;
         };
-        let Some(ticket) = self.loader.begin_add() else {
+        let Some(mut ticket) = self.loader.begin_add() else {
             return false;
         };
         let settings = ctx.stores.settings().clone();
-        let pending = ctx
-            .jobs
-            .run(move |backend| adapter.add_account(backend, &settings));
+        ticket.roblox_reconnect_id = roblox_reconnect_id.clone();
+        let pending = ctx.jobs.run(move |backend| match roblox_reconnect_id {
+            Some(id) => adapter.reconnect_roblox(backend, &id),
+            None => adapter.add_account(backend, &settings),
+        });
         self.adds.push((ticket, pending));
         true
     }
@@ -98,15 +111,18 @@ impl AccountLoading {
         account: &PlatformAccount,
         persona_switching: bool,
     ) -> bool {
-        if persona_switching {
+        if persona_switching || !self.switches.is_empty() {
             return false;
         }
         let Some(adapter) = ctx.adapter() else {
             return false;
         };
-        let Some(ticket) = self.loader.begin_switch(account) else {
+        let Some(mut ticket) = self.loader.begin_switch(account) else {
             return false;
         };
+        if let Some(def) = ctx.registry.definition(&ticket.platform_id) {
+            ticket.platform_name.clone_from(&def.name);
+        }
         if adapter.session_expired(&account.id) {
             // The switch still runs; the launcher will ask for a sign-in.
             self.notices.push(Toast::new(
@@ -116,10 +132,11 @@ impl AccountLoading {
         }
         let settings = ctx.stores.settings().clone();
         let target = account.clone();
+        let origin = Arc::clone(&adapter);
         let pending = ctx
             .jobs
             .run(move |backend| adapter.switch_account(backend, &target, &settings));
-        self.switches.push((ticket, pending));
+        self.switches.push((ticket, origin, pending));
         true
     }
 

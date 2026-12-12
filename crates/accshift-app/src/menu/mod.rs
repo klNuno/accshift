@@ -36,6 +36,10 @@ pub enum MenuCommand {
     Copy { value: String, label: Text },
     /// Ask for confirmation; on confirm, run the task as a safe action.
     Confirm(Box<ConfirmRequest>),
+    /// Open Riot Client and wait for the user to finish signing in.
+    RiotReconnect(Box<ConfirmRequest>),
+    /// Quick Login restricted to an existing account.
+    RobloxReconnect(String),
     /// Open the input dialog (rename).
     Input(Box<InputRequest>),
     /// Move the account to a folder: `None` is the platform root.
@@ -89,6 +93,11 @@ impl InputRequest {
 /// Work a menu entry hands to the job pool.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlatformTask {
+    SteamOpenClient {
+        username: String,
+        steam_id: String,
+        force_restart: bool,
+    },
     /// Switch with a persona mode: `online` or `invisible`.
     SteamSwitchMode {
         username: String,
@@ -101,12 +110,17 @@ pub enum PlatformTask {
         username: String,
         steam_id: String,
         app_id: String,
+        game_name: String,
         remember: Option<DefaultGame>,
     },
     /// Forget the account's default game.
-    SteamClearDefaultGame { steam_id: String },
+    SteamClearDefaultGame {
+        steam_id: String,
+    },
     /// Open the account's userdata folder.
-    SteamOpenUserdata { steam_id: String },
+    SteamOpenUserdata {
+        steam_id: String,
+    },
     /// Clear the integrated browser cache, then its toast.
     SteamClearBrowserCache,
     /// Copy game settings between accounts, then its toast.
@@ -116,10 +130,12 @@ pub enum PlatformTask {
         app_id: String,
         game_name: String,
     },
+    RiotOpenClient,
     /// Capture the Riot session, its toast and a reload.
     RiotCapture {
         profile_id: String,
         display_name: String,
+        verified_only: bool,
     },
     /// Switch to the Riot profile and start an installed game, then a reload.
     RiotRunGame {
