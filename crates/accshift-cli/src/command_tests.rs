@@ -692,6 +692,19 @@ fn persona_ctx(scratch: &Scratch, settings: Value) -> AppDirs {
 }
 
 #[test]
+fn a_persona_respects_the_gui_enabled_platforms() {
+    let scratch = Scratch::new("persona-disabled");
+    let ctx = persona_ctx(&scratch, json!({"enabledPlatforms":["steam"]}));
+    let mut switched = Vec::new();
+    let code = commands::persona_in(&ctx, Format::Json, "p1", &|_| true, &mut |s| {
+        switched.push(s.clone());
+        Ok(())
+    });
+    assert_eq!(code, exit::OK);
+    assert_eq!(switched, vec![step("steam", "761")]);
+}
+
+#[test]
 fn persona_runs_every_step_and_reports_the_failure_exit() {
     let scratch = Scratch::new("persona-run");
     let ctx = persona_ctx(&scratch, json!({}));

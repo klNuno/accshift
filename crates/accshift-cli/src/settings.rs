@@ -16,6 +16,8 @@ use serde_json::{Map, Value};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
     pub platform_settings: PlatformSettings,
+    /// Absent in older CLI-only setups, which have no platform filter.
+    pub enabled_platforms: Option<Vec<String>>,
     /// GUI "Allow the accshift CLI" integration toggle. Open unless it is
     /// literally `false` (a fresh install or a missing key keeps the CLI
     /// usable); the PIN gate (`accshift_core::pin`) is the security boundary,
@@ -59,6 +61,14 @@ impl AppSettings {
             .and_then(|platforms| platforms.get("steam"))
             .and_then(Value::as_object);
         Self {
+            enabled_platforms: field(root, "enabledPlatforms")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                }),
             cli_enabled: !matches!(field(root, "cliEnabled"), Some(Value::Bool(false))),
             language: field(root, "language")
                 .map(|value| value.as_str().unwrap_or_default().to_string()),
