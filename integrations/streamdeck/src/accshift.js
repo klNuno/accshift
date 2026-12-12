@@ -8,7 +8,8 @@ import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import { HANDLER_KEY, locateCli } from "./cli-locate.js";
 import { CliError, parseAccounts, parsePlatforms } from "./cli-output.js";
-import { switchLink } from "./link.js";
+import { MAX_LINK_LENGTH, switchLink } from "./link.js";
+import { listenForResult } from "./result.js";
 
 /** How long one CLI call may take before it is abandoned. */
 export const CLI_TIMEOUT_MS = 15_000;
@@ -67,6 +68,7 @@ export function nodeIo({ timeoutMs = CLI_TIMEOUT_MS } = {}) {
     });
   return {
     platform: process.platform,
+    listenForResult,
     env: process.env,
     home: os.homedir(),
     run,
@@ -140,18 +142,30 @@ export class Accshift {
       throw new CliError("not_configured", "the key has no account yet");
     }
     await this.cli();
-    const url = switchLink(settings.platform, settings.accountId);
-    const { file, args } = openCommand(this.io.platform, url);
-    const out = await this.io.run(file, args);
-    if (out.spawnError || (out.exitCode !== 0 && this.io.platform !== "win32")) {
-      // rundll32 reports nothing useful; `open` and `xdg-open` exit non-zero
-      // when no app answers the scheme.
-      const failure = processFailure(out);
-      this.log.error(`could not open the accshift switch link for ${settings.platform}: ${failure}`);
-      throw new CliError("open_failed", failure);
+    const link = switchLink(settings.platform, settings.accountId);
+    let reply;
+    if (this.io.platform === "win32" && link.length + "?deck=".length + 64 <= MAX_LINK_LENGTH) {
+      try {
+        reply = await this.io.listenForResult?.();
+      } catch {
+        // Even when IPC is unavailable the original link still works.
+      }
     }
-    this.log.info(`switch link opened for ${settings.platform}`);
-    return url;
+    const url = reply ? `${link}?deck=${reply.token}` : link;
+    try {
+      const { file, args } = openCommand(this.io.platform, url);
+      const out = await this.io.run(file, args);
+      if (out.spawnError || out.exitCode !== 0) {
+        const failure = processFailure(out);
+        this.log.error(`could not open the accshift switch link for ${settings.platform}: ${failure}`);
+        throw new CliError("open_failed", failure);
+      }
+      this.log.info(`switch link requested for ${settings.platform}`);
+      return reply;
+    } catch (error) {
+      reply?.close();
+      throw error;
+    }
   }
 }
 

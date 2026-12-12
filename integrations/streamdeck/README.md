@@ -30,8 +30,18 @@ Integrations). When it is off, the inspector says so.
 
 A key press opens `accshift://switch/<platform>/<account id>` (the format of
 `parse_deep_link` in `crates/accshift-app/src/lifecycle/deep_link/link.rs`).
-The running accshift app handles it: its PIN lock, its deep link setting and
-its confirmation still apply. The plugin never runs `accshift switch`.
+The app still checks its PIN, deep link setting and confirmation. The plugin
+never runs `accshift switch`.
+
+The key briefly shows "Request sent" when Windows accepts the request.
+Only a verified Steam login on the requested account earns a check mark.
+The app can also report a refusal, a failed switch, a sign-in prompt or
+an unverified login. If no reply arrives, the key returns to its normal title.
+
+On Windows the plugin can append a random, single-use `?deck=` token to
+the link. The app replies through a local named pipe with a proof and a
+status. The reply contains no account details. The pipe closes after one
+connection or three minutes.
 
 The key title is the account name. The key image is the account avatar when
 the CLI output names a local image file (`avatarPath`, `avatar_path`), else
