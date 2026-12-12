@@ -544,6 +544,22 @@ pub fn set_persona_state(
     account_id: u32,
     state: &str,
 ) -> Result<String, crate::error::AppError> {
+    let (content, updated) = prepare_persona_state(steam_path, account_id, state)?;
+    crate::storage::write_bytes_atomic(
+        &localconfig_path(steam_path, account_id),
+        updated.as_bytes(),
+    )
+    .map_err(crate::error::AppError::FileRead)?;
+    Ok(content)
+}
+
+/// Check the requested edit without changing Steam's files while it runs.
+/// Read again after shutdown so we retain whatever Steam flushed on exit.
+pub(super) fn prepare_persona_state(
+    steam_path: &Path,
+    account_id: u32,
+    state: &str,
+) -> Result<(String, String), crate::error::AppError> {
     use crate::error::AppError;
 
     if !["0", "1", "2", "3", "4", "5", "6", "7"].contains(&state) {
@@ -570,9 +586,7 @@ pub fn set_persona_state(
     })?;
 
     let updated = vdf_set_nested_value(&content, &PERSONA_STATE_PATH, state)?;
-    crate::storage::write_bytes_atomic(&config_path, updated.as_bytes())
-        .map_err(AppError::FileRead)?;
-    Ok(content)
+    Ok((content, updated))
 }
 
 #[cfg(test)]

@@ -808,6 +808,39 @@ pub fn cancel_profile_setup(app_handle: AppCtx, profile_id: String) -> Result<()
     Ok(())
 }
 
+/// Start the client without restoring, clearing or backing up another account.
+pub fn open_client_for_reconnect(app: AppCtx) -> Result<(), String> {
+    launch_riot_client(&resolve_riot_client_path(&app)?)
+}
+
+/// Unlike a first manual capture, reconnect must prove ownership even for
+/// the current profile. A display name or an unclaimed profile is not proof.
+pub(super) fn verified_reconnect<'a>(
+    profile: &RiotProfileConfig,
+    live: Option<&'a RiotDetectedIdentity>,
+) -> Result<&'a RiotDetectedIdentity, String> {
+    live.filter(|id| check_live_identity(profile, Some(id)) == IdentityCheck::Match)
+        .ok_or_else(|| crate::platforms::RECONNECT_UNVERIFIED.to_string())
+}
+
+pub fn reconnect_profile(app: AppCtx, profile_id: &str) -> Result<(), String> {
+    let id = normalize_profile_id(profile_id)?;
+    let mut cfg = config::load_config(&app);
+    let profile = find_profile(&cfg, &id).ok_or(crate::platforms::RECONNECT_UNVERIFIED)?;
+    let access =
+        read_riot_local_api_access().map_err(|_| crate::platforms::RECONNECT_UNVERIFIED)?;
+    let login = read_riot_login_state(&access);
+    let settings =
+        riot_settings_state(resolve_riot_install_dir(&app).as_deref()).unwrap_or_default();
+    let live = detect_live_identity_with_access(&access).ok();
+    let identity = verified_reconnect(profile, live.as_ref())?;
+    if !setup_can_capture(&login, settings) {
+        return Err(crate::platforms::RIOT_SETUP_NOT_PERSISTED.into());
+    }
+    crate::platforms::session_marks::supersede_watch(&app, "riot");
+    capture_profile_into_snapshot(&app, &mut cfg, &id, Some(identity))
+}
+
 pub fn capture_profile(app_handle: AppCtx, profile_id: String) -> Result<(), String> {
     let profile_id = normalize_profile_id(&profile_id)?;
     crate::platforms::session_marks::supersede_watch(&app_handle, "riot");

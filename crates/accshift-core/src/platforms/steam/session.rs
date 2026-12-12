@@ -13,6 +13,44 @@ use crate::platforms::session_marks::WatchStep;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Steam publishes the signed-in account ID alongside its client PID.
+/// Check the process too: the registry can outlive a crashed client.
+#[cfg(windows)]
+pub(super) fn active_account_id(steam_path: &Path) -> Option<u32> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let active = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Valve\Steam\ActiveProcess")
+        .ok()?;
+    let pid: u32 = active.get_value("pid").ok()?;
+    let user: u32 = active.get_value("ActiveUser").ok()?;
+    if pid == 0 || user == 0 {
+        return None;
+    }
+    let mut system = System::new();
+    let client = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[client]),
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    let exe = system.process(client)?.exe()?.canonicalize().ok()?;
+    let expected = steam_path
+        .join(crate::os::steam_executable_name())
+        .canonicalize()
+        .ok()?;
+    (exe == expected
+        && active.get_value::<u32, _>("pid").ok()? == pid
+        && active.get_value::<u32, _>("ActiveUser").ok()? == user)
+        .then_some(user)
+}
+
+// Neither the autologin setting nor the last login proves a live session.
+#[cfg(not(windows))]
+pub(super) fn active_account_id(_steam_path: &Path) -> Option<u32> {
+    None
+}
+
 /// The target's `loginusers.vdf` entry as the post-switch check reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginEntry {

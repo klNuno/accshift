@@ -17,24 +17,6 @@ pub(super) fn next_profile_label(profiles: &[RiotProfileConfig]) -> String {
     }
 }
 
-pub(super) fn current_profile_id(cfg: &config::AppConfig) -> String {
-    let configured = cfg.riot.current_profile_id.trim();
-    if !configured.is_empty()
-        && cfg
-            .riot
-            .profiles
-            .iter()
-            .any(|profile| profile.id == configured)
-    {
-        return configured.to_string();
-    }
-    cfg.riot
-        .profiles
-        .first()
-        .map(|profile| profile.id.clone())
-        .unwrap_or_default()
-}
-
 pub(super) fn is_visible_profile(profile: &RiotProfileConfig) -> bool {
     profile.snapshot_state != "setup_pending"
 }
@@ -49,14 +31,12 @@ pub(super) fn visible_profiles(cfg: &config::AppConfig) -> Vec<RiotProfileConfig
 }
 
 pub(super) fn visible_current_profile_id(cfg: &config::AppConfig) -> String {
-    let current_id = current_profile_id(cfg);
-    if current_id.is_empty() {
-        return current_id;
-    }
+    // The capture owner is also set while waiting for a manual sign-in.
+    let current_id = cfg.riot.current_profile_id.trim();
     cfg.riot
         .profiles
         .iter()
-        .find(|profile| profile.id == current_id && is_visible_profile(profile))
+        .find(|profile| profile.id == current_id && profile.snapshot_state == "ready")
         .map(|profile| profile.id.clone())
         .unwrap_or_default()
 }

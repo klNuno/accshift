@@ -70,6 +70,7 @@ pub struct RobloxProfileInfo {
 struct QuickLoginJob {
     code: String,
     private_key: Zeroizing<String>,
+    reconnect_id: Option<String>,
 }
 
 static SETUP_JOBS: SetupJobs<QuickLoginJob> = SetupJobs::new("Roblox", DEFAULT_SETUP_TTL_MS);
@@ -250,8 +251,15 @@ impl PlatformService for RobloxService {
         forget_account(&app, account_id).map_err(Into::into)
     }
 
-    fn begin_setup(&self, app: AppCtx, _params: Value) -> Result<SetupStatus, PlatformError> {
-        begin_account_setup(&app).map_err(Into::into)
+    fn begin_setup(&self, app: AppCtx, params: Value) -> Result<SetupStatus, PlatformError> {
+        let Some(target) = params.get("reconnectAccountId") else {
+            return begin_account_setup(&app).map_err(Into::into);
+        };
+        let id = target
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| PlatformError::other(crate::platforms::RECONNECT_UNVERIFIED))?;
+        setup::begin_quick_login(&app, Some(id.to_owned())).map_err(Into::into)
     }
 
     fn get_setup_status(&self, app: AppCtx, setup_id: &str) -> Result<SetupStatus, PlatformError> {

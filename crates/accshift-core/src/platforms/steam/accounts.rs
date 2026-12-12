@@ -211,7 +211,7 @@ fn switch_autologin_and_relaunch(
     launch_options: &str,
     extra_args: &[&str],
     force_kill: bool,
-    pre_launch: Option<impl FnOnce()>,
+    pre_launch: Option<impl FnOnce() -> Result<(), AppError>>,
 ) -> Result<(), AppError> {
     let previous = os::get_auto_login_user()?;
 
@@ -228,40 +228,38 @@ fn switch_autologin_and_relaunch(
                     .into(),
             ));
         }
-        StopOutcome::NeedsElevation if run_as_admin => {
-            return relaunch_elevated(
-                steam_path,
-                next_username,
-                &previous,
-                launch_options,
-                extra_args,
-            );
+        // The existing elevated client would receive these arguments,
+        // including any custom game URI, in the previous session.
+        StopOutcome::NeedsElevation
+            if run_as_admin && extra_args.is_empty() && launch_options.trim().is_empty() =>
+        {
+            return relaunch_elevated(steam_path, next_username, &previous);
         }
         StopOutcome::NeedsElevation => return Err(AppError::SteamElevated),
         StopOutcome::NotRunning | StopOutcome::Stopped => {}
     }
 
-    if let Err(e) = write_auto_login(next_username) {
-        let _ = launch_steam(steam_path, run_as_admin, launch_options, extra_args);
-        return Err(e);
-    }
+    let mut args = parse_launch_options(launch_options);
+    args.extend(extra_args.iter().map(|s| s.to_string()));
+    switch_after_stop(
+        &args,
+        || write_auto_login(next_username),
+        || set_login_user_flags(steam_path, next_username),
+        || {
+            let _ = restore_auto_login_user(&previous);
+        },
+        || {
+            if let Some(pre_launch) = pre_launch {
+                pre_launch()?;
+            }
+            stop_respawned_client()
+        },
+        || revert_autologin(steam_path, &previous),
+        |args| os::launch_steam(steam_path, run_as_admin, args),
+    )
+}
 
-    // Linux/macOS: also flip AllowAutoLogin/MostRecent in loginusers.vdf,
-    // otherwise Steam re-logs the most-recent user even with an empty
-    // AutoLoginUser. No-op on Windows. A failure here would leave Steam
-    // auto-logging the previous account while the registry points at the new
-    // one, so revert the autologin write, relaunch Steam, and fail instead of
-    // launching into an inconsistent state.
-    if let Err(e) = set_login_user_flags(steam_path, next_username) {
-        let _ = restore_auto_login_user(&previous);
-        let _ = launch_steam(steam_path, run_as_admin, launch_options, extra_args);
-        return Err(e);
-    }
-
-    if let Some(pre_launch) = pre_launch {
-        pre_launch();
-    }
-
+fn stop_respawned_client() -> Result<(), AppError> {
     // Steam is single-instance: a steam.exe alive at this point (bootstrapper
     // re-exec during a graceful shutdown, updater respawn after the kill)
     // would receive our arguments (including -applaunch) over IPC and run
@@ -272,17 +270,80 @@ fn switch_autologin_and_relaunch(
     // killing it again with no client to compare against would read its
     // exit race as elevation and abort the switch.
     if is_steam_running() {
-        if let Err(e) = kill_steam_client_processes() {
-            revert_autologin(steam_path, &previous);
-            return Err(e);
-        }
+        kill_steam_client_processes()?;
     }
+    Ok(())
+}
 
-    let launched = launch_steam(steam_path, run_as_admin, launch_options, extra_args);
-    if launched.is_err() {
-        revert_autologin(steam_path, &previous);
+// On either autologin failure even custom options can start a game on
+// the previous account. Only a fully prepared switch gets its arguments.
+fn switch_after_stop(
+    args: &[String],
+    write: impl FnOnce() -> Result<(), AppError>,
+    flags: impl FnOnce() -> Result<(), AppError>,
+    restore: impl FnOnce(),
+    prepare: impl FnOnce() -> Result<(), AppError>,
+    revert: impl FnOnce(),
+    launch: impl FnOnce(&[String]) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    if let Err(e) = write() {
+        let _ = launch(&[]);
+        return Err(e);
     }
-    launched
+    if let Err(e) = flags() {
+        restore();
+        let _ = launch(&[]);
+        return Err(e);
+    }
+    prepare()
+        .and_then(|()| launch(args))
+        .inspect_err(|_| revert())
+}
+
+pub(super) struct SwitchTarget {
+    pub account_name: String,
+    pub account_id: u32,
+}
+
+/// Names are case-insensitive. The supplied ID is a consistency check,
+/// never a way to choose between names that Steam cannot distinguish.
+pub(super) fn resolve_target(
+    steam_path: &Path,
+    username: &str,
+    provided: Option<&str>,
+) -> Result<SwitchTarget, AppError> {
+    let mut matches = parse_login_users(steam_path)?
+        .into_iter()
+        .filter(|a| a.account_name.eq_ignore_ascii_case(username));
+    let target = matches.next().ok_or_else(|| {
+        AppError::FileRead(
+            "Steam account not found in loginusers.vdf. Sign in to this account first.".into(),
+        )
+    })?;
+    if matches.next().is_some() {
+        return Err(AppError::FileRead(
+            "Multiple Steam accounts match this username in loginusers.vdf.".into(),
+        ));
+    }
+    if super::validate_steam_id(&target.steam_id).is_err()
+        || provided.is_some_and(|id| id != target.steam_id)
+    {
+        return Err(AppError::InvalidSteamId);
+    }
+    // Taking just the low bits could write another user's localconfig.
+    const INDIVIDUAL_BASE: u64 = 76_561_197_960_265_728;
+    let account_id = target
+        .steam_id
+        .parse::<u64>()
+        .ok()
+        .and_then(|id| id.checked_sub(INDIVIDUAL_BASE))
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| *id != 0)
+        .ok_or(AppError::InvalidSteamId)?;
+    Ok(SwitchTarget {
+        account_name: target.account_name,
+        account_id,
+    })
 }
 
 /// Windows-only path: elevated relaunch via UAC. The HKCU registry write is
@@ -292,8 +353,6 @@ fn relaunch_elevated(
     steam_path: &Path,
     next_username: Option<&str>,
     previous: &str,
-    launch_options: &str,
-    extra_args: &[&str],
 ) -> Result<(), AppError> {
     write_auto_login(next_username)?;
     if let Err(e) = set_login_user_flags(steam_path, next_username) {
@@ -302,9 +361,8 @@ fn relaunch_elevated(
         let _ = restore_auto_login_user(previous);
         return Err(e);
     }
-    let mut args = parse_launch_options(launch_options);
-    args.extend(extra_args.iter().map(|s| s.to_string()));
-    os::kill_and_relaunch_steam_elevated(steam_path, &args)
+    os::kill_and_relaunch_steam_elevated(steam_path, &[])
+        .inspect_err(|_| revert_autologin(steam_path, previous))
 }
 
 /// Puts back the autologin and the loginusers.vdf flags of the account signed
@@ -397,17 +455,6 @@ fn parse_launch_options(launch_options: &str) -> Vec<String> {
     }
 
     args
-}
-
-fn launch_steam(
-    steam_path: &Path,
-    run_as_admin: bool,
-    launch_options: &str,
-    extra_args: &[&str],
-) -> Result<(), AppError> {
-    let mut args = parse_launch_options(launch_options);
-    args.extend(extra_args.iter().map(|s| s.to_string()));
-    os::launch_steam(steam_path, run_as_admin, &args)
 }
 
 pub fn get_current_account_name(steam_path: &Path) -> Result<String, AppError> {
@@ -582,7 +629,7 @@ pub fn switch_account(
         launch_options,
         &[],
         force_kill,
-        None::<fn()>,
+        None::<fn() -> Result<(), AppError>>,
     )
 }
 
@@ -604,7 +651,7 @@ pub fn switch_account_and_launch_game(
         launch_options,
         &["-applaunch", app_id],
         force_kill,
-        None::<fn()>,
+        None::<fn() -> Result<(), AppError>>,
     )
 }
 
@@ -621,7 +668,7 @@ pub fn add_account(
         launch_options,
         &[],
         force_kill,
-        None::<fn()>,
+        None::<fn() -> Result<(), AppError>>,
     )
 }
 
@@ -667,6 +714,26 @@ fn forget_account_with(
     Ok(())
 }
 
+fn prepare_mode(
+    steam_path: &Path,
+    username: &str,
+    steam_id: &str,
+    mode: &str,
+) -> Result<(SwitchTarget, &'static str), AppError> {
+    let state = match mode {
+        "invisible" => "7",
+        "online" => "1",
+        _ => return Err(AppError::FileRead("Invalid Steam persona mode".into())),
+    };
+    let target = resolve_target(
+        steam_path,
+        username,
+        (!steam_id.is_empty()).then_some(steam_id),
+    )?;
+    super::vdf::prepare_persona_state(steam_path, target.account_id, state)?;
+    Ok((target, state))
+}
+
 pub fn switch_account_mode(
     steam_path: &Path,
     username: &str,
@@ -676,46 +743,32 @@ pub fn switch_account_mode(
     launch_options: &str,
     force_kill: bool,
 ) -> Result<(), AppError> {
-    let account_id = steam_id_to_account_id(steam_id);
-    let state = match mode {
-        "invisible" => "7",
-        _ => "1",
-    };
-
-    // pre_launch writes the new state once Steam is down and keeps the
-    // content it replaced. If the relaunch then fails the switch is rolled
-    // back, and that content goes back too, or the account would sign in with
-    // the requested mode on its next successful switch.
-    let mut persona_result: Result<(), AppError> = Ok(());
-    let mut replaced: Option<String> = None;
-    let (result_slot, replaced_slot) = (&mut persona_result, &mut replaced);
-    let switch_result = switch_autologin_and_relaunch(
+    let (target, state) = prepare_mode(steam_path, username, steam_id, mode)?;
+    let account_id = target.account_id;
+    let mut replaced = None;
+    let result = switch_autologin_and_relaunch(
         steam_path,
-        Some(username),
+        Some(&target.account_name),
         run_as_admin,
         launch_options,
         &[],
         force_kill,
-        account_id.map(|account_id| {
-            move || match set_persona_state(steam_path, account_id, state) {
-                Ok(previous) => *replaced_slot = Some(previous),
-                Err(e) => *result_slot = Err(e),
-            }
+        Some(|| {
+            replaced = Some(set_persona_state(steam_path, account_id, state)?);
+            Ok(())
         }),
     );
 
-    if let Err(e) = switch_result {
-        if let (Some(id), Some(previous)) = (account_id, &replaced) {
+    // A failed relaunch must not change the mode on the next sign-in.
+    if result.is_err() {
+        if let Some(previous) = replaced {
             let _ = crate::storage::write_bytes_atomic(
-                &localconfig_path(steam_path, id),
+                &localconfig_path(steam_path, account_id),
                 previous.as_bytes(),
             );
         }
-        return Err(e);
     }
-    // The switch itself succeeded; still surface a persona write failure so
-    // the user knows the requested mode did not apply.
-    persona_result
+    result
 }
 
 /// Delete Steam's web cache with Steam stopped the way a switch stops it
@@ -728,7 +781,7 @@ pub fn clear_integrated_browser_cache(steam_path: &Path) -> Result<(), AppError>
         || stop_steam(steam_path, false),
         || {
             if steam_was_running {
-                launch_steam(steam_path, false, "", &[])
+                os::launch_steam(steam_path, false, &[])
             } else {
                 Ok(())
             }

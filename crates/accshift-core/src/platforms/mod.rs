@@ -182,6 +182,13 @@ pub struct SetupStatus {
 pub const RIOT_SETUP_NOT_PERSISTED: &str =
     "Check 'Stay signed in' in the Riot Client, then sign out and sign back in.";
 
+/// The client opened for manual login, without switching to a saved session.
+pub const RIOT_SIGN_IN_REQUIRED: &str =
+    "No saved Riot session. Please sign in to Riot Client and capture the session.";
+
+/// Shared refusal for a targeted session refresh. The UI localizes it.
+pub const RECONNECT_UNVERIFIED: &str = "Could not verify the selected account. Nothing was saved.";
+
 /// Core trait that all platforms implement.
 ///
 /// Methods take `AppCtx` by value because several impls move the context
