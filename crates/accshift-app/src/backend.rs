@@ -207,6 +207,13 @@ pub trait Backend: Send + Sync {
         to_steam_id: &str,
         app_id: &str,
     ) -> BackendResult<()>;
+    fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>>;
+    fn steam_copy_configs(
+        &self,
+        source: &str,
+        game: &str,
+        targets: &[String],
+    ) -> BackendResult<BulkEditResult>;
     fn steam_get_copyable_games(&self, from_steam_id: &str) -> BackendResult<Vec<CopyableGame>>;
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()>;
     fn steam_clear_browser_cache(&self) -> BackendResult<()>;

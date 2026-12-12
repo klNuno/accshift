@@ -296,6 +296,20 @@ impl Backend for MockBackend {
             json!({ "fromSteamId": from_steam_id, "toSteamId": to_steam_id, "appId": app_id }),
         )
     }
+    fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>> {
+        self.call("steam_config_games", json!({ "source": source }))
+    }
+    fn steam_copy_configs(
+        &self,
+        source: &str,
+        game: &str,
+        targets: &[String],
+    ) -> BackendResult<BulkEditResult> {
+        self.call(
+            "steam_copy_configs",
+            json!({ "source": source, "game": game, "targets": targets }),
+        )
+    }
     fn steam_get_copyable_games(&self, from_steam_id: &str) -> BackendResult<Vec<CopyableGame>> {
         self.call(
             "steam_get_copyable_games",

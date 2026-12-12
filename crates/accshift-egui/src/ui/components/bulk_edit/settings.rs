@@ -87,8 +87,6 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
     let bar = props.bar;
     let id = Id::unique(BULK_ID).with(("settings", props.mount));
     let bw = snap::border_width(v.border_px(), ppp);
-    let mut events = Vec::new();
-    ctx.data_mut(|d| d.remove::<Vec<Rect>>(Id::unique(COVER_ID)));
 
     // The column, top to bottom.
     let width = DIALOG_W.min(crate::zoom::viewport(&ctx).x - 24.0);
@@ -167,55 +165,7 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
     let x0 = left + inset;
     let x1 = x0 + inner;
 
-    // The overlay: a click outside the dialog steps back.
-    let ramp = Keyframes::from_to(0.0f32, 1.0);
-    let fade = anim::animate(&ctx, id.with("fade"), &ramp, &FADE, 1.0);
-    let slide = anim::animate(&ctx, id.with("slide"), &ramp, &SLIDE_IN, 1.0);
-    let overlay = ui.interact(props.viewport, id.with("overlay"), Sense::click());
-    let painter = ui.painter().clone();
-    Mark::Begin {
-        sigma: 4.0 * ppp,
-        opacity: fade,
-        saturate: 1.0,
-        radius: None,
-        ppp,
-    }
-    .paint(&painter, props.viewport);
-    painter.rect_filled(
-        props.viewport,
-        0.0,
-        Rgba::new(0.0, 0.0, 0.0, 0.5).to_color32(),
-    );
-    if overlay.clicked() {
-        events.push(BulkEvent::Back);
-    }
-
-    // `dialog-slide-in`: `scale(.96) translateY(8px)` to none.
-    let scale = 0.96 + 0.04 * slide;
-    let rise = 8.0 * (1.0 - slide);
-    let centre = boxed.center().to_vec2();
-    let transform = TSTransform::from_translation(centre + vec2(0.0, rise * scale))
-        * TSTransform::from_scaling(scale)
-        * TSTransform::from_translation(-centre);
-    ui.with_visual_transform(transform, |ui| {
-        let mut child = ui.new_child(UiBuilder::new().max_rect(props.viewport));
-        child.multiply_opacity(slide);
-        let snapped = snap::rect(boxed, ppp);
-        child.interact(snapped, id.with("box"), Sense::CLICK);
-        BoxStyle {
-            background: v.bg_overlay,
-            radius: Corners::all(10.0),
-            border: Border::all(bw, v.border),
-            shadows: vec![BoxShadow {
-                offset: vec2(0.0, 16.0),
-                blur: 48.0,
-                spread: 0.0,
-                color: Rgba::new(0.0, 0.0, 0.0, 0.4),
-                inset: false,
-            }],
-            ..BoxStyle::default()
-        }
-        .paint(child.painter(), snapped);
+    modal(ui, props, id, boxed, |child, events| {
         let p = child.painter().clone();
 
         // `.dialog-header`.
@@ -280,8 +230,8 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
                 vec2(w, tri_h),
             );
             let bid = id.with(("tri", k));
-            let look = tri_look(v, state, hovered(&child, bid));
-            if button(&mut child, r, bid, &tri, &label, true, look, true, props).clicked {
+            let look = tri_look(v, state, hovered(child, bid));
+            if button(child, r, bid, &tri, &label, true, look, true, props).clicked {
                 events.push(event);
             }
             y += tri_row_h + BODY_GAP;
@@ -318,7 +268,7 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
                 .position(|g| g.app_id == bar.selected_game_id)
                 .map_or(0, |i| i + 1);
             let picked = select::select(
-                &mut child,
+                child,
                 select_rect,
                 id.with("game"),
                 &SelectProps {
@@ -340,7 +290,7 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
             }
             let mut value = bar.launch_option_input.clone();
             let field = text_input::text_input(
-                &mut child,
+                child,
                 input_rect,
                 id.with("launch-input"),
                 &mut value,
@@ -363,9 +313,9 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
             }
             let aid = id.with("add");
             let enabled = bar.can_add_launch_option();
-            let look = tool_look(v, enabled && hovered(&child, aid));
+            let look = tool_look(v, enabled && hovered(child, aid));
             if button(
-                &mut child, add_rect, aid, &tool, &add_label, enabled, look, false, props,
+                child, add_rect, aid, &tool, &add_label, enabled, look, false, props,
             )
             .clicked
             {
@@ -377,7 +327,7 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
             y += ROW_GAP;
             for edit in edits {
                 let r = Rect::from_min_max(pos2(x0, y), pos2(x1, y + item_h));
-                if let Some(app_id) = launch_item(&mut child, r, id, edit, bar, props) {
+                if let Some(app_id) = launch_item(child, r, id, edit, bar, props) {
                     events.push(BulkEvent::RemoveLaunchOption(app_id));
                 }
                 y += item_h + 3.0;
@@ -415,9 +365,9 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
             vec2(back_w, action_h),
         );
         let bid = id.with("back");
-        let look = secondary_look(v, hovered(&child, bid));
+        let look = secondary_look(v, hovered(child, bid));
         if button(
-            &mut child, back_rect, bid, &secondary, &back, true, look, true, props,
+            child, back_rect, bid, &secondary, &back, true, look, true, props,
         )
         .clicked
         {
@@ -425,14 +375,81 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
         }
         let aid = id.with("apply");
         let enabled = bar.apply_enabled(props.selected);
-        let look = primary_look(v, props.accent_fg, enabled && hovered(&child, aid));
+        let look = primary_look(v, props.accent_fg, enabled && hovered(child, aid));
         if button(
-            &mut child, apply_rect, aid, &primary, &apply, enabled, look, true, props,
+            child, apply_rect, aid, &primary, &apply, enabled, look, true, props,
         )
         .clicked
         {
             events.push(BulkEvent::Apply);
         }
+    })
+}
+
+/// Shared modal layer, including the click shield and animation.
+pub(super) fn modal(
+    ui: &mut Ui,
+    props: &BulkProps,
+    id: Id,
+    boxed: Rect,
+    draw: impl FnOnce(&mut Ui, &mut Vec<BulkEvent>),
+) -> Vec<BulkEvent> {
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let v = props.vars;
+    let bw = snap::border_width(v.border_px(), ppp);
+    let mut events = Vec::new();
+    ctx.data_mut(|d| d.remove::<Vec<Rect>>(Id::unique(COVER_ID)));
+    // The overlay: a click outside the dialog steps back.
+    let ramp = Keyframes::from_to(0.0f32, 1.0);
+    let fade = anim::animate(&ctx, id.with("fade"), &ramp, &FADE, 1.0);
+    let slide = anim::animate(&ctx, id.with("slide"), &ramp, &SLIDE_IN, 1.0);
+    let overlay = ui.interact(props.viewport, id.with("overlay"), Sense::click());
+    let painter = ui.painter().clone();
+    Mark::Begin {
+        sigma: 4.0 * ppp,
+        opacity: fade,
+        saturate: 1.0,
+        radius: None,
+        ppp,
+    }
+    .paint(&painter, props.viewport);
+    painter.rect_filled(
+        props.viewport,
+        0.0,
+        Rgba::new(0.0, 0.0, 0.0, 0.5).to_color32(),
+    );
+    if overlay.clicked() {
+        events.push(BulkEvent::Back);
+    }
+
+    // `dialog-slide-in`: `scale(.96) translateY(8px)` to none.
+    let scale = 0.96 + 0.04 * slide;
+    let rise = 8.0 * (1.0 - slide);
+    let centre = boxed.center().to_vec2();
+    let transform = TSTransform::from_translation(centre + vec2(0.0, rise * scale))
+        * TSTransform::from_scaling(scale)
+        * TSTransform::from_translation(-centre);
+    ui.with_visual_transform(transform, |ui| {
+        let mut child = ui.new_child(UiBuilder::new().max_rect(props.viewport));
+        child.multiply_opacity(slide);
+        let snapped = snap::rect(boxed, ppp);
+        child.interact(snapped, id.with("box"), Sense::CLICK);
+        BoxStyle {
+            background: v.bg_overlay,
+            radius: Corners::all(10.0),
+            border: Border::all(bw, v.border),
+            shadows: vec![BoxShadow {
+                offset: vec2(0.0, 16.0),
+                blur: 48.0,
+                spread: 0.0,
+                color: Rgba::new(0.0, 0.0, 0.0, 0.4),
+                inset: false,
+            }],
+            ..BoxStyle::default()
+        }
+        .paint(child.painter(), snapped);
+        draw(&mut child, &mut events);
     });
     Mark::End.paint(&painter, props.viewport);
     events

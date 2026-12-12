@@ -57,59 +57,86 @@ pub fn bar(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
     let tool_h = tool.height(&ctx, bw);
     let action_h = secondary.height(&ctx, bw);
     let content_h = tool_h.max(action_h);
-    let bar_h = bw + 2.0 * BAR_PAD.y + content_h;
-    let rect = Rect::from_min_max(
-        pos2(props.viewport.left(), props.viewport.bottom() - bar_h),
-        props.viewport.max,
-    );
-    let content_top = rect.top() + bw + BAR_PAD.y;
-    let left_top = content_top + snap::centre(content_h, tool_h, ppp);
-    let right_top = content_top + snap::centre(content_h, action_h, ppp);
-
-    // `.bar-left`.
     let labels = [
         t(locale, "bulkEdit.selectAll"),
         t(locale, "bulkEdit.deselectAll"),
         t(locale, "bulkEdit.copyUrls"),
         t(locale, "bulkEdit.cardColor"),
+        t(locale, "bulkEdit.copySettings"),
     ];
-    let mut x = rect.left() + BAR_PAD.x;
-    let tools: Vec<Rect> = labels
-        .iter()
-        .map(|label| {
-            let w = tool.width(&ctx, label, bw);
-            let r = Rect::from_min_size(pos2(x, left_top), vec2(w, tool_h));
-            x += w + GAP;
-            r
-        })
-        .collect();
     let count_style = TextStyle::new(12.0, 400)
         .line_height(LineHeight::Number(1.5))
         .color(v.fg_muted.to_color32());
     let count_line = count_style.line_box(&ctx).map_or(18.0, |l| l.height);
     let count = BulkEditBar::selected_label(props.selected).resolve(locale);
-    let count_rect = Rect::from_min_size(
-        pos2(x, left_top + snap::centre(tool_h, count_line, ppp)),
-        vec2(
-            snap::content_width(
-                text::measure(&ctx, &count, &count_style).unwrap_or(0.0),
-                ppp,
-            ),
-            count_line,
-        ),
+    let count_w = snap::content_width(
+        text::measure(&ctx, &count, &count_style).unwrap_or(0.0),
+        ppp,
     );
-
-    // `.bar-right`.
     let cancel = t(locale, "common.cancel");
     let next = t(locale, "bulkEdit.next");
     let cancel_w = secondary.width(&ctx, &cancel, bw);
     let next_w = primary.width(&ctx, &next, bw);
-    let right = rect.right() - BAR_PAD.x;
-    let next_rect = Rect::from_min_size(pos2(right - next_w, right_top), vec2(next_w, action_h));
-    let cancel_rect = Rect::from_min_size(
-        pos2(next_rect.left() - GAP - cancel_w, right_top),
-        vec2(cancel_w, action_h),
+    let pad = if props.viewport.width() < 300.0 {
+        6.0
+    } else {
+        BAR_PAD.x
+    };
+    let left = props.viewport.left() + pad;
+    let right = props.viewport.right() - pad;
+    let actions_left = right - next_w - GAP - cancel_w;
+    let mut x = left;
+    let mut y = 0.0;
+    let mut tools = Vec::new();
+    for label in &labels {
+        let w = tool.width(&ctx, label, bw);
+        if x + w > right {
+            x = left;
+            y += content_h + GAP;
+        }
+        tools.push(Rect::from_min_size(pos2(x, y), vec2(w, tool_h)));
+        x += w + GAP;
+    }
+    if x + count_w + GAP > actions_left {
+        x = left;
+        y += content_h + GAP;
+    }
+    // At high zoom, let the user fold the tools away to reach the grid.
+    let base_h = bw + 2.0 * BAR_PAD.y + content_h;
+    let compact = base_h + y > props.viewport.height() * 0.5;
+    let expanded_id = id.with("expanded");
+    let expanded = ctx.data(|d| d.get_temp::<bool>(expanded_id).unwrap_or(false));
+    let collapsed = compact && !expanded;
+    if compact {
+        x = left;
+        if collapsed {
+            y = 0.0;
+        } else if tools.last().is_some_and(|last| last.top() == y) {
+            y += content_h + GAP;
+        }
+    }
+    let bar_h = base_h + y;
+    let rect = Rect::from_min_max(
+        pos2(props.viewport.left(), props.viewport.bottom() - bar_h),
+        props.viewport.max,
     );
+    let content_top = rect.top() + bw + BAR_PAD.y;
+    for r in &mut tools {
+        *r = r.translate(vec2(
+            0.0,
+            content_top + snap::centre(content_h, tool_h, ppp),
+        ));
+    }
+    let count_rect = Rect::from_min_size(
+        pos2(
+            x,
+            content_top + y + snap::centre(content_h, count_line, ppp),
+        ),
+        vec2(count_w, count_line),
+    );
+    let right_top = content_top + y + snap::centre(content_h, action_h, ppp);
+    let next_rect = Rect::from_min_size(pos2(right - next_w, right_top), vec2(next_w, action_h));
+    let cancel_rect = Rect::from_min_size(pos2(actions_left, right_top), vec2(cancel_w, action_h));
 
     // The popover, above the Card color button.
     let card = tools[3];
@@ -119,10 +146,13 @@ pub fn bar(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
         2.0 * (bw + POPOVER_PAD.y) + SWATCH,
     );
     let pop_rect = Rect::from_min_size(
-        pos2(card.left(), card.top() - POPOVER_OFFSET - pop_size.y),
+        pos2(
+            card.left().min(right - pop_size.x).max(left),
+            card.top() - POPOVER_OFFSET - pop_size.y,
+        ),
         pop_size,
     );
-    let menu_open = props.bar.color_menu_open();
+    let menu_open = !collapsed && props.bar.color_menu_open();
     let mut cover = vec![rect];
     if menu_open {
         cover.push(pop_rect);
@@ -167,8 +197,15 @@ pub fn bar(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
             (BulkEvent::DeselectAll, true),
             (BulkEvent::CopyUrls, enabled),
             (BulkEvent::ToggleColorMenu, enabled),
+            (
+                BulkEvent::CopySettings,
+                enabled && props.accounts.len() > 1 && !props.bar.is_busy(),
+            ),
         ];
         for (k, ((event, on), label)) in actions.into_iter().zip(&labels).enumerate() {
+            if collapsed {
+                break;
+            }
             let bid = id.with(("tool", k));
             let lit = (on && hovered(&child, bid)) || (k == 3 && menu_open);
             if button(
@@ -187,7 +224,26 @@ pub fn bar(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
                 events.push(event);
             }
         }
-        text::paint(child.painter(), count_rect, &count, &count_style);
+        if compact {
+            let label = format!(
+                "{} ({})",
+                t(locale, "palette.sectionActions"),
+                props.selected
+            );
+            let width = tool.width(&ctx, &label, bw).min(actions_left - left - GAP);
+            let area = Rect::from_min_size(pos2(left, right_top), vec2(width, action_h));
+            let bid = id.with("actions");
+            let look = tool_look(v, expanded || hovered(&child, bid));
+            if button(
+                &mut child, area, bid, &tool, &label, true, look, false, props,
+            )
+            .clicked
+            {
+                ctx.data_mut(|d| d.insert_temp(expanded_id, !expanded));
+            }
+        } else {
+            text::paint(child.painter(), count_rect, &count, &count_style);
+        }
 
         let cid = id.with("cancel");
         let look = secondary_look(v, hovered(&child, cid));

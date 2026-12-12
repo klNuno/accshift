@@ -1,10 +1,10 @@
-//! The bulk edit bar (Steam), drawn after the confirm dialog. Two steps,
+//! The bulk edit bar (Steam), drawn after the confirm dialog. Three steps,
 //! each built fresh:
 //!
 //! ```text
 //! .bar          fixed bottom, --z-sticky, --bg-overlay, 1px top --border,
 //!               padding 8px 16px, space-between, slideUp 120ms ease-out
-//!   .bar-left   Select all, Deselect all, Copy URLs, Card color (and its
+//!   .bar-left   Select all, Deselect all, Copy URLs, Copy settings, Card color (and its
 //!               popover), the count; 8 px gaps
 //!   .bar-right  Cancel, Next
 //! .overlay      fixed, --z-dialog, rgba(0,0,0,.5), blur(4px), fade 100ms
@@ -30,9 +30,11 @@ use crate::ui::anim::{Animation, Timing, Transition};
 
 mod bar;
 mod button;
+mod copy;
 mod settings;
 
 pub use bar::bar;
+pub use copy::copy_settings;
 pub use settings::settings;
 
 /// The root id; each step mounts under `.with((step, mount))`.
@@ -78,6 +80,8 @@ pub struct BulkProps<'a> {
     pub bar: &'a BulkEditBar,
     /// `selectedIds.size`.
     pub selected: usize,
+    pub selected_ids: &'a [String],
+    pub accounts: &'a [accshift_app::platforms::PlatformAccount],
     /// The active account is selected: the warning shows.
     pub active_selected: bool,
     /// `--accent-fg`, Next's and Apply's text.
@@ -94,6 +98,9 @@ pub enum BulkEvent {
     SelectAll,
     DeselectAll,
     CopyUrls,
+    CopySettings,
+    Source(String),
+    CopyGame(String),
     ToggleColorMenu,
     /// A swatch: the preset colour, empty for none.
     Color(String),

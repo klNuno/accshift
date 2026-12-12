@@ -162,6 +162,28 @@ pub(super) fn copy_game_settings(
     backend.track_operation("game_settings_copy", Some(ids::STEAM), result)
 }
 
+pub(super) fn config_games(
+    backend: &RealBackend,
+    source: &str,
+) -> BackendResult<Vec<CopyableGame>> {
+    Ok(steam::bulk_edit::configs::games(
+        backend.ctx.clone(),
+        source,
+    )?)
+}
+
+pub(super) fn copy_configs(
+    backend: &RealBackend,
+    source: &str,
+    game: &str,
+    targets: &[String],
+) -> BackendResult<BulkEditResult> {
+    let result = locked(&backend.ctx, |ctx| {
+        steam::bulk_edit::configs::copy(ctx, source, game, targets)
+    });
+    backend.track_operation("game_settings_copy", Some(ids::STEAM), result)
+}
+
 /// Backs `Backend::steam_get_copyable_games`.
 pub(super) fn copyable_games(
     backend: &RealBackend,

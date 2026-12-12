@@ -29,9 +29,16 @@ const TOOLBAR_GAP: f32 = 8.0;
 /// The search field's widest width; it also takes at most 38 % of the
 /// window.
 const SEARCH_W: f32 = 240.0;
-/// Room kept free at the bottom of the grid and the list for the bulk edit
-/// bar.
-const BULK_PAD: f32 = 52.0;
+/// The translated tools can wrap. Keep the last account above the full
+/// toolbar, including any extra rows from the last frame.
+fn bulk_pad(f: &Frame) -> f32 {
+    let id = Id::unique(crate::ui::components::bulk_edit::COVER_ID);
+    f.ctx
+        .data(|d| d.get_temp::<Vec<Rect>>(id))
+        .and_then(|rects| rects.first().map(Rect::height))
+        .unwrap_or_default()
+        .max(52.0)
+}
 
 /// A centre message: a spinner or not, and its lines `(text, small)`.
 pub(super) struct Message {
@@ -382,7 +389,7 @@ pub(super) fn draw_list(
 ) -> f32 {
     let h = (f.viewport.height() - PAD_TOP - PAD_BOTTOM - top).max(0.0);
     let list_h = if f.bulk_edit {
-        (h - BULK_PAD).max(0.0)
+        (h - bulk_pad(f)).max(0.0)
     } else {
         h
     };
@@ -558,7 +565,7 @@ pub(super) fn lay_grid<'a>(
         }
     }
     if f.bulk_edit {
-        y += BULK_PAD;
+        y += bulk_pad(f);
     }
     y
 }

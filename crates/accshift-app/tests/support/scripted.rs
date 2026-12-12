@@ -513,6 +513,24 @@ impl Backend for Scripted {
         self.inner
             .steam_copy_game_settings(from_steam_id, to_steam_id, app_id)
     }
+    fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>> {
+        self.record("steam_config_games", source.to_string());
+        self.next("steam_config_games")
+            .unwrap_or_else(|| self.inner.steam_config_games(source))
+    }
+    fn steam_copy_configs(
+        &self,
+        source: &str,
+        game: &str,
+        targets: &[String],
+    ) -> BackendResult<BulkEditResult> {
+        self.record(
+            "steam_copy_configs",
+            format!("{:?}", (source, game, targets)),
+        );
+        self.next("steam_copy_configs")
+            .unwrap_or_else(|| self.inner.steam_copy_configs(source, game, targets))
+    }
     fn steam_get_copyable_games(&self, from_steam_id: &str) -> BackendResult<Vec<CopyableGame>> {
         self.record(
             "steam_get_copyable_games",
