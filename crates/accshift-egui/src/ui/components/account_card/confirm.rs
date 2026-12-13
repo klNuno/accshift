@@ -7,7 +7,7 @@ use accshift_app::i18n::translate;
 use super::Card;
 use crate::ui::anim::{self, Animation, Keyframes, Timing};
 use crate::ui::components::folder_card::map_rect;
-use crate::ui::paint::{BoxStyle, Corners};
+use crate::ui::paint::{Border, BoxStyle, Corners};
 use crate::ui::text::{self, LineHeight, TextAlign, TextStyle};
 
 const FADE_IN: Animation = Animation::new(0.15, Timing::EASE_OUT);
@@ -44,19 +44,23 @@ pub(super) fn paint_hint(painter: &Painter, card: &Card, shown: f32) {
     let mut layer = painter.clone();
     layer.multiply_opacity(shown);
     BoxStyle {
-        background: v.accent_text.mix(0.65, v.fg),
+        background: v.bg_elevated.alpha(0.45),
+        border: Border::all(v.border_px(), v.fg.alpha(0.20)),
         radius: Corners::all(v.radius_sm),
         ..BoxStyle::default()
     }
     .paint(&layer, rect);
     let label = translate(card.props.locale, "card.switchTo");
-    for (value, size, offset) in [(&label, 10.5_f32, -0.5), (&card.item().name, 12.5, 0.5)] {
+    for (value, size, weight, offset) in [
+        (&label, 10.5_f32, 500, -0.5),
+        (&card.item().name, 12.5, 700, 0.5),
+    ] {
         let line = (rect.height() * 0.43).min(18.0);
-        let style = TextStyle::new(size.min(line * 0.83), 700)
+        let style = TextStyle::new(size.min(line * 0.83), weight)
             .line_height(LineHeight::Px(line))
             .align(TextAlign::Center)
             .nowrap(true)
-            .color(v.bg_solid.to_color32());
+            .color(v.fg.to_color32());
         let row = Rect::from_center_size(
             rect.center() + vec2(0.0, line * offset),
             vec2(rect.width() - 6.0, line),
