@@ -25,8 +25,8 @@
 //! - The meta stack, 4 px under the name, its lines 2 px apart: the
 //!   username row (note icon, username, badge), the inline note and the
 //!   last login.
-//! - Armed (the first press): the portrait and a named confirmation
-//!   in the theme accent.
+//! - Armed (the first press): the portrait and a white confirmation
+//!   button with the account's name, readable on any card colour.
 //!
 //! The extension panel: [`super::card_extension`], under the face.
 //!
@@ -348,12 +348,8 @@ pub fn account_card(ui: &mut Ui, rect: Rect, props: &AccountCardProps) -> CardOu
     avatar::paint(&card, &painter, &look, &mut st, shown);
     if armed {
         confirm::paint_hint(&painter, &card, shown);
-        card.place.paint_outline(
-            ui,
-            0.0,
-            card.v().radius_md,
-            card.v().accent_text.mix(0.65, card.v().fg),
-        );
+        card.place
+            .paint_outline(ui, 0.0, card.v().radius_md, confirm::ARMED_OUTLINE);
     } else {
         labels::paint(&card, &painter, &name);
     }
