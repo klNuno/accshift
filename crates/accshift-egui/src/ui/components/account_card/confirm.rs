@@ -5,10 +5,17 @@ use egui::{pos2, vec2, Context, Id, Painter, Rect};
 use accshift_app::i18n::translate;
 
 use super::Card;
+use crate::theme::Rgba;
 use crate::ui::anim::{self, Animation, Keyframes, Timing};
 use crate::ui::components::folder_card::map_rect;
 use crate::ui::paint::{Border, BoxStyle, Corners};
 use crate::ui::text::{self, LineHeight, TextAlign, TextStyle};
+
+/// White on every card colour and theme, with near-black text.
+const HINT_FILL: Rgba = Rgba::hex(0xffffff, 1.0);
+const HINT_TEXT: Rgba = Rgba::hex(0x18181b, 1.0);
+/// The armed card's outline.
+pub(super) const ARMED_OUTLINE: Rgba = Rgba::hex(0xffffff, 0.9);
 
 const FADE_IN: Animation = Animation::new(0.15, Timing::EASE_OUT);
 
@@ -44,8 +51,9 @@ pub(super) fn paint_hint(painter: &Painter, card: &Card, shown: f32) {
     let mut layer = painter.clone();
     layer.multiply_opacity(shown);
     BoxStyle {
-        background: v.bg_elevated.alpha(0.45),
-        border: Border::all(v.border_px(), v.fg.alpha(0.20)),
+        background: HINT_FILL,
+        // Keeps the button's edge on a white card.
+        border: Border::all(v.border_px(), HINT_TEXT.alpha(0.12)),
         radius: Corners::all(v.radius_sm),
         ..BoxStyle::default()
     }
@@ -60,7 +68,7 @@ pub(super) fn paint_hint(painter: &Painter, card: &Card, shown: f32) {
             .line_height(LineHeight::Px(line))
             .align(TextAlign::Center)
             .nowrap(true)
-            .color(v.fg.to_color32());
+            .color(HINT_TEXT.to_color32());
         let row = Rect::from_center_size(
             rect.center() + vec2(0.0, line * offset),
             vec2(rect.width() - 6.0, line),
