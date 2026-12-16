@@ -230,10 +230,14 @@ pub fn get_current_account(app_handle: AppCtx) -> Result<String, PlatformError> 
         .map_err(|e| log_platform_failure(&app_handle, "steam.get_current_account", e.into()))
 }
 
-fn live_session_url(
+/// The URL that hands a game launch to the Steam session already signed in
+/// as `target`, `None` when the launch must go through a restart. Only a
+/// game launch has this shortcut: a plain switch to the signed-in account
+/// relaunches Steam, which is how the user restarts it from accshift.
+fn running_game_url(
     target: &accounts::SwitchTarget,
     params: &SteamSwitchParams,
-    game: Option<&str>,
+    app_id: &str,
     active: impl FnOnce() -> Option<u32>,
 ) -> Option<String> {
     if params.force_restart
@@ -247,10 +251,7 @@ fn live_session_url(
     if active()? != target.account_id {
         return None;
     }
-    Some(match game {
-        Some(app_id) => format!("steam://rungameid/{app_id}"),
-        None => "steam://open/main".into(),
-    })
+    Some(format!("steam://rungameid/{app_id}"))
 }
 
 pub fn switch_account_and_launch_game(
@@ -281,7 +282,7 @@ pub fn switch_account_and_launch_game(
         launch_options: &params.launch_options,
     };
     log_switch_requested(&app_handle, &steam_path, &request);
-    if let Some(url) = live_session_url(&target, &params, Some(&app_id), || {
+    if let Some(url) = running_game_url(&target, &params, &app_id, || {
         session::active_account_id(&steam_path)
     }) {
         return match os::open_url(&url) {
@@ -578,19 +579,6 @@ impl PlatformService for SteamService {
             // Even a switch without an explicit game can carry -applaunch.
             (None, id) => Some(accounts::resolve_target(&steam_path, account_id, id)?),
         };
-        if let Some(url) = target.as_ref().and_then(|target| {
-            live_session_url(target, &params, None, || {
-                session::active_account_id(&steam_path)
-            })
-        }) {
-            // No new login is expected: do not supersede or start a watch.
-            return log_switch_outcome(
-                &app,
-                &steam_path,
-                &request,
-                os::open_url(&url).map_err(Into::into),
-            );
-        }
         // Read before the switch: the post-switch check compares against it.
         let before = session::read_entry(&steam_path, account_id);
 
