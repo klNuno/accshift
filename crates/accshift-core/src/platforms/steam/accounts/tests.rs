@@ -155,27 +155,21 @@ fn switch_mode_refuses_unknown_mismatched_and_ambiguous_names() {
 }
 
 #[test]
-fn switch_live_session_shows_steam_or_plays_only_on_a_confirmed_match() {
-    use super::super::{live_session_url, SteamSwitchParams};
+fn running_game_url_plays_only_on_a_confirmed_match() {
+    use super::super::{running_game_url, SteamSwitchParams};
     let root = login_users("switch-active", &[(FROM_ID, "Pilot")]);
     let target = super::resolve_target(&root, "pilot", None).unwrap();
-    let url =
-        |game, active| live_session_url(&target, &SteamSwitchParams::default(), game, || active);
-    assert_eq!(url(None, Some(1)).as_deref(), Some("steam://open/main"));
-    assert_eq!(
-        url(Some("730"), Some(1)).as_deref(),
-        Some("steam://rungameid/730")
-    );
+    let url = |active| running_game_url(&target, &SteamSwitchParams::default(), "730", || active);
+    assert_eq!(url(Some(1)).as_deref(), Some("steam://rungameid/730"));
     for active in [None, Some(0), Some(2)] {
-        assert_eq!(url(None, active), None);
-        assert_eq!(url(Some("730"), active), None);
+        assert_eq!(url(active), None);
     }
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn switch_live_session_never_bypasses_launch_settings_or_explicit_restart() {
-    use super::super::{live_session_url, SteamSwitchParams};
+fn running_game_url_never_bypasses_launch_settings_or_explicit_restart() {
+    use super::super::{running_game_url, SteamSwitchParams};
     use serde_json::json;
     let root = login_users("switch-settings", &[(FROM_ID, "Pilot")]);
     let target = super::resolve_target(&root, "pilot", None).unwrap();
@@ -188,13 +182,11 @@ fn switch_live_session_never_bypasses_launch_settings_or_explicit_restart() {
         json!({"shutdownMode":"force"}),
     ] {
         let params = SteamSwitchParams::from_value(raw.clone()).unwrap();
-        for game in [None, Some("730")] {
-            assert_eq!(
-                live_session_url(&target, &params, game, || Some(1)),
-                None,
-                "{raw}"
-            );
-        }
+        assert_eq!(
+            running_game_url(&target, &params, "730", || Some(1)),
+            None,
+            "{raw}"
+        );
     }
     fs::remove_dir_all(root).unwrap();
 }
