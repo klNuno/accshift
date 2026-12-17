@@ -24,6 +24,9 @@ pub struct MockSetup {
     pub onboarding: bool,
     /// Commands that fail, with their message.
     pub failures: Vec<(String, String)>,
+    /// One-shot failures: the command, the arguments a call must hold and
+    /// the message.
+    pub failures_once: Vec<(String, Value, String)>,
     /// The statuses of an add-account setup.
     pub setup: Option<Vec<Value>>,
     /// The wallpaper snapshot, then the window's outer position and scale

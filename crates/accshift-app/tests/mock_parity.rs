@@ -278,6 +278,24 @@ fn fail_and_latency_overrides() {
 }
 
 #[test]
+fn a_one_shot_failure_fails_one_matching_call() {
+    // The frozen scenario takes it too: the README recording runs on it.
+    let mock = load("demo");
+    mock.fail_once(
+        "platform_get_current_account",
+        json!({ "platformId": "roblox" }),
+        "boom",
+    );
+    // Another platform's call neither fails nor uses it up.
+    mock.platform_get_current_account("steam").unwrap();
+    assert_eq!(
+        mock.platform_get_current_account("roblox"),
+        Err(BackendError::new("boom"))
+    );
+    mock.platform_get_current_account("roblox").unwrap();
+}
+
+#[test]
 fn a_restore_of_a_file_other_than_the_previewed_one_is_refused() {
     // Regression (MOCK_DIGEST): the mock dropped the digest, so a restore
     // with the wrong one answered as recorded.

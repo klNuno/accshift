@@ -54,6 +54,7 @@ impl MockState {
             pin_unlocked: true,
             latency_ms: 0,
             failures: BTreeMap::new(),
+            failures_once: Vec::new(),
             held: Default::default(),
             waiting: BTreeMap::new(),
             streaming: false,

@@ -22,7 +22,8 @@
 //!   the CS2 bridge on with the rows given, [`MockBackend::set_onboarding`]
 //!   reports the first-run onboarding as never done and
 //!   [`MockBackend::set_setup`] walks an add-account setup through the
-//!   statuses given;
+//!   statuses given, and [`MockBackend::fail_once`] fails one matching call
+//!   of a command, so a scene can show a retry that lands;
 //! - [`MockBackend::lock_theme`] makes a theme file read as locked.
 //!
 //! - `scenario`: loading the scenario file and looking up its records.
@@ -95,6 +96,9 @@ struct MockState {
     pin_unlocked: bool,
     latency_ms: u64,
     failures: BTreeMap<String, String>,
+    /// One-shot failures: the command, the arguments a call must hold and
+    /// the message. See [`MockBackend::fail_once`].
+    failures_once: Vec<(String, Value, String)>,
     /// Commands whose calls wait for [`MockBackend::release`].
     held: BTreeSet<String>,
     /// How many calls of each command wait at that gate now.
