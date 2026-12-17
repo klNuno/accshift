@@ -14,10 +14,12 @@
 //! [`Update::install`] reaches the OS through [`InstallerHost`]: tests pass
 //! a fake and no installer or exit ever runs.
 
+mod cleanup;
 pub mod error;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix;
 
+pub use cleanup::{remove_stale_setups, STALE_SETUP_AGE};
 pub use error::{UpdaterError, UpdaterResult};
 
 use super::process;

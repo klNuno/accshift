@@ -9,9 +9,9 @@ use accshift_app::lifecycle::update_flow::{
 };
 use accshift_app::lifecycle::updater::{
     bundle_type, bundle_type_from_marker, escape_nsis_current_exe_arg, fallback_targets,
-    installer_for_bundle_type, parse_manifest, updater_arch, updater_os, verify_signature,
-    BundleType, Installer, InstallerHost, RemoteReleaseInner, Update, Updater, UpdaterConfig,
-    UpdaterError, PUBKEY, UPDATER_TIMEOUT, UPDATER_USER_AGENT,
+    installer_for_bundle_type, parse_manifest, remove_stale_setups, updater_arch, updater_os,
+    verify_signature, BundleType, Installer, InstallerHost, RemoteReleaseInner, Update, Updater,
+    UpdaterConfig, UpdaterError, PUBKEY, UPDATER_TIMEOUT, UPDATER_USER_AGENT,
 };
 use base64::Engine;
 use semver::Version;
@@ -1302,6 +1302,56 @@ fn an_install_leaves_a_marker_for_the_next_launch() {
         let setup = std::path::PathBuf::from(launched.0);
         std::fs::remove_dir_all(setup.parent().unwrap()).unwrap();
     }
+}
+
+/// Each Windows update leaves its setup in a kept temp folder (the setup
+/// runs after the app exits). The next launches delete those of this app
+/// once they are an hour old, and nothing else.
+#[test]
+fn old_setup_folders_of_this_app_are_deleted_and_nothing_else() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let setups = [
+        "accshift-m5test-1.2.0-updater-abc123",
+        "accshift-m5test-1.3.0-beta.1-updater-Zx9aQw",
+    ];
+    for name in setups {
+        let dir = root.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("accshift-m5test-1.2.0-installer.exe"), b"MZ").unwrap();
+    }
+    let kept_dirs = [
+        "accshift-m5test-notes",
+        "other-1.2.0-updater-abc123",
+        "accshift-m5test-x.y-updater-abc123",
+        "accshift-m5test-1.2.0-updater-ab",
+        "accshift-m5test-1.2.0-updater-abc123-more",
+    ];
+    for name in kept_dirs {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("accshift-m5test-1.4.0-updater-abc123"), b"a file").unwrap();
+
+    let now = std::time::SystemTime::now();
+    // Younger than an hour: maybe an install that runs right now.
+    let young = remove_stale_setups(root, "accshift-m5test", now + Duration::from_secs(30 * 60));
+    assert!(young.is_empty(), "{young:?}");
+    assert!(remove_stale_setups(root, "accshift-m5test", now - Duration::from_secs(60)).is_empty());
+
+    let mut removed =
+        remove_stale_setups(root, "accshift-m5test", now + Duration::from_secs(2 * 3600));
+    removed.sort();
+    let expected: Vec<_> = setups.iter().map(|name| root.join(name)).collect();
+    assert_eq!(removed, expected);
+    for name in setups {
+        assert!(!root.join(name).exists(), "{name}");
+    }
+    for name in kept_dirs {
+        assert!(root.join(name).is_dir(), "{name}");
+    }
+    assert!(root.join("accshift-m5test-1.4.0-updater-abc123").is_file());
+    // A missing temp folder is nothing to do.
+    assert!(remove_stale_setups(&root.join("gone"), "accshift-m5test", now).is_empty());
 }
 
 /// Acceptance check against the real endpoint of tauri.conf.json: one GET of
