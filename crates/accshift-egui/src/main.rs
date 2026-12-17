@@ -156,6 +156,7 @@ fn main() {
                     backend.start_telemetry();
                     register_schemes(backend);
                     let _ = backend.spawn_maintenance();
+                    after_update(backend);
                 }
             },
         )
@@ -376,6 +377,32 @@ fn acquire_single_instance(
         Launch::Forwarded => std::process::exit(0),
         Launch::Alone(single) => single,
     }
+}
+
+/// After an update: report what the last install ended on (the marker an
+/// install leaves, read once the telemetry queue runs), then delete the
+/// setups earlier Windows updates left in the temp folder, on a thread of
+/// its own.
+/// Release builds only, as the update flow.
+fn after_update(backend: &RealBackend) {
+    use accshift_app::lifecycle::{update_marker, updater};
+    if cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(marker) = update_marker::path_for(backend.context().as_ref()) {
+        update_marker::report_last_install(backend, &marker, updater::APP_VERSION);
+    }
+    // Only the Windows install keeps a setup folder.
+    if !cfg!(windows) {
+        return;
+    }
+    std::thread::spawn(|| {
+        updater::remove_stale_setups(
+            &std::env::temp_dir(),
+            updater::PRODUCT_NAME,
+            std::time::SystemTime::now(),
+        );
+    });
 }
 
 /// `wire_deep_links`: claim `accshift://` for this executable when the

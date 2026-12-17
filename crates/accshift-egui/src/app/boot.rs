@@ -209,12 +209,13 @@ impl AppModel {
         early: Option<EarlyBoot>,
     ) -> AppModel {
         let real = Arc::clone(&backend);
+        let marker = accshift_app::lifecycle::update_marker::path_for(real.context().as_ref());
         let backend: Arc<dyn Backend> = backend;
         let mut model = AppModel::from_backend(ctx, backend, Clock::wall(), early);
         model.real_backend = Some(real);
         model.legacy = legacy;
         model.os_reduced_motion = os_prefers_reduced_motion();
-        model.updates = updates::Updates::real(Instant::now());
+        model.updates = updates::Updates::real(Instant::now(), marker);
         model
     }
 

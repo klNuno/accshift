@@ -3,12 +3,15 @@
 //! The install side effects go to a recording host; no installer runs.
 
 use accshift_app::lifecycle::process;
-use accshift_app::lifecycle::update_flow::{run_command, ApplyHost, CommandResult, UpdateCommand};
+use accshift_app::lifecycle::update_flow::{
+    classify_update_check_error, run_command, ApplyHost, CommandResult, UpdateCommand,
+    UpdateErrorCode,
+};
 use accshift_app::lifecycle::updater::{
     bundle_type, bundle_type_from_marker, escape_nsis_current_exe_arg, fallback_targets,
-    installer_for_bundle_type, parse_manifest, updater_arch, updater_os, verify_signature,
-    BundleType, Installer, InstallerHost, RemoteReleaseInner, Update, Updater, UpdaterConfig,
-    UpdaterError, PUBKEY, UPDATER_TIMEOUT, UPDATER_USER_AGENT,
+    installer_for_bundle_type, parse_manifest, remove_stale_setups, updater_arch, updater_os,
+    verify_signature, BundleType, Installer, InstallerHost, RemoteReleaseInner, Update, Updater,
+    UpdaterConfig, UpdaterError, PUBKEY, UPDATER_TIMEOUT, UPDATER_USER_AGENT,
 };
 use base64::Engine;
 use semver::Version;
@@ -683,13 +686,49 @@ fn a_failing_endpoint_falls_through_to_the_next_one() {
     assert!(check(both).unwrap().is_some());
     assert_eq!(broken.requests().len(), 1);
 
-    // Only failing statuses: no last error is kept, so the release is "not found".
+    // Only failing statuses: the last status is the error, not a bad manifest.
     let missing = Server::start(|_| (404, Vec::new()));
     let error = check(config(&missing, &key.pubkey(), "1.0.5", None)).unwrap_err();
+    assert!(error.to_string().contains("404"), "{error}");
     assert_eq!(
-        error.to_string(),
-        "Could not fetch a valid release JSON from the remote"
+        classify_update_check_error(Some(&error.to_string())),
+        UpdateErrorCode::CheckFailed
     );
+}
+
+/// A release host that answers 5xx, 403 or 429 is down or rate limiting:
+/// the check failed, the manifest is not invalid, and the log keeps the
+/// status.
+#[test]
+fn a_server_error_status_is_a_failed_check_with_its_status() {
+    let key = TestKey::new();
+    for status in [500u16, 403, 429] {
+        let server = Server::start(move |_| (status, b"busy".to_vec()));
+        let error = check(config(&server, &key.pubkey(), "1.0.5", None)).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(&status.to_string()), "{status}: {text}");
+        assert_eq!(
+            classify_update_check_error(Some(&text)),
+            UpdateErrorCode::CheckFailed,
+            "{status}: {text}"
+        );
+    }
+}
+
+/// A 200 whose body is not JSON, or JSON without a version, is a broken
+/// manifest.
+#[test]
+fn a_success_with_a_broken_body_is_an_invalid_manifest() {
+    let key = TestKey::new();
+    for body in [&b"<html>rate limited</html>"[..], &br#"{"notes":"x"}"#[..]] {
+        let server = Server::start(move |_| (200, body.to_vec()));
+        let error = check(config(&server, &key.pubkey(), "1.0.5", None)).unwrap_err();
+        assert_eq!(
+            classify_update_check_error(Some(&error.to_string())),
+            UpdateErrorCode::ManifestInvalid,
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -1129,6 +1168,7 @@ struct ApplyRecorder {
     inner: RecordingHost,
     flush: Result<(), String>,
     relaunch: Result<(), String>,
+    marker: Option<std::path::PathBuf>,
 }
 
 impl InstallerHost for ApplyRecorder {
@@ -1159,6 +1199,10 @@ impl ApplyHost for ApplyRecorder {
         self.inner.calls.lock().unwrap().push("relaunch".into());
         self.relaunch.clone()
     }
+
+    fn install_marker(&self) -> Option<std::path::PathBuf> {
+        self.marker.clone()
+    }
 }
 
 #[test]
@@ -1177,6 +1221,7 @@ fn run_command_drives_the_real_updater_and_the_host() {
         inner: RecordingHost::default(),
         flush: Err("settings flush failed".into()),
         relaunch: Err("spawn failed".into()),
+        marker: None,
     };
 
     let Some(CommandResult::Checked(checked)) = run_command(&updater, UpdateCommand::Check, &host)
@@ -1213,6 +1258,100 @@ fn run_command_drives_the_real_updater_and_the_host() {
         panic!("relaunch result");
     };
     assert_eq!(error, "spawn failed");
+}
+
+fn install(host: &ApplyRecorder, bytes: Vec<u8>) -> Result<(), String> {
+    let server = Server::start(|_| (404, Vec::new()));
+    let updater = Updater::new(config(&server, &TestKey::new().pubkey(), "1.0.5", None)).unwrap();
+    let update = offline_update("1.2.0", &[]);
+    let Some(CommandResult::Installed(installed)) =
+        run_command(&updater, UpdateCommand::Install { update, bytes }, host)
+    else {
+        panic!("install result");
+    };
+    installed
+}
+
+/// The install leaves a marker (from, target) for the next launch to
+/// report on; an install that fails here is reported at once, so it leaves
+/// none.
+#[test]
+fn an_install_leaves_a_marker_for_the_next_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("update-install.json");
+    let host = |flush: Result<(), String>| ApplyRecorder {
+        inner: RecordingHost::default(),
+        flush,
+        relaunch: Ok(()),
+        marker: Some(marker.clone()),
+    };
+
+    assert!(install(&host(Err("flush failed".into())), fake_setup()).is_err());
+    assert!(!marker.exists(), "a failed flush left a marker");
+    assert!(install(&host(Ok(())), b"not a setup".to_vec()).is_err());
+    assert!(!marker.exists(), "a failed install left a marker");
+
+    #[cfg(windows)]
+    {
+        let host = host(Ok(()));
+        install(&host, fake_setup()).unwrap();
+        let text = std::fs::read_to_string(&marker).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written, json!({"from": "1.0.5", "target": "1.2.0"}));
+        let launched = host.inner.launched.lock().unwrap().take().unwrap();
+        let setup = std::path::PathBuf::from(launched.0);
+        std::fs::remove_dir_all(setup.parent().unwrap()).unwrap();
+    }
+}
+
+/// Each Windows update leaves its setup in a kept temp folder (the setup
+/// runs after the app exits). The next launches delete those of this app
+/// once they are an hour old, and nothing else.
+#[test]
+fn old_setup_folders_of_this_app_are_deleted_and_nothing_else() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let setups = [
+        "accshift-m5test-1.2.0-updater-abc123",
+        "accshift-m5test-1.3.0-beta.1-updater-Zx9aQw",
+    ];
+    for name in setups {
+        let dir = root.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("accshift-m5test-1.2.0-installer.exe"), b"MZ").unwrap();
+    }
+    let kept_dirs = [
+        "accshift-m5test-notes",
+        "other-1.2.0-updater-abc123",
+        "accshift-m5test-x.y-updater-abc123",
+        "accshift-m5test-1.2.0-updater-ab",
+        "accshift-m5test-1.2.0-updater-abc123-more",
+    ];
+    for name in kept_dirs {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    std::fs::write(root.join("accshift-m5test-1.4.0-updater-abc123"), b"a file").unwrap();
+
+    let now = std::time::SystemTime::now();
+    // Younger than an hour: maybe an install that runs right now.
+    let young = remove_stale_setups(root, "accshift-m5test", now + Duration::from_secs(30 * 60));
+    assert!(young.is_empty(), "{young:?}");
+    assert!(remove_stale_setups(root, "accshift-m5test", now - Duration::from_secs(60)).is_empty());
+
+    let mut removed =
+        remove_stale_setups(root, "accshift-m5test", now + Duration::from_secs(2 * 3600));
+    removed.sort();
+    let expected: Vec<_> = setups.iter().map(|name| root.join(name)).collect();
+    assert_eq!(removed, expected);
+    for name in setups {
+        assert!(!root.join(name).exists(), "{name}");
+    }
+    for name in kept_dirs {
+        assert!(root.join(name).is_dir(), "{name}");
+    }
+    assert!(root.join("accshift-m5test-1.4.0-updater-abc123").is_file());
+    // A missing temp folder is nothing to do.
+    assert!(remove_stale_setups(&root.join("gone"), "accshift-m5test", now).is_empty());
 }
 
 /// Acceptance check against the real endpoint of tauri.conf.json: one GET of

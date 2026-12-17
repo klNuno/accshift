@@ -45,6 +45,7 @@ import {
   setDebDepends,
   signerKey,
 } from "./linux-deps.mjs";
+import { checkAppSignatures } from "./macos.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const crate = join(here, "..");
@@ -231,6 +232,11 @@ if (process.platform === "linux") {
 for (const kind of readdirSync(out)) {
   for (const name of readdirSync(join(out, kind))) console.log(`bundle: ${join(out, kind, name)}`);
 }
+
+// The ad-hoc signature must seal the whole app (macos.mjs): the job fails
+// on a bundle Gatekeeper would call damaged.
+const macApp = bundles.split(",").some((kind) => kind === "app" || kind === "dmg");
+if (process.platform === "darwin" && macApp) checkAppSignatures(out, execFileSync);
 
 if (appimage) {
   const dir = join(out, "appimage");

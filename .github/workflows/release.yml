@@ -379,9 +379,10 @@ jobs:
       - name: Install the bundler
         run: corepack pnpm install --frozen-lockfile
 
-      # Bundles are unsigned and not notarized (no Apple Developer identity
-      # yet). Gatekeeper will quarantine the download; the install
-      # instructions in the release notes cover removing the quarantine flag.
+      # Bundles are signed ad hoc (bundle.mjs checks the signature with
+      # codesign) but not with an Apple Developer identity, nor notarized.
+      # Gatekeeper will quarantine the download; the install instructions in
+      # the release notes cover removing the quarantine flag.
       - name: Build the bundles
         env:
           ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}

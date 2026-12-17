@@ -7,8 +7,21 @@
 //! back to the matching `on_*` method. Every method answers its outputs in
 //! order: telemetry, toasts, log lines and the next command.
 
+use super::update_marker;
 use super::updater::{InstallerHost, Update, Updater};
 use crate::text::Text;
+use std::time::Duration;
+
+/// How long after a failed check or download the next one runs: the
+/// first retries, then the last delay over and over.
+pub const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(30 * 60),
+    Duration::from_secs(2 * 60 * 60),
+];
+/// How long after an "up to date" the next check runs.
+pub const RECHECK_AFTER_UP_TO_DATE: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// `UpdateState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -171,10 +184,19 @@ pub struct AppUpdater<P> {
     version: String,
     pending: Option<P>,
     bytes: Option<Vec<u8>>,
-    check_started: bool,
     /// `import.meta.env.DEV`: the flow never runs in a dev build.
     dev: bool,
     outcome: Option<CheckOutcome>,
+    /// Failed checks and downloads in a row, for [`RETRY_DELAYS`].
+    failures: usize,
+    /// When the next background check runs, from the last result; handed
+    /// to the shell once by [`Self::take_next_check`].
+    next_check: Option<Duration>,
+    /// The error codes already tracked this launch: a flaky network
+    /// reports each once.
+    reported: Vec<UpdateErrorCode>,
+    /// The version whose `available` was already tracked this launch.
+    announced: Option<String>,
 }
 
 impl<P: PendingUpdate> AppUpdater<P> {
@@ -186,9 +208,12 @@ impl<P: PendingUpdate> AppUpdater<P> {
             version: String::new(),
             pending: None,
             bytes: None,
-            check_started: false,
             dev,
             outcome: None,
+            failures: 0,
+            next_check: None,
+            reported: Vec::new(),
+            announced: None,
         }
     }
 
@@ -213,16 +238,24 @@ impl<P: PendingUpdate> AppUpdater<P> {
     }
 
     /// The settings' "Check for updates": a check now, even after the
-    /// background one ran. Nothing while a check, a download or an install
-    /// runs, once an update is ready, or in a dev build.
+    /// background one ran, and the retry delays start over. Nothing while a
+    /// check, a download or an install runs, once an update is ready, or in
+    /// a dev build.
     pub fn check_now(&mut self) -> Vec<UpdateOutput<P>> {
         if !self.can_check() {
             return Vec::new();
         }
-        self.check_started = true;
-        self.state = UpdateState::Checking;
-        self.outcome = None;
-        vec![UpdateOutput::Run(UpdateCommand::Check)]
+        self.failures = 0;
+        self.start()
+    }
+
+    /// How long from now the next background check should run, set by the
+    /// last check or download result and handed over once: a retry after a
+    /// failure ([`RETRY_DELAYS`]), a new check after "up to date"
+    /// ([`RECHECK_AFTER_UP_TO_DATE`]). `None` while an update is found,
+    /// ready or installing.
+    pub fn take_next_check(&mut self) -> Option<Duration> {
+        self.next_check.take()
     }
 
     pub fn state(&self) -> UpdateState {
@@ -260,12 +293,13 @@ impl<P: PendingUpdate> AppUpdater<P> {
     }
 
     /// Starts the background flow, up to the check. The shell calls it
-    /// [`super::UPDATE_CHECK_DELAY`] after the window opens.
+    /// [`super::UPDATE_CHECK_DELAY`] after the window opens, then when
+    /// [`Self::take_next_check`] says. Nothing unless [`Self::can_check`].
     pub fn start(&mut self) -> Vec<UpdateOutput<P>> {
-        if self.dev || self.check_started {
+        if !self.can_check() {
             return Vec::new();
         }
-        self.check_started = true;
+        self.next_check = None;
         self.state = UpdateState::Checking;
         self.outcome = None;
         vec![UpdateOutput::Run(UpdateCommand::Check)]
@@ -277,20 +311,26 @@ impl<P: PendingUpdate> AppUpdater<P> {
             Ok(None) => {
                 self.state = UpdateState::Idle;
                 self.outcome = Some(CheckOutcome::UpToDate);
+                self.failures = 0;
+                self.next_check = Some(RECHECK_AFTER_UP_TO_DATE);
                 Vec::new()
             }
             Ok(Some(update)) => {
                 self.version = update.version();
                 self.pending = Some(update.clone());
                 self.state = UpdateState::Downloading;
-                vec![
-                    UpdateOutput::Track {
+                let mut outputs = Vec::new();
+                // A retried download finds the same release again.
+                if self.announced.as_deref() != Some(self.version.as_str()) {
+                    self.announced = Some(self.version.clone());
+                    outputs.push(UpdateOutput::Track {
                         stage: UpdateStage::Available,
                         target_version: Some(self.version.clone()),
                         error_code: None,
-                    },
-                    UpdateOutput::Run(UpdateCommand::Download(update)),
-                ]
+                    });
+                }
+                outputs.push(UpdateOutput::Run(UpdateCommand::Download(update)));
+                outputs
             }
             Err(error) => {
                 let code = classify_update_check_error(Some(&error));
@@ -305,6 +345,7 @@ impl<P: PendingUpdate> AppUpdater<P> {
             Ok(bytes) => {
                 self.bytes = Some(bytes);
                 self.state = UpdateState::Ready;
+                self.failures = 0;
                 let toast = if self.version.is_empty() {
                     Text::key("update.readyToast")
                 } else {
@@ -326,7 +367,8 @@ impl<P: PendingUpdate> AppUpdater<P> {
         }
     }
 
-    /// A failed check or download.
+    /// A failed check or download: logged each time, tracked once per code,
+    /// retried after the next of [`RETRY_DELAYS`].
     fn flow_failed(&mut self, code: UpdateErrorCode, error: String) -> Vec<UpdateOutput<P>> {
         let log = if code == UpdateErrorCode::TargetMissing {
             UpdateOutput::Log {
@@ -339,14 +381,21 @@ impl<P: PendingUpdate> AppUpdater<P> {
                 message: format!("Updater check/download failed: {error}"),
             }
         };
-        let track = UpdateOutput::Track {
-            stage: UpdateStage::Failed,
-            target_version: self.version_or_undefined(),
-            error_code: Some(code),
-        };
+        let mut outputs = vec![log];
+        if !self.reported.contains(&code) {
+            self.reported.push(code);
+            outputs.push(UpdateOutput::Track {
+                stage: UpdateStage::Failed,
+                target_version: self.version_or_undefined(),
+                error_code: Some(code),
+            });
+        }
         self.reset();
         self.outcome = Some(CheckOutcome::Failed(error));
-        vec![log, track]
+        let last = RETRY_DELAYS.len() - 1;
+        self.next_check = Some(RETRY_DELAYS[self.failures.min(last)]);
+        self.failures += 1;
+        outputs
     }
 
     fn version_or_undefined(&self) -> Option<String> {
@@ -358,7 +407,6 @@ impl<P: PendingUpdate> AppUpdater<P> {
         self.bytes = None;
         self.version.clear();
         self.state = UpdateState::Idle;
-        self.check_started = false;
     }
 
     /// Applies the downloaded update, up to the install: only from `Ready`.
@@ -374,18 +422,12 @@ impl<P: PendingUpdate> AppUpdater<P> {
         vec![UpdateOutput::Run(UpdateCommand::Install { update, bytes })]
     }
 
-    /// The result of the flush and the install. Success tracks `applied`
-    /// before the relaunch: there is no "after".
+    /// The result of the flush and the install. Success relaunches; the
+    /// next launch tracks `applied` or the failure from the install marker
+    /// ([`super::update_marker`]), once it knows which version runs.
     pub fn on_install_result(&mut self, result: Result<(), String>) -> Vec<UpdateOutput<P>> {
         match result {
-            Ok(()) => vec![
-                UpdateOutput::Track {
-                    stage: UpdateStage::Applied,
-                    target_version: Some(self.version.clone()),
-                    error_code: None,
-                },
-                UpdateOutput::Run(UpdateCommand::Relaunch),
-            ],
+            Ok(()) => vec![UpdateOutput::Run(UpdateCommand::Relaunch)],
             Err(error) => self.apply_failed(UpdateErrorCode::InstallFailed, error),
         }
     }
@@ -407,7 +449,6 @@ impl<P: PendingUpdate> AppUpdater<P> {
             UpdateOutput::Toast(Text::key("update.restartManually")),
         ];
         self.reset();
-        self.check_started = true;
         self.outcome = Some(CheckOutcome::RestartNeeded);
         outputs
     }
@@ -451,6 +492,11 @@ pub trait ApplyHost: InstallerHost {
     fn before_relaunch(&self) -> Result<(), String>;
     /// `relaunch()`; the real one does not return.
     fn relaunch(&self) -> Result<(), String>;
+    /// Where the install writes its [`super::update_marker`] for the next
+    /// launch. `None`: no marker (tests, runs that never install).
+    fn install_marker(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Runs one command with the real updater. Blocking: call it on a job
@@ -468,9 +514,18 @@ pub fn run_command(
             update.download().map_err(|e| e.to_string()),
         )),
         UpdateCommand::Install { update, bytes } => {
-            let result = host
-                .before_relaunch()
-                .and_then(|()| update.install(&bytes, host).map_err(|e| e.to_string()));
+            let marker = host.install_marker();
+            let result = host.before_relaunch().and_then(|()| {
+                // Best effort: without it the next launch reports nothing.
+                if let Some(path) = &marker {
+                    let _ = update_marker::write(path, &update.current_version, &update.version);
+                }
+                update.install(&bytes, host).map_err(|e| e.to_string())
+            });
+            // Reported now by `on_install_result`, not by the next launch.
+            if let (Err(_), Some(path)) = (&result, &marker) {
+                update_marker::clear(path);
+            }
             Some(CommandResult::Installed(result))
         }
         UpdateCommand::Relaunch => host.relaunch().err().map(CommandResult::RelaunchFailed),

@@ -14,10 +14,13 @@
 //! [`Update::install`] reaches the OS through [`InstallerHost`]: tests pass
 //! a fake and no installer or exit ever runs.
 
+mod cleanup;
 pub mod error;
+mod staging;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix;
 
+pub use cleanup::{remove_stale_setups, STALE_SETUP_AGE};
 pub use error::{UpdaterError, UpdaterResult};
 
 use super::process;
@@ -431,9 +434,13 @@ impl Updater {
                         if response.status() == reqwest::StatusCode::NO_CONTENT {
                             return Ok(None);
                         }
-                        let body: serde_json::Value = response
-                            .json()
+                        // Read as text first: a body that is not JSON is a
+                        // broken manifest, with serde's own message.
+                        let text = response
+                            .text()
                             .map_err(|e| UpdaterError::Reqwest(e.to_string()))?;
+                        let body: serde_json::Value = serde_json::from_str(&text)
+                            .map_err(|e| UpdaterError::Serialization(e.to_string()))?;
                         raw_json = Some(body.clone());
                         match parse_manifest(body) {
                             Ok(release) => {
@@ -443,9 +450,11 @@ impl Updater {
                             }
                             Err(error) => last_error = Some(error),
                         }
+                    } else {
+                        // A host that is down or rate limiting: the next
+                        // endpoint may answer, else this is the error.
+                        last_error = Some(UpdaterError::CheckStatus(response.status().to_string()));
                     }
-                    // A non-success status is only logged, not kept as the
-                    // last error.
                 }
                 Err(error) => last_error = Some(UpdaterError::Reqwest(error.to_string())),
             }

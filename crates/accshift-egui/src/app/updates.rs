@@ -1,7 +1,8 @@
 //! The updater flow of `accshift-app` wired into the app. The check starts
-//! [`UPDATE_CHECK_DELAY`] after start; a downloaded update puts "restart to
-//! update" in the title bar and
-//! the command palette, and a click installs it.
+//! [`UPDATE_CHECK_DELAY`] after start, then again when the flow says (a
+//! retry after a failure, a new check every few hours); a downloaded update
+//! puts "restart to update" in the title bar and the command palette, and a
+//! click installs it.
 //!
 //! Each blocking half (check, download, install, relaunch) runs on a thread
 //! of its own: a download must not hold one of the two job workers. Mock and
@@ -10,6 +11,7 @@
 //! reads [`Updates::status`] each frame.
 
 use std::ffi::OsStr;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
@@ -37,8 +39,14 @@ pub(super) struct Updates {
     flow: AppUpdater<Update>,
     /// `UpdaterBuilder::build`; its error is what `check()` rejects with.
     updater: Result<Arc<Updater>, String>,
-    /// When the first check is due.
+    /// When the next background check is due.
     due: Option<Instant>,
+    /// A normal run: the flow's next check is scheduled. Mock and scene
+    /// runs never check by themselves.
+    background: bool,
+    /// Where an install leaves its marker for the next launch
+    /// (`update_marker`); `None` in mock and scene runs.
+    marker: Option<PathBuf>,
     /// The command in flight. `None` from a relaunch that went through
     /// (the process is gone by then) or a command that needs no answer.
     running: Option<Receiver<Option<CommandResult>>>,
@@ -60,6 +68,8 @@ impl Updates {
             flow: AppUpdater::new(true),
             updater: Err(String::new()),
             due: None,
+            background: false,
+            marker: None,
             running: None,
             main_tasks: mpsc::channel(),
             relaunches: false,
@@ -68,14 +78,17 @@ impl Updates {
         }
     }
 
-    /// A normal run, mounted at `now`.
-    pub(super) fn real(now: Instant) -> Self {
+    /// A normal run, mounted at `now`; an install leaves its marker at
+    /// `marker`.
+    pub(super) fn real(now: Instant, marker: Option<PathBuf>) -> Self {
         Self {
             flow: AppUpdater::new(cfg!(debug_assertions)),
             updater: Updater::new(UpdaterConfig::accshift())
                 .map(Arc::new)
                 .map_err(|error| error.to_string()),
             due: Some(now + UPDATE_CHECK_DELAY),
+            background: true,
+            marker,
             running: None,
             main_tasks: mpsc::channel(),
             relaunches: true,
@@ -209,10 +222,11 @@ struct Apply {
     installer: SystemInstaller,
     main_tasks: Sender<MainTask>,
     wake: Context,
+    marker: Option<PathBuf>,
 }
 
 impl Apply {
-    fn new(ctx: &Context, main_tasks: Sender<MainTask>) -> Self {
+    fn new(ctx: &Context, main_tasks: Sender<MainTask>, marker: Option<PathBuf>) -> Self {
         let hide = ctx.clone();
         Self {
             installer: SystemInstaller {
@@ -222,6 +236,7 @@ impl Apply {
             },
             main_tasks,
             wake: ctx.clone(),
+            marker,
         }
     }
 }
@@ -271,6 +286,10 @@ impl ApplyHost for Apply {
         )
         .map_err(|error| error.to_string())
     }
+
+    fn install_marker(&self) -> Option<PathBuf> {
+        self.marker.clone()
+    }
 }
 
 /// Logs an updater error under `frontend.console.error`: the text before
@@ -294,7 +313,8 @@ fn console_error(backend: &dyn accshift_app::backend::Backend, line: &str) {
 }
 
 impl AppModel {
-    /// The mount timer, then whatever the running command answered.
+    /// The background check timer, then whatever the running command
+    /// answered.
     pub(super) fn tick_updates(&mut self, ctx: &Context) {
         while let Ok(task) = self.updates.main_tasks.1.try_recv() {
             task();
@@ -399,6 +419,12 @@ impl AppModel {
                 UpdateOutput::Run(command) => self.run_update_command(ctx, command),
             }
         }
+        // `tick_updates` wakes for it with `request_repaint_after`.
+        if let Some(delay) = self.updates.flow.take_next_check() {
+            if self.updates.background {
+                self.updates.due = Some(Instant::now() + delay);
+            }
+        }
         ctx.request_repaint();
     }
 
@@ -422,7 +448,11 @@ impl AppModel {
         };
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
-        let host = Apply::new(ctx, self.updates.main_tasks.0.clone());
+        let host = Apply::new(
+            ctx,
+            self.updates.main_tasks.0.clone(),
+            self.updates.marker.clone(),
+        );
         std::thread::spawn(move || {
             let result = update_flow::run_command(&updater, command, &host);
             if tx.send(result).is_ok() {
@@ -456,6 +486,7 @@ impl Updates {
         let mut updates = Self::off();
         updates.flow = AppUpdater::new(false);
         updates.updater = Err(error.into());
+        updates.background = true;
         updates
     }
 
@@ -466,6 +497,19 @@ impl Updates {
         let (tx, rx) = mpsc::channel();
         self.running = Some(rx);
         tx
+    }
+
+    /// How long until the next background check, if one is scheduled.
+    pub(super) fn due_in_for_test(&self) -> Option<std::time::Duration> {
+        self.due
+            .map(|due| due.saturating_duration_since(Instant::now()))
+    }
+
+    /// The scheduled background check falls due now.
+    pub(super) fn make_due_for_test(&mut self) {
+        if self.due.is_some() {
+            self.due = Some(Instant::now());
+        }
     }
 
     /// The command in flight, if any.
@@ -499,7 +543,7 @@ mod tests {
     fn updates_post_main_thread_tasks_instead_of_running_them() {
         let ctx = Context::default();
         let (tx, rx) = mpsc::channel();
-        let host = Apply::new(&ctx, tx);
+        let host = Apply::new(&ctx, tx, None);
         let ran = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ran);
         host.run_on_main_thread(Box::new(move || flag.store(true, Ordering::SeqCst)))
