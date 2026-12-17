@@ -14,7 +14,7 @@ session the launcher already keeps, and encrypts it on your machine. Free and
 open source for Windows, macOS and Linux.
 
 <p align="center">
-  <img src="./.github/assets/demo-switch.webp" alt="accshift in the Glass Dark theme: switching Steam accounts from the grid, searching, opening a folder, the Roblox tab, the list view, then switching back from the Ctrl+K command palette" width="100%" />
+  <img src="./.github/assets/demo-switch.webp" alt="accshift in the Glass Dark theme: selecting a Steam account in the grid then confirming the switch, searching, switching from a folder and getting the confirmation on the Roblox tab, the list view, a persona whose failed Riot Games step is retried alone, then switching back from the Ctrl+K command palette" width="100%" />
 </p>
 
 ## Download

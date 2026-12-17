@@ -52,6 +52,16 @@ impl MockBackend {
         true
     }
 
+    /// The next call of `command` whose arguments hold every pair of `args`
+    /// fails with `message`, then the command answers again: the failed step
+    /// a retry recovers. Unlike [`Self::fail`], it holds on the frozen
+    /// scenario too.
+    pub fn fail_once(&self, command: &str, args: Value, message: &str) {
+        self.lock()
+            .failures_once
+            .push((command.into(), args, message.into()));
+    }
+
     /// `detect_streaming_software` reports streaming software running. A
     /// failure set with [`Self::fail`] still wins.
     pub fn set_streaming(&self, on: bool) {

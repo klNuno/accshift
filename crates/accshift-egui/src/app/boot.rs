@@ -177,6 +177,9 @@ impl AppModel {
         for (command, message) in &setup.failures {
             mock.fail(command, Some(message));
         }
+        for (command, args, message) in &setup.failures_once {
+            mock.fail_once(command, args.clone(), message);
+        }
         let mock = Arc::new(mock);
         let clock = Clock::pinned(mock.now());
         let backend: Arc<dyn Backend> = mock.clone();

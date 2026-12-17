@@ -22,6 +22,12 @@ const GUARDED_PREFIXES: [&str; 8] = [
     "pin_",
 ];
 
+/// Whether the call's `args` hold every pair of `want`.
+fn holds(args: &Value, want: &Value) -> bool {
+    want.as_object()
+        .is_none_or(|want| want.iter().all(|(key, value)| args.get(key) == Some(value)))
+}
+
 impl MockBackend {
     /// Runs `command`: a scripted failure wins, then the latency and the
     /// handler of a mocked command; an unmocked guarded command is refused.
@@ -29,8 +35,13 @@ impl MockBackend {
         let (failure, latency_ms, crash) = {
             let mut state = self.lock();
             *state.seen.entry(command.to_string()).or_default() += 1;
+            let once = state
+                .failures_once
+                .iter()
+                .position(|(c, want, _)| c == command && holds(&args, want))
+                .map(|at| state.failures_once.remove(at).2);
             (
-                state.failures.get(command).cloned(),
+                once.or_else(|| state.failures.get(command).cloned()),
                 state.latency_ms,
                 state.crashing.contains(command),
             )

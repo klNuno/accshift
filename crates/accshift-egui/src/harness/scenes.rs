@@ -88,6 +88,9 @@ pub struct Scene {
     pub onboarding: bool,
     /// `fail`: commands that fail, with their error message.
     pub fail: Vec<(String, String)>,
+    /// `failOnce`: failures of one call each: the command, the arguments
+    /// the call must hold and the error message.
+    pub fail_once: Vec<(String, serde_json::Value, String)>,
     /// `setup`: the statuses an add-account setup walks through.
     pub setup: Option<Vec<serde_json::Value>>,
     /// `wallpaper`: the desktop picture `get_desktop_wallpaper` answers.
@@ -248,6 +251,21 @@ pub fn load(path: &Path) -> Result<Scene, String> {
             .map(|o| {
                 o.iter()
                     .filter_map(|(cmd, msg)| Some((cmd.clone(), msg.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        fail_once: v
+            .get("failOnce")
+            .and_then(|x| x.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        Some((
+                            row.get("command")?.as_str()?.to_string(),
+                            row.get("args").cloned().unwrap_or_default(),
+                            row.get("message")?.as_str()?.to_string(),
+                        ))
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -949,6 +967,7 @@ impl Screen {
             cs2: scene.cs2.clone(),
             onboarding: scene.onboarding,
             failures: scene.fail.clone(),
+            failures_once: scene.fail_once.clone(),
             setup: scene.setup.clone(),
             wallpaper: scene
                 .wallpaper
@@ -1030,6 +1049,29 @@ mod tests {
         assert_eq!(load(&file).unwrap().record, Some(30.0));
         std::fs::write(&file, r#"{ "id": "r", "steps": [] }"#).unwrap();
         assert_eq!(load(&file).unwrap().record, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fail_once_reads_its_rows() {
+        let dir = std::env::temp_dir().join(format!("accshift-fail-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.json");
+        std::fs::write(
+            &file,
+            r#"{ "id": "f", "steps": [], "failOnce": [
+                { "command": "platform_switch_account", "args": { "platformId": "roblox" }, "message": "no" }
+            ] }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(&file).unwrap().fail_once,
+            vec![(
+                "platform_switch_account".to_string(),
+                serde_json::json!({ "platformId": "roblox" }),
+                "no".to_string()
+            )]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
