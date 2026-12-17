@@ -47,12 +47,19 @@ pub enum UpdaterError {
     PackageInstallFailed,
     InvalidUpdaterFormat,
     InsecureTransportProtocol,
+    /// An unattended install would have to ask for a password.
+    NeedsPrompt,
 }
+
+/// The text of [`UpdaterError::NeedsPrompt`]: the update flow tells it
+/// from a failed install by it.
+pub const NEEDS_PROMPT: &str = "This update asks for a password: it waits for the user.";
 
 impl fmt::Display for UpdaterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyEndpoints => f.write_str("Updater does not have any endpoints set."),
+            Self::NeedsPrompt => f.write_str(NEEDS_PROMPT),
             Self::Io(error) => error.fmt(f),
             Self::Semver(text)
             | Self::Serialization(text)

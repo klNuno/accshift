@@ -36,7 +36,11 @@ impl Runner {
         let now = Instant::now();
         let healing = self.heal_due.first().is_some_and(|due| *due <= now);
         self.heal_due.retain(|due| *due > now);
+        let has_tray = self.tray.is_some();
         let Some(live) = &mut self.live else { return };
+        // Hidden in the tray: a downloaded update may install by itself.
+        live.shell
+            .set_window_hidden(has_tray && live.window.is_visible() == Some(false), now);
 
         egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
         let mut raw = live.state.take_egui_input(&live.window);

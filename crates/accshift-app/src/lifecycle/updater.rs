@@ -56,9 +56,45 @@ pub const PRODUCT_NAME: &str = "accshift";
 #[cfg(not(target_os = "linux"))]
 pub const PRODUCT_NAME: &str = "Accshift";
 
-/// The NSIS setup arguments of `installMode: "passive"` with a restart
-/// after install, the only mode accshift sets.
-const NSIS_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
+/// How a downloaded update is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApplyMode {
+    /// The user asked for it: the setup shows its progress and the app
+    /// comes back with its window.
+    #[default]
+    Restart,
+    /// The app sits hidden in the tray: nothing is shown, and the app comes
+    /// back in the tray.
+    Hidden,
+    /// The app is quitting: nothing is shown and nothing starts again.
+    OnQuit,
+}
+
+impl ApplyMode {
+    /// Nobody is there to answer a password or admin prompt.
+    pub fn unattended(self) -> bool {
+        self != Self::Restart
+    }
+
+    /// The NSIS setup arguments before `/ARGS`: passive with a restart
+    /// (`installMode: "passive"`), or silent.
+    fn nsis_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Restart => &["/P", "/UPDATE", "/R"],
+            Self::Hidden => &["/S", "/UPDATE", "/R"],
+            Self::OnQuit => &["/S", "/UPDATE"],
+        }
+    }
+}
+
+/// The argument that starts accshift hidden in the tray.
+pub const TRAY_ARG: &str = "--tray";
+
+/// Whether an update of this bundle installs with nobody there: a deb or an
+/// rpm asks for a password every time.
+pub fn installs_unattended(bundle: Option<BundleType>) -> bool {
+    !matches!(bundle, Some(BundleType::Deb | BundleType::Rpm))
+}
 
 /// The installer kind a release target key may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -669,21 +705,47 @@ impl Update {
     /// installer then calls `host.exit(0)`. Linux and macOS: replaces the
     /// app in place; the caller relaunches.
     pub fn install(&self, bytes: &[u8], host: &dyn InstallerHost) -> UpdaterResult<()> {
-        self.install_inner(bytes, host)
+        self.install_as(ApplyMode::Restart, bytes, host)
+    }
+
+    /// [`Self::install`] in `mode`. Unattended, an install that would ask
+    /// for a password fails instead. On quit, Windows starts the setup and
+    /// leaves the exit to the caller, already on its way out.
+    pub fn install_as(
+        &self,
+        mode: ApplyMode,
+        bytes: &[u8],
+        host: &dyn InstallerHost,
+    ) -> UpdaterResult<()> {
+        self.install_inner(mode, bytes, host)
     }
 
     #[cfg(windows)]
-    fn install_inner(&self, bytes: &[u8], host: &dyn InstallerHost) -> UpdaterResult<()> {
+    fn install_inner(
+        &self,
+        mode: ApplyMode,
+        bytes: &[u8],
+        host: &dyn InstallerHost,
+    ) -> UpdaterResult<()> {
         let setup = self.extract(bytes)?;
-        host.before_exit();
-        host.shell_execute(setup.path.as_os_str(), &self.updater_parameters())
+        if mode != ApplyMode::OnQuit {
+            host.before_exit();
+        }
+        host.shell_execute(setup.path.as_os_str(), &self.updater_parameters_for(mode))
             .map_err(UpdaterError::Io)?;
-        host.exit(0);
+        if mode != ApplyMode::OnQuit {
+            host.exit(0);
+        }
         Ok(())
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn install_inner(&self, bytes: &[u8], host: &dyn InstallerHost) -> UpdaterResult<()> {
+    fn install_inner(
+        &self,
+        mode: ApplyMode,
+        bytes: &[u8],
+        host: &dyn InstallerHost,
+    ) -> UpdaterResult<()> {
         let executable = self
             .install
             .executable_path
@@ -700,19 +762,34 @@ impl Update {
             installer_for_bundle_type(self.install.bundle_type),
             &extract_path,
             bytes,
+            mode.unattended(),
             &main_thread,
         )
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    fn install_inner(&self, _bytes: &[u8], _host: &dyn InstallerHost) -> UpdaterResult<()> {
+    fn install_inner(
+        &self,
+        _mode: ApplyMode,
+        _bytes: &[u8],
+        _host: &dyn InstallerHost,
+    ) -> UpdaterResult<()> {
         Err(UpdaterError::UnsupportedOs)
     }
 
-    /// The NSIS command line: `/P /UPDATE /R`,
-    /// then `/ARGS` and the relaunch arguments.
+    /// The NSIS command line of a restart the user asked for:
+    /// `/P /UPDATE /R`, then `/ARGS` and the relaunch arguments.
     pub fn updater_parameters(&self) -> OsString {
-        let mut args: Vec<OsString> = NSIS_ARGS.iter().map(OsString::from).collect();
+        self.updater_parameters_for(ApplyMode::Restart)
+    }
+
+    /// The NSIS command line of `mode`. Hidden, the setup is silent and the
+    /// app comes back in the tray; on quit it is silent and starts nothing.
+    pub fn updater_parameters_for(&self, mode: ApplyMode) -> OsString {
+        let mut args: Vec<OsString> = mode.nsis_args().iter().map(OsString::from).collect();
+        if mode == ApplyMode::OnQuit {
+            return join_os(&args, " ");
+        }
         args.push("/ARGS".into());
         args.extend(
             self.install
@@ -720,6 +797,9 @@ impl Update {
                 .iter()
                 .map(escape_nsis_current_exe_arg),
         );
+        if mode == ApplyMode::Hidden {
+            args.push(TRAY_ARG.into());
+        }
         join_os(&args, " ")
     }
 

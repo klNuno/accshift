@@ -23,6 +23,8 @@ use accshift_app::lifecycle::update_flow::{
     UpdateErrorCode, UpdateOutput, UpdateStage, UpdateState, RECHECK_AFTER_UP_TO_DATE,
     RETRY_DELAYS,
 };
+use accshift_app::lifecycle::updater::error::NEEDS_PROMPT;
+use accshift_app::lifecycle::updater::ApplyMode;
 use accshift_app::lifecycle::{update_marker, GEOMETRY_SAVE_WAIT, UPDATE_CHECK_DELAY};
 use accshift_app::platforms::{PlatformRegistry, RuntimeOs};
 use accshift_app::settings::{sanitize_settings, AppSettings};
@@ -215,6 +217,7 @@ fn the_whole_flow_downloads_then_applies() {
         [UpdateOutput::Run(UpdateCommand::Install {
             update: FakeUpdate("1.2.0"),
             bytes: vec![1, 2, 3],
+            mode: ApplyMode::Restart,
         })]
     );
     assert!(updater.cta_disabled());
@@ -224,7 +227,112 @@ fn the_whole_flow_downloads_then_applies() {
     // No `applied` yet: the next launch tells whether the install took
     // (`update_marker`).
     let outputs = updater.on_install_result(Ok(()));
-    assert_eq!(outputs, [UpdateOutput::Run(UpdateCommand::Relaunch)]);
+    assert_eq!(
+        outputs,
+        [UpdateOutput::Run(UpdateCommand::Relaunch { hidden: false })]
+    );
+}
+
+fn ready_updater() -> AppUpdater<FakeUpdate> {
+    let mut updater = AppUpdater::<FakeUpdate>::new(false);
+    updater.start();
+    updater.on_check_result(Ok(Some(FakeUpdate("1.2.0"))));
+    updater.on_download_result(Ok(vec![1, 2, 3]));
+    updater
+}
+
+/// Hidden in the tray, the update installs without a click and the app
+/// comes back hidden.
+#[test]
+fn a_hidden_app_installs_by_itself_and_comes_back_hidden() {
+    let mut updater = AppUpdater::<FakeUpdate>::new(false);
+    // Nothing to install yet.
+    assert!(!updater.can_apply_unattended());
+    assert!(updater.apply_hidden().is_empty());
+
+    let mut updater = ready_updater();
+    assert!(updater.can_apply_unattended());
+    assert_eq!(
+        updater.apply_hidden(),
+        [UpdateOutput::Run(UpdateCommand::Install {
+            update: FakeUpdate("1.2.0"),
+            bytes: vec![1, 2, 3],
+            mode: ApplyMode::Hidden,
+        })]
+    );
+    assert_eq!(updater.state(), UpdateState::Applying);
+    assert_eq!(
+        updater.on_install_result(Ok(())),
+        [UpdateOutput::Run(UpdateCommand::Relaunch { hidden: true })]
+    );
+}
+
+/// A hidden install that fails says nothing to the user and does not start
+/// over: the update stays on the title bar button, which still installs it.
+#[test]
+fn a_failed_hidden_install_leaves_the_button_and_tries_no_more() {
+    let mut updater = ready_updater();
+    updater.apply_hidden();
+    let outputs = updater.on_install_result(Err("disk full".into()));
+    assert_eq!(
+        outputs,
+        [
+            UpdateOutput::Log {
+                level: LogLevel::Error,
+                message: "Failed to install the update in the background: disk full".into(),
+            },
+            UpdateOutput::Track {
+                stage: UpdateStage::Failed,
+                target_version: Some("1.2.0".into()),
+                error_code: Some(UpdateErrorCode::InstallFailed),
+            },
+        ]
+    );
+    assert_eq!(updater.state(), UpdateState::Ready);
+    assert_eq!(updater.cta_label(), Some(Text::key("update.ctaAvailable")));
+    assert!(!updater.can_apply_unattended());
+    assert!(updater.apply_hidden().is_empty());
+    assert!(updater.take_for_quit().is_none());
+
+    let outputs = updater.apply();
+    assert_eq!(
+        outputs,
+        [UpdateOutput::Run(UpdateCommand::Install {
+            update: FakeUpdate("1.2.0"),
+            bytes: vec![1, 2, 3],
+            mode: ApplyMode::Restart,
+        })]
+    );
+}
+
+/// An install that would ask for a password is not a failure: nothing is
+/// tracked, the update waits for the button.
+#[test]
+fn a_hidden_install_that_needs_a_password_waits_for_the_button() {
+    let mut updater = ready_updater();
+    updater.apply_hidden();
+    assert!(updater
+        .on_install_result(Err(NEEDS_PROMPT.into()))
+        .is_empty());
+    assert_eq!(updater.state(), UpdateState::Ready);
+    assert!(!updater.can_apply_unattended());
+}
+
+/// Quitting with a downloaded update hands it over once, for the install
+/// the shell runs on its way out.
+#[test]
+fn quitting_takes_the_downloaded_update_once() {
+    let mut updater = AppUpdater::<FakeUpdate>::new(false);
+    assert!(updater.take_for_quit().is_none());
+
+    let mut updater = ready_updater();
+    assert_eq!(
+        updater.take_for_quit(),
+        Some((FakeUpdate("1.2.0"), vec![1, 2, 3]))
+    );
+    assert_eq!(updater.state(), UpdateState::Applying);
+    assert!(updater.take_for_quit().is_none());
+    assert!(updater.apply().is_empty());
 }
 
 #[test]

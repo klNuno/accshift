@@ -133,6 +133,14 @@ impl Shell {
         self.window.is_some() && matches!(&self.screen, Screen::App(app) if app.close_to_tray())
     }
 
+    /// The window is hidden in the tray, or back: the app installs a
+    /// downloaded update by itself only while hidden.
+    pub fn set_window_hidden(&mut self, hidden: bool, now: std::time::Instant) {
+        if let Screen::App(app) = &mut self.screen {
+            app.set_window_hidden(hidden, now);
+        }
+    }
+
     /// The tray menu labels and tooltip, in the app's locale.
     pub fn tray_labels(&self) -> (String, String, String) {
         use accshift_app::i18n::{translate, Locale};
@@ -191,6 +199,10 @@ impl Shell {
                     &accshift_app::lifecycle::boot::close_flush_error(&error),
                     None,
                 );
+            }
+            // A session that ends would cut the install short.
+            if !window::session_ending() {
+                app.install_update_on_quit();
             }
         }
         if let Some(host) = &mut self.window {

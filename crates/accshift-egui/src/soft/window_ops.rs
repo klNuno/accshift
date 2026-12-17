@@ -86,6 +86,8 @@ impl Runner {
                 if let Some(live) = &self.live {
                     live.window.set_visible(false);
                 }
+                // The app learns it is hidden with its next frame.
+                self.repaint_at(Instant::now());
                 return;
             }
         }
@@ -149,6 +151,7 @@ impl Runner {
         if let Some(live) = &self.live {
             if can_hide && self.tray.is_some() {
                 live.window.set_visible(false);
+                self.repaint_at(Instant::now());
             } else {
                 live.window.set_minimized(true);
             }

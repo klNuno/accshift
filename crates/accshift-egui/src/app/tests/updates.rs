@@ -157,3 +157,66 @@ fn a_failed_check_runs_again_after_its_delay() {
     check(&mut app, &ctx);
     assert_eq!(app.updates.due_in_for_test(), None);
 }
+
+/// A downloaded update installs by itself only once the window has sat in
+/// the tray for a while; a visible window keeps the button.
+#[test]
+fn a_window_hidden_in_the_tray_installs_the_update_by_itself() {
+    use super::super::updates::HIDDEN_INSTALL_DELAY;
+    let ctx = Context::default();
+    let mut app = about_app(&ctx);
+    app.updates.ready_for_test();
+    app.updates.allow_unattended_for_test();
+    let now = Instant::now();
+
+    frame(&mut app, &ctx);
+    assert!(app.updates.ready(), "a visible window installed by itself");
+
+    // Hidden a moment ago: the window may be on its way back.
+    app.set_window_hidden(true, now);
+    frame(&mut app, &ctx);
+    assert!(app.updates.ready(), "installed right after hiding");
+
+    // Shown again, then hidden for long enough.
+    app.set_window_hidden(false, now);
+    let long_ago = now
+        .checked_sub(HIDDEN_INSTALL_DELAY + std::time::Duration::from_secs(1))
+        .expect("the machine has been up for a minute");
+    app.set_window_hidden(true, long_ago);
+    frame(&mut app, &ctx);
+    assert!(!app.updates.ready(), "the hidden app did not install");
+}
+
+/// A package that asks for a password (deb, rpm) never installs by itself,
+/// hidden or on quit.
+#[test]
+fn an_update_that_asks_for_a_password_waits_for_the_click() {
+    use super::super::updates::HIDDEN_INSTALL_DELAY;
+    let ctx = Context::default();
+    let mut app = about_app(&ctx);
+    app.updates.ready_for_test();
+    let long_ago = Instant::now()
+        .checked_sub(HIDDEN_INSTALL_DELAY + std::time::Duration::from_secs(1))
+        .expect("the machine has been up for a minute");
+    app.set_window_hidden(true, long_ago);
+    frame(&mut app, &ctx);
+    assert!(app.updates.ready());
+    app.install_update_on_quit();
+    assert!(app.updates.ready());
+}
+
+/// Quitting with a downloaded update hands it to the installer on the way
+/// out. The stand-in update holds no setup, so nothing is launched.
+#[test]
+fn quitting_installs_the_downloaded_update() {
+    let ctx = Context::default();
+    let mut app = about_app(&ctx);
+    // Nothing downloaded: nothing happens.
+    app.updates.allow_unattended_for_test();
+    app.install_update_on_quit();
+    assert!(!app.updates.installing());
+
+    app.updates.ready_for_test();
+    app.install_update_on_quit();
+    assert!(app.updates.installing());
+}

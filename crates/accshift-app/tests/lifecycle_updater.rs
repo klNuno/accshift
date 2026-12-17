@@ -4,14 +4,15 @@
 
 use accshift_app::lifecycle::process;
 use accshift_app::lifecycle::update_flow::{
-    classify_update_check_error, run_command, ApplyHost, CommandResult, UpdateCommand,
-    UpdateErrorCode,
+    classify_update_check_error, install_on_quit, run_command, ApplyHost, CommandResult,
+    UpdateCommand, UpdateErrorCode,
 };
 use accshift_app::lifecycle::updater::{
     bundle_type, bundle_type_from_marker, escape_nsis_current_exe_arg, fallback_targets,
-    installer_for_bundle_type, parse_manifest, remove_stale_setups, updater_arch, updater_os,
-    verify_signature, BundleType, Installer, InstallerHost, RemoteReleaseInner, Update, Updater,
-    UpdaterConfig, UpdaterError, PUBKEY, UPDATER_TIMEOUT, UPDATER_USER_AGENT,
+    installer_for_bundle_type, installs_unattended, parse_manifest, remove_stale_setups,
+    updater_arch, updater_os, verify_signature, ApplyMode, BundleType, Installer, InstallerHost,
+    RemoteReleaseInner, Update, Updater, UpdaterConfig, UpdaterError, PUBKEY, UPDATER_TIMEOUT,
+    UPDATER_USER_AGENT,
 };
 use base64::Engine;
 use semver::Version;
@@ -1124,6 +1125,69 @@ fn the_installer_command_line_relaunches_without_launch_only_arguments() {
     assert_eq!(update.updater_parameters(), "/P /UPDATE /R /ARGS --flag");
 }
 
+/// Hidden in the tray the setup is silent and the app comes back in the
+/// tray; on quit it is silent and starts nothing.
+#[test]
+fn the_unattended_installer_command_lines_are_silent() {
+    let update = offline_update("1.2.0", &["--flag"]);
+    assert_eq!(
+        update.updater_parameters_for(ApplyMode::Hidden),
+        "/S /UPDATE /R /ARGS --flag --tray"
+    );
+    assert_eq!(
+        update.updater_parameters_for(ApplyMode::OnQuit),
+        "/S /UPDATE"
+    );
+    assert!(!ApplyMode::Restart.unattended());
+    assert!(ApplyMode::Hidden.unattended());
+    assert!(ApplyMode::OnQuit.unattended());
+}
+
+/// A deb or an rpm asks for a password: never installed with nobody there.
+#[test]
+fn only_packages_need_someone_to_install() {
+    assert!(!installs_unattended(Some(BundleType::Deb)));
+    assert!(!installs_unattended(Some(BundleType::Rpm)));
+    for bundle in [
+        Some(BundleType::AppImage),
+        Some(BundleType::Nsis),
+        Some(BundleType::App),
+        None,
+    ] {
+        assert!(installs_unattended(bundle), "{bundle:?}");
+    }
+}
+
+/// On quit Windows starts the silent setup and leaves the exit to the app,
+/// already closing. The marker stays for the next launch to report on.
+#[cfg(windows)]
+#[test]
+fn the_install_on_quit_starts_the_silent_setup_without_exiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("update-install.json");
+    let update = offline_update("1.2.0", &["--flag"]);
+    let host = RecordingHost::default();
+    install_on_quit(&update, &fake_setup(), &host, Some(&marker)).unwrap();
+    assert_eq!(*host.calls.lock().unwrap(), ["shell_execute"]);
+    let (file, parameters, _) = host.launched.lock().unwrap().take().unwrap();
+    assert_eq!(parameters, "/S /UPDATE");
+    assert!(marker.exists());
+    let setup = std::path::PathBuf::from(file);
+    std::fs::remove_dir_all(setup.parent().unwrap()).unwrap();
+}
+
+/// A failed install on quit keeps its marker: this process is past its
+/// telemetry, the next launch reports the failure.
+#[test]
+fn a_failed_install_on_quit_is_left_for_the_next_launch_to_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("update-install.json");
+    let update = offline_update("1.2.0", &[]);
+    let host = RecordingHost::default();
+    assert!(install_on_quit(&update, b"not a setup", &host, Some(&marker)).is_err());
+    assert!(marker.exists());
+}
+
 /// updater.rs `it_escapes_correctly_for_nsis`.
 #[test]
 fn nsis_arguments_escape_as_the_plugin_tests() {
@@ -1195,8 +1259,13 @@ impl ApplyHost for ApplyRecorder {
         self.flush.clone()
     }
 
-    fn relaunch(&self) -> Result<(), String> {
-        self.inner.calls.lock().unwrap().push("relaunch".into());
+    fn relaunch(&self, hidden: bool) -> Result<(), String> {
+        let call = if hidden {
+            "relaunch hidden"
+        } else {
+            "relaunch"
+        };
+        self.inner.calls.lock().unwrap().push(call.into());
         self.relaunch.clone()
     }
 
@@ -1244,6 +1313,7 @@ fn run_command_drives_the_real_updater_and_the_host() {
         UpdateCommand::Install {
             update,
             bytes: artifact,
+            mode: ApplyMode::Restart,
         },
         &host,
     ) else {
@@ -1253,20 +1323,31 @@ fn run_command_drives_the_real_updater_and_the_host() {
     assert_eq!(*host.inner.calls.lock().unwrap(), ["before_relaunch"]);
 
     let Some(CommandResult::RelaunchFailed(error)) =
-        run_command(&updater, UpdateCommand::Relaunch, &host)
+        run_command(&updater, UpdateCommand::Relaunch { hidden: false }, &host)
     else {
         panic!("relaunch result");
     };
     assert_eq!(error, "spawn failed");
+    let _ = run_command(&updater, UpdateCommand::Relaunch { hidden: true }, &host);
+    assert_eq!(
+        *host.inner.calls.lock().unwrap(),
+        ["before_relaunch", "relaunch", "relaunch hidden"]
+    );
 }
 
 fn install(host: &ApplyRecorder, bytes: Vec<u8>) -> Result<(), String> {
     let server = Server::start(|_| (404, Vec::new()));
     let updater = Updater::new(config(&server, &TestKey::new().pubkey(), "1.0.5", None)).unwrap();
     let update = offline_update("1.2.0", &[]);
-    let Some(CommandResult::Installed(installed)) =
-        run_command(&updater, UpdateCommand::Install { update, bytes }, host)
-    else {
+    let Some(CommandResult::Installed(installed)) = run_command(
+        &updater,
+        UpdateCommand::Install {
+            update,
+            bytes,
+            mode: ApplyMode::Restart,
+        },
+        host,
+    ) else {
         panic!("install result");
     };
     installed

@@ -21,9 +21,12 @@ pub fn install_files(
     installer: Option<Installer>,
     extract_path: &Path,
     bytes: &[u8],
+    unattended: bool,
     _main_thread: MainThread<'_>,
 ) -> UpdaterResult<()> {
     match installer {
+        // The package manager asks for a password.
+        Some(Installer::Deb | Installer::Rpm) if unattended => Err(UpdaterError::NeedsPrompt),
         Some(Installer::Deb) => install_deb(extract_path, bytes),
         Some(Installer::Rpm) => install_rpm(extract_path, bytes),
         _ => install_appimage(extract_path, bytes),
@@ -237,6 +240,7 @@ pub fn install_files(
     _installer: Option<Installer>,
     extract_path: &Path,
     bytes: &[u8],
+    unattended: bool,
     main_thread: MainThread<'_>,
 ) -> UpdaterResult<()> {
     use super::staging::{stage, Staged};
@@ -263,11 +267,17 @@ pub fn install_files(
         };
     let tmp_extract_dir = &staging.new_app;
 
+    if need_authorization && unattended {
+        // Dropping the staging deletes the unpacked app.
+        return Err(UpdaterError::NeedsPrompt);
+    }
     if need_authorization {
         let apple_script = format!(
-            "do shell script \"rm -rf '{src}' && mv -f '{new}' '{src}'\" with administrator privileges",
-            src = extract_path.display(),
-            new = tmp_extract_dir.path().display()
+            "do shell script \"{}\" with administrator privileges",
+            super::staging::admin_move_command(
+                &extract_path.display().to_string(),
+                &tmp_extract_dir.path().display().to_string(),
+            )
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let res = main_thread(Box::new(move || {

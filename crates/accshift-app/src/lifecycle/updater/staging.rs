@@ -21,6 +21,20 @@ impl Staging {
     }
 }
 
+/// The shell command an admin runs to put the app unpacked at `new` in
+/// place of the one at `app`. The old app moves aside first and comes back
+/// when the new one cannot move in: a failure never leaves the user
+/// without an app.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn admin_move_command(app: &str, new: &str) -> String {
+    let old = format!("{app}.old");
+    format!(
+        "rm -rf '{old}' && mv -f '{app}' '{old}' && \
+         if mv -f '{new}' '{app}'; then rm -rf '{old}' || true; \
+         else mv -f '{old}' '{app}'; exit 1; fi"
+    )
+}
+
 /// How the running app was moved aside.
 #[derive(Debug)]
 pub(crate) enum Staged {
@@ -290,6 +304,49 @@ mod tests {
     }
 
     /// A broken archive stops the install before the app moves.
+    #[cfg(unix)]
+    fn run_admin_move(app: &Path, new: &Path) -> bool {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(admin_move_command(
+                &app.display().to_string(),
+                &new.display().to_string(),
+            ))
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_admin_move_replaces_the_app() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Accshift.app");
+        let new = root.path().join("staged");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("old"), b"old").unwrap();
+        std::fs::create_dir(&new).unwrap();
+        std::fs::write(new.join("new"), b"new").unwrap();
+
+        assert!(run_admin_move(&app, &new));
+        assert!(app.join("new").exists());
+        assert!(!app.join("old").exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_admin_move_puts_the_old_app_back() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Accshift.app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("old"), b"old").unwrap();
+
+        assert!(!run_admin_move(&app, &root.path().join("missing")));
+        assert!(app.join("old").exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn a_broken_archive_leaves_the_app_in_place() {
         let disk = disk();

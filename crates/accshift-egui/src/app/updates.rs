@@ -2,7 +2,10 @@
 //! [`UPDATE_CHECK_DELAY`] after start, then again when the flow says (a
 //! retry after a failure, a new check every few hours); a downloaded update
 //! puts "restart to update" in the title bar and the command palette, and a
-//! click installs it.
+//! click installs it. Nobody has to click: an app hidden in the tray for
+//! [`HIDDEN_INSTALL_DELAY`] installs it and comes back hidden, and an app
+//! that quits installs it on its way out. A deb or an rpm, which ask for a
+//! password, keep waiting for the click.
 //!
 //! Each blocking half (check, download, install, relaunch) runs on a thread
 //! of its own: a download must not hold one of the two job workers. Mock and
@@ -14,7 +17,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::lifecycle::boot::{track_update, truncate_log};
@@ -23,7 +26,8 @@ use accshift_app::lifecycle::update_flow::{
     UpdateOutput, UpdateState,
 };
 use accshift_app::lifecycle::updater::{
-    InstallerHost, SystemInstaller, Update, Updater, UpdaterConfig,
+    bundle_type, installs_unattended, InstallerHost, SystemInstaller, Update, Updater,
+    UpdaterConfig, TRAY_ARG,
 };
 use accshift_app::lifecycle::{process, UPDATE_CHECK_DELAY};
 use accshift_app::text::Text;
@@ -31,6 +35,13 @@ use egui::Context;
 
 use super::settings_panel::UpdateStatus;
 use super::AppModel;
+
+/// How long the window stays hidden in the tray before a downloaded update
+/// installs by itself: a window hidden a moment ago may be on its way back.
+pub(super) const HIDDEN_INSTALL_DELAY: Duration = Duration::from_secs(60);
+/// How long a hidden install held back by a switch or a backup waits
+/// before it looks again.
+const HIDDEN_INSTALL_RETRY: Duration = Duration::from_secs(15);
 
 /// A task the install thread needs run on the UI thread.
 type MainTask = Box<dyn FnOnce() + Send>;
@@ -55,6 +66,11 @@ pub(super) struct Updates {
     /// A normal run: [`Self::relaunch`] starts accshift again. Mock and
     /// scene runs only count the request.
     relaunches: bool,
+    /// This install updates with nobody there
+    /// ([`installs_unattended`]); false in mock and scene runs.
+    unattended: bool,
+    /// Since when the window is hidden in the tray.
+    hidden_since: Option<Instant>,
     /// The relaunches asked for in a run that does not relaunch, for the
     /// tests.
     #[cfg(test)]
@@ -73,6 +89,8 @@ impl Updates {
             running: None,
             main_tasks: mpsc::channel(),
             relaunches: false,
+            unattended: false,
+            hidden_since: None,
             #[cfg(test)]
             relaunch_requests: 0,
         }
@@ -92,6 +110,8 @@ impl Updates {
             running: None,
             main_tasks: mpsc::channel(),
             relaunches: true,
+            unattended: installs_unattended(bundle_type()),
+            hidden_since: None,
             #[cfg(test)]
             relaunch_requests: 0,
         }
@@ -272,14 +292,19 @@ impl ApplyHost for Apply {
         Ok(())
     }
 
-    /// `relaunch()`: start the startup binary again, then exit. Returns
-    /// only when no new process started, and the app stays open.
-    fn relaunch(&self) -> Result<(), String> {
+    /// `relaunch()`: start the startup binary again, in the tray when
+    /// `hidden`, then exit. Returns only when no new process started, and
+    /// the app stays open.
+    fn relaunch(&self, hidden: bool) -> Result<(), String> {
         let args: Vec<_> = std::env::args_os().collect();
+        let mut args = process::relaunch_args(&args);
+        if hidden {
+            args.push(TRAY_ARG.into());
+        }
         process::restart(
             &process::SystemProcess,
             process::current_binary(),
-            &process::relaunch_args(&args),
+            &args,
             process::release_instance,
             process::restore_instance,
             || self.installer.before_exit(),
@@ -349,8 +374,74 @@ impl AppModel {
                 ctx.request_repaint_after(due - now);
             }
         }
+        self.tick_hidden_install(ctx);
         if let Some(panel) = self.settings_panel.as_mut() {
             panel.update = self.updates.status();
+        }
+    }
+
+    /// The window went to the tray or came back from it.
+    pub fn set_window_hidden(&mut self, hidden: bool, now: Instant) {
+        match (hidden, self.updates.hidden_since) {
+            (true, None) => self.updates.hidden_since = Some(now),
+            (false, Some(_)) => self.updates.hidden_since = None,
+            _ => {}
+        }
+    }
+
+    /// A downloaded update installs by itself once the window has been
+    /// hidden in the tray for [`HIDDEN_INSTALL_DELAY`]. A switch or a backup
+    /// under way holds it back, as it does the button.
+    fn tick_hidden_install(&mut self, ctx: &Context) {
+        let Some(since) = self.updates.hidden_since else {
+            return;
+        };
+        if !self.updates.unattended
+            || self.updates.running.is_some()
+            || !self.updates.flow.can_apply_unattended()
+        {
+            return;
+        }
+        let waited = since.elapsed();
+        if waited < HIDDEN_INSTALL_DELAY {
+            ctx.request_repaint_after(HIDDEN_INSTALL_DELAY - waited);
+            return;
+        }
+        if self.switching() || self.backup.holds_writes() {
+            ctx.request_repaint_after(HIDDEN_INSTALL_RETRY);
+            return;
+        }
+        let outputs = self.updates.flow.apply_hidden();
+        self.apply_update_outputs(ctx, outputs);
+    }
+
+    /// An account or persona switch runs: a relaunch would cut it mid-step.
+    fn switching(&self) -> bool {
+        self.booted.as_ref().is_some_and(|b| {
+            b.accounts.loading.loader.switching_account_id().is_some() || b.personas.switching()
+        })
+    }
+
+    /// The app quits with a downloaded update: it installs on the way out,
+    /// silently and without a relaunch. The caller flushed the app state.
+    /// Not during a switch or while a backup holds the writes, and never a
+    /// package that asks for a password.
+    pub fn install_update_on_quit(&mut self) {
+        if !self.updates.unattended || self.switching() || self.backup.holds_writes() {
+            return;
+        }
+        let Some((update, bytes)) = self.updates.flow.take_for_quit() else {
+            return;
+        };
+        let host = SystemInstaller {
+            before_exit: Box::new(|| {}),
+        };
+        let marker = self.updates.marker.as_deref();
+        if let Err(error) = update_flow::install_on_quit(&update, &bytes, &host, marker) {
+            console_error(
+                &*self.backend,
+                &format!("Failed to install the update on quit: {error}"),
+            );
         }
     }
 
@@ -375,10 +466,7 @@ impl AppModel {
     /// writes either: the install's flush settles the backup as on close,
     /// and the app may stay open when the install fails.
     pub(super) fn apply_update(&mut self, ctx: &Context) {
-        let switching = self.booted.as_ref().is_some_and(|b| {
-            b.accounts.loading.loader.switching_account_id().is_some() || b.personas.switching()
-        });
-        if switching {
+        if self.switching() {
             return;
         }
         if self.backup.holds_writes() {
@@ -520,6 +608,12 @@ impl Updates {
     /// The flow holds a downloaded update, not yet applied.
     pub(super) fn ready(&self) -> bool {
         self.flow.state() == update_flow::UpdateState::Ready
+    }
+
+    /// This run installs with nobody there, as a release run of an
+    /// installer or an AppImage does.
+    pub(super) fn allow_unattended_for_test(&mut self) {
+        self.unattended = true;
     }
 
     /// The install of the ready update starts, and is held there: the

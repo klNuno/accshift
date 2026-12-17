@@ -1,5 +1,6 @@
-//! The update state machine: the background check, the download and the
-//! "restart to update" button.
+//! The update state machine: the background check, the download, the
+//! "restart to update" button and the installs nobody has to click for
+//! (hidden in the tray, on quit).
 //!
 //! No async: each blocking half (check, download, install, relaunch) is an
 //! [`UpdateCommand`] the shell runs on a [`crate::jobs::Jobs`] thread
@@ -8,7 +9,8 @@
 //! order: telemetry, toasts, log lines and the next command.
 
 use super::update_marker;
-use super::updater::{InstallerHost, Update, Updater};
+use super::updater::error::NEEDS_PROMPT;
+use super::updater::{ApplyMode, InstallerHost, Update, Updater};
 use crate::text::Text;
 use std::time::Duration;
 
@@ -134,10 +136,14 @@ pub enum UpdateCommand<P> {
     /// Flush the stores and settings, then install; answer with
     /// [`AppUpdater::on_install_result`].
     /// On Windows a real install exits the process here.
-    Install { update: P, bytes: Vec<u8> },
-    /// `relaunch()`; answer only on failure, with
-    /// [`AppUpdater::on_relaunch_failed`].
-    Relaunch,
+    Install {
+        update: P,
+        bytes: Vec<u8>,
+        mode: ApplyMode,
+    },
+    /// `relaunch()`, back in the tray when `hidden`; answer only on
+    /// failure, with [`AppUpdater::on_relaunch_failed`].
+    Relaunch { hidden: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +203,11 @@ pub struct AppUpdater<P> {
     reported: Vec<UpdateErrorCode>,
     /// The version whose `available` was already tracked this launch.
     announced: Option<String>,
+    /// How the install in flight was asked for.
+    mode: ApplyMode,
+    /// An install without a click failed or would need a password: the
+    /// update waits for the title bar button until the next launch.
+    unattended_off: bool,
 }
 
 impl<P: PendingUpdate> AppUpdater<P> {
@@ -214,6 +225,8 @@ impl<P: PendingUpdate> AppUpdater<P> {
             next_check: None,
             reported: Vec::new(),
             announced: None,
+            mode: ApplyMode::Restart,
+            unattended_off: false,
         }
     }
 
@@ -411,6 +424,39 @@ impl<P: PendingUpdate> AppUpdater<P> {
 
     /// Applies the downloaded update, up to the install: only from `Ready`.
     pub fn apply(&mut self) -> Vec<UpdateOutput<P>> {
+        self.apply_as(ApplyMode::Restart)
+    }
+
+    /// True when the downloaded update may install without a click: ready,
+    /// and no such install failed this launch.
+    pub fn can_apply_unattended(&self) -> bool {
+        self.state == UpdateState::Ready && !self.unattended_off
+    }
+
+    /// [`Self::apply`] for an app hidden in the tray: nothing is shown and
+    /// the app comes back hidden. Nothing unless
+    /// [`Self::can_apply_unattended`].
+    pub fn apply_hidden(&mut self) -> Vec<UpdateOutput<P>> {
+        if !self.can_apply_unattended() {
+            return Vec::new();
+        }
+        self.apply_as(ApplyMode::Hidden)
+    }
+
+    /// The downloaded update and its bytes, for the install the shell runs
+    /// itself while it quits ([`install_on_quit`]). `None` unless
+    /// [`Self::can_apply_unattended`].
+    pub fn take_for_quit(&mut self) -> Option<(P, Vec<u8>)> {
+        if !self.can_apply_unattended() {
+            return None;
+        }
+        let update = self.pending.take()?;
+        self.state = UpdateState::Applying;
+        self.mode = ApplyMode::OnQuit;
+        Some((update, self.bytes.take().unwrap_or_default()))
+    }
+
+    fn apply_as(&mut self, mode: ApplyMode) -> Vec<UpdateOutput<P>> {
         if self.state != UpdateState::Ready {
             return Vec::new();
         }
@@ -418,8 +464,13 @@ impl<P: PendingUpdate> AppUpdater<P> {
             return Vec::new();
         };
         self.state = UpdateState::Applying;
+        self.mode = mode;
         let bytes = self.bytes.clone().unwrap_or_default();
-        vec![UpdateOutput::Run(UpdateCommand::Install { update, bytes })]
+        vec![UpdateOutput::Run(UpdateCommand::Install {
+            update,
+            bytes,
+            mode,
+        })]
     }
 
     /// The result of the flush and the install. Success relaunches; the
@@ -427,9 +478,36 @@ impl<P: PendingUpdate> AppUpdater<P> {
     /// ([`super::update_marker`]), once it knows which version runs.
     pub fn on_install_result(&mut self, result: Result<(), String>) -> Vec<UpdateOutput<P>> {
         match result {
-            Ok(()) => vec![UpdateOutput::Run(UpdateCommand::Relaunch)],
+            Ok(()) => vec![UpdateOutput::Run(UpdateCommand::Relaunch {
+                hidden: self.mode == ApplyMode::Hidden,
+            })],
+            Err(error) if self.mode == ApplyMode::Hidden => self.hidden_apply_failed(error),
             Err(error) => self.apply_failed(UpdateErrorCode::InstallFailed, error),
         }
+    }
+
+    /// An install nobody asked for failed: no toast, no new download. The
+    /// update stays ready for the title bar button, and no other install
+    /// starts by itself this launch. One that only needs a password is not
+    /// a failure.
+    fn hidden_apply_failed(&mut self, error: String) -> Vec<UpdateOutput<P>> {
+        self.state = UpdateState::Ready;
+        self.mode = ApplyMode::Restart;
+        self.unattended_off = true;
+        if error == NEEDS_PROMPT {
+            return Vec::new();
+        }
+        vec![
+            UpdateOutput::Log {
+                level: LogLevel::Error,
+                message: format!("Failed to install the update in the background: {error}"),
+            },
+            UpdateOutput::Track {
+                stage: UpdateStage::Failed,
+                target_version: self.version_or_undefined(),
+                error_code: Some(UpdateErrorCode::InstallFailed),
+            },
+        ]
     }
 
     /// A `relaunch()` that came back with an error: no new process started
@@ -490,8 +568,9 @@ pub trait ApplyHost: InstallerHost {
     /// The flush before an install: the settings, then the pending store
     /// saves; the first error wins.
     fn before_relaunch(&self) -> Result<(), String>;
-    /// `relaunch()`; the real one does not return.
-    fn relaunch(&self) -> Result<(), String>;
+    /// `relaunch()`, back in the tray when `hidden`; the real one does not
+    /// return.
+    fn relaunch(&self, hidden: bool) -> Result<(), String>;
     /// Where the install writes its [`super::update_marker`] for the next
     /// launch. `None`: no marker (tests, runs that never install).
     fn install_marker(&self) -> Option<std::path::PathBuf> {
@@ -513,14 +592,20 @@ pub fn run_command(
         UpdateCommand::Download(update) => Some(CommandResult::Downloaded(
             update.download().map_err(|e| e.to_string()),
         )),
-        UpdateCommand::Install { update, bytes } => {
+        UpdateCommand::Install {
+            update,
+            bytes,
+            mode,
+        } => {
             let marker = host.install_marker();
             let result = host.before_relaunch().and_then(|()| {
                 // Best effort: without it the next launch reports nothing.
                 if let Some(path) = &marker {
                     let _ = update_marker::write(path, &update.current_version, &update.version);
                 }
-                update.install(&bytes, host).map_err(|e| e.to_string())
+                update
+                    .install_as(mode, &bytes, host)
+                    .map_err(|e| e.to_string())
             });
             // Reported now by `on_install_result`, not by the next launch.
             if let (Err(_), Some(path)) = (&result, &marker) {
@@ -528,6 +613,34 @@ pub fn run_command(
             }
             Some(CommandResult::Installed(result))
         }
-        UpdateCommand::Relaunch => host.relaunch().err().map(CommandResult::RelaunchFailed),
+        UpdateCommand::Relaunch { hidden } => host
+            .relaunch(hidden)
+            .err()
+            .map(CommandResult::RelaunchFailed),
     }
+}
+
+/// Installs `update` while the app quits: silent, no relaunch, the caller
+/// already flushed its state. The marker stays after a failure, so the next
+/// launch reports it: this process is past its telemetry. An install that
+/// only needs a password leaves nothing and waits for the next launch's
+/// button.
+pub fn install_on_quit(
+    update: &Update,
+    bytes: &[u8],
+    host: &dyn InstallerHost,
+    marker: Option<&std::path::Path>,
+) -> Result<(), String> {
+    if let Some(path) = marker {
+        let _ = update_marker::write(path, &update.current_version, &update.version);
+    }
+    let result = update
+        .install_as(ApplyMode::OnQuit, bytes, host)
+        .map_err(|e| e.to_string());
+    if let (Err(error), Some(path)) = (&result, marker) {
+        if error == NEEDS_PROMPT {
+            update_marker::clear(path);
+        }
+    }
+    result
 }
