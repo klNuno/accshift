@@ -121,3 +121,39 @@ fn the_about_card_draws_in_every_state() {
     }
     assert!(Updates::scene("soon").is_err());
 }
+
+fn minutes(due: Option<std::time::Duration>) -> u64 {
+    // Rounded up: a few milliseconds pass between the result and the read.
+    due.expect("a background check is scheduled")
+        .as_secs()
+        .div_ceil(60)
+}
+
+/// A failed check runs again by itself after 1 min, then 5 min, without a
+/// repaint loop in between; a click starts the delays over. Scene runs
+/// never schedule one.
+#[test]
+fn a_failed_check_runs_again_after_its_delay() {
+    let ctx = Context::default();
+    let mut app = about_app(&ctx);
+    app.updates = Updates::on_for_test("the updater is offline");
+    check(&mut app, &ctx);
+    assert_eq!(minutes(app.updates.due_in_for_test()), 1);
+    frame(&mut app, &ctx);
+    assert_eq!(
+        minutes(app.updates.due_in_for_test()),
+        1,
+        "ran before its time"
+    );
+
+    app.updates.make_due_for_test();
+    frame(&mut app, &ctx);
+    assert_eq!(minutes(app.updates.due_in_for_test()), 5);
+
+    check(&mut app, &ctx);
+    assert_eq!(minutes(app.updates.due_in_for_test()), 1);
+
+    app.updates = Updates::scene("idle").unwrap();
+    check(&mut app, &ctx);
+    assert_eq!(app.updates.due_in_for_test(), None);
+}
