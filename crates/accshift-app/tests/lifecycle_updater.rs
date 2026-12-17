@@ -1168,6 +1168,7 @@ struct ApplyRecorder {
     inner: RecordingHost,
     flush: Result<(), String>,
     relaunch: Result<(), String>,
+    marker: Option<std::path::PathBuf>,
 }
 
 impl InstallerHost for ApplyRecorder {
@@ -1198,6 +1199,10 @@ impl ApplyHost for ApplyRecorder {
         self.inner.calls.lock().unwrap().push("relaunch".into());
         self.relaunch.clone()
     }
+
+    fn install_marker(&self) -> Option<std::path::PathBuf> {
+        self.marker.clone()
+    }
 }
 
 #[test]
@@ -1216,6 +1221,7 @@ fn run_command_drives_the_real_updater_and_the_host() {
         inner: RecordingHost::default(),
         flush: Err("settings flush failed".into()),
         relaunch: Err("spawn failed".into()),
+        marker: None,
     };
 
     let Some(CommandResult::Checked(checked)) = run_command(&updater, UpdateCommand::Check, &host)
@@ -1252,6 +1258,50 @@ fn run_command_drives_the_real_updater_and_the_host() {
         panic!("relaunch result");
     };
     assert_eq!(error, "spawn failed");
+}
+
+fn install(host: &ApplyRecorder, bytes: Vec<u8>) -> Result<(), String> {
+    let server = Server::start(|_| (404, Vec::new()));
+    let updater = Updater::new(config(&server, &TestKey::new().pubkey(), "1.0.5", None)).unwrap();
+    let update = offline_update("1.2.0", &[]);
+    let Some(CommandResult::Installed(installed)) =
+        run_command(&updater, UpdateCommand::Install { update, bytes }, host)
+    else {
+        panic!("install result");
+    };
+    installed
+}
+
+/// The install leaves a marker (from, target) for the next launch to
+/// report on; an install that fails here is reported at once, so it leaves
+/// none.
+#[test]
+fn an_install_leaves_a_marker_for_the_next_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("update-install.json");
+    let host = |flush: Result<(), String>| ApplyRecorder {
+        inner: RecordingHost::default(),
+        flush,
+        relaunch: Ok(()),
+        marker: Some(marker.clone()),
+    };
+
+    assert!(install(&host(Err("flush failed".into())), fake_setup()).is_err());
+    assert!(!marker.exists(), "a failed flush left a marker");
+    assert!(install(&host(Ok(())), b"not a setup".to_vec()).is_err());
+    assert!(!marker.exists(), "a failed install left a marker");
+
+    #[cfg(windows)]
+    {
+        let host = host(Ok(()));
+        install(&host, fake_setup()).unwrap();
+        let text = std::fs::read_to_string(&marker).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written, json!({"from": "1.0.5", "target": "1.2.0"}));
+        let launched = host.inner.launched.lock().unwrap().take().unwrap();
+        let setup = std::path::PathBuf::from(launched.0);
+        std::fs::remove_dir_all(setup.parent().unwrap()).unwrap();
+    }
 }
 
 /// Acceptance check against the real endpoint of tauri.conf.json: one GET of

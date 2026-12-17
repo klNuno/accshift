@@ -23,6 +23,7 @@ pub mod process;
 pub mod single_instance;
 pub mod ui_scale;
 pub mod update_flow;
+pub mod update_marker;
 pub mod updater;
 
 use std::time::Duration;

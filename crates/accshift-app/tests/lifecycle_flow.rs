@@ -23,7 +23,7 @@ use accshift_app::lifecycle::update_flow::{
     UpdateErrorCode, UpdateOutput, UpdateStage, UpdateState, RECHECK_AFTER_UP_TO_DATE,
     RETRY_DELAYS,
 };
-use accshift_app::lifecycle::{GEOMETRY_SAVE_WAIT, UPDATE_CHECK_DELAY};
+use accshift_app::lifecycle::{update_marker, GEOMETRY_SAVE_WAIT, UPDATE_CHECK_DELAY};
 use accshift_app::platforms::{PlatformRegistry, RuntimeOs};
 use accshift_app::settings::{sanitize_settings, AppSettings};
 use accshift_app::storage::{
@@ -221,12 +221,10 @@ fn the_whole_flow_downloads_then_applies() {
     assert_eq!(updater.cta_label(), Some(Text::key("update.ctaInstalling")));
     assert!(updater.apply().is_empty());
 
+    // No `applied` yet: the next launch tells whether the install took
+    // (`update_marker`).
     let outputs = updater.on_install_result(Ok(()));
-    assert_eq!(
-        tracked(&outputs),
-        [(UpdateStage::Applied, Some("1.2.0".into()), None)]
-    );
-    assert_eq!(outputs[1], UpdateOutput::Run(UpdateCommand::Relaunch));
+    assert_eq!(outputs, [UpdateOutput::Run(UpdateCommand::Relaunch)]);
 }
 
 #[test]
@@ -532,6 +530,56 @@ fn a_dev_build_never_schedules_a_check() {
     let mut updater = AppUpdater::<FakeUpdate>::new(true);
     assert!(updater.start().is_empty());
     assert_eq!(updater.take_next_check(), None);
+}
+
+/// The launch after an install says how it went: `applied` when this is
+/// the new version, `update_failed` with `install_failed` when the old one
+/// still runs. The marker is gone after, and a broken one never stops boot.
+#[test]
+fn the_launch_after_an_install_reports_what_it_ended_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = update_marker::path_in(dir.path());
+
+    update_marker::write(&marker, "1.0.5", "1.2.0").unwrap();
+    let backend = support::scripted("demo");
+    update_marker::report_last_install(&backend, &marker, "1.2.0");
+    let calls = backend.calls("telemetry_track_update");
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].contains("applied") && calls[0].contains("1.2.0"),
+        "{}",
+        calls[0]
+    );
+    assert!(!marker.exists());
+
+    update_marker::write(&marker, "1.0.5", "1.2.0").unwrap();
+    let backend = support::scripted("demo");
+    update_marker::report_last_install(&backend, &marker, "1.0.5");
+    let calls = backend.calls("telemetry_track_update");
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].contains("failed")
+            && calls[0].contains("install_failed")
+            && calls[0].contains("1.2.0"),
+        "{}",
+        calls[0]
+    );
+    assert!(!marker.exists());
+
+    // Another version altogether, a corrupt file, no file: nothing, and
+    // the marker is gone.
+    let backend = support::scripted("demo");
+    update_marker::write(&marker, "1.0.5", "1.2.0").unwrap();
+    update_marker::report_last_install(&backend, &marker, "1.3.0");
+    assert!(!marker.exists());
+    std::fs::write(&marker, b"{not json").unwrap();
+    update_marker::report_last_install(&backend, &marker, "1.2.0");
+    assert!(!marker.exists());
+    update_marker::report_last_install(&backend, &marker, "1.2.0");
+    // A folder where the file should be cannot be read: still no panic.
+    std::fs::create_dir(&marker).unwrap();
+    update_marker::report_last_install(&backend, &marker, "1.2.0");
+    assert!(backend.calls("telemetry_track_update").is_empty());
 }
 
 #[test]

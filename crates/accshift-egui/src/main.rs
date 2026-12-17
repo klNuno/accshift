@@ -156,6 +156,7 @@ fn main() {
                     backend.start_telemetry();
                     register_schemes(backend);
                     let _ = backend.spawn_maintenance();
+                    after_update(backend);
                 }
             },
         )
@@ -375,6 +376,19 @@ fn acquire_single_instance(
         Launch::Primary(single) => Some(single),
         Launch::Forwarded => std::process::exit(0),
         Launch::Alone(single) => single,
+    }
+}
+
+/// After an update: report what the last install ended on (the marker an
+/// install leaves, read once the telemetry queue runs). Release builds only,
+/// as the update flow.
+fn after_update(backend: &RealBackend) {
+    use accshift_app::lifecycle::{update_marker, updater};
+    if cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(marker) = update_marker::path_for(backend.context().as_ref()) {
+        update_marker::report_last_install(backend, &marker, updater::APP_VERSION);
     }
 }
 

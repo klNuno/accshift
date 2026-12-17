@@ -7,6 +7,7 @@
 //! back to the matching `on_*` method. Every method answers its outputs in
 //! order: telemetry, toasts, log lines and the next command.
 
+use super::update_marker;
 use super::updater::{InstallerHost, Update, Updater};
 use crate::text::Text;
 use std::time::Duration;
@@ -421,18 +422,12 @@ impl<P: PendingUpdate> AppUpdater<P> {
         vec![UpdateOutput::Run(UpdateCommand::Install { update, bytes })]
     }
 
-    /// The result of the flush and the install. Success tracks `applied`
-    /// before the relaunch: there is no "after".
+    /// The result of the flush and the install. Success relaunches; the
+    /// next launch tracks `applied` or the failure from the install marker
+    /// ([`super::update_marker`]), once it knows which version runs.
     pub fn on_install_result(&mut self, result: Result<(), String>) -> Vec<UpdateOutput<P>> {
         match result {
-            Ok(()) => vec![
-                UpdateOutput::Track {
-                    stage: UpdateStage::Applied,
-                    target_version: Some(self.version.clone()),
-                    error_code: None,
-                },
-                UpdateOutput::Run(UpdateCommand::Relaunch),
-            ],
+            Ok(()) => vec![UpdateOutput::Run(UpdateCommand::Relaunch)],
             Err(error) => self.apply_failed(UpdateErrorCode::InstallFailed, error),
         }
     }
@@ -497,6 +492,11 @@ pub trait ApplyHost: InstallerHost {
     fn before_relaunch(&self) -> Result<(), String>;
     /// `relaunch()`; the real one does not return.
     fn relaunch(&self) -> Result<(), String>;
+    /// Where the install writes its [`super::update_marker`] for the next
+    /// launch. `None`: no marker (tests, runs that never install).
+    fn install_marker(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Runs one command with the real updater. Blocking: call it on a job
@@ -514,9 +514,18 @@ pub fn run_command(
             update.download().map_err(|e| e.to_string()),
         )),
         UpdateCommand::Install { update, bytes } => {
-            let result = host
-                .before_relaunch()
-                .and_then(|()| update.install(&bytes, host).map_err(|e| e.to_string()));
+            let marker = host.install_marker();
+            let result = host.before_relaunch().and_then(|()| {
+                // Best effort: without it the next launch reports nothing.
+                if let Some(path) = &marker {
+                    let _ = update_marker::write(path, &update.current_version, &update.version);
+                }
+                update.install(&bytes, host).map_err(|e| e.to_string())
+            });
+            // Reported now by `on_install_result`, not by the next launch.
+            if let (Err(_), Some(path)) = (&result, &marker) {
+                update_marker::clear(path);
+            }
             Some(CommandResult::Installed(result))
         }
         UpdateCommand::Relaunch => host.relaunch().err().map(CommandResult::RelaunchFailed),
