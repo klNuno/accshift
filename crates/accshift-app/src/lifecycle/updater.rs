@@ -16,6 +16,7 @@
 
 mod cleanup;
 pub mod error;
+mod staging;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix;
 

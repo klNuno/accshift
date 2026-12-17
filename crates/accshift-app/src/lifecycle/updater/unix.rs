@@ -230,6 +230,8 @@ fn install_with_sudo(
 /// macOS: unpack the `.app.tar.gz` without
 /// its first path component, move the current app aside, move the new one
 /// in, asking for admin rights through AppleScript when the move is denied.
+/// The staging sits beside the app when it can (`staging.rs`): a
+/// rename across volumes fails (os error 18).
 #[cfg(target_os = "macos")]
 pub fn install_files(
     _installer: Option<Installer>,
@@ -237,38 +239,29 @@ pub fn install_files(
     bytes: &[u8],
     main_thread: MainThread<'_>,
 ) -> UpdaterResult<()> {
+    use super::staging::{stage, Staged};
     use flate2::read::GzDecoder;
 
-    let tmp_backup_dir = tempfile::Builder::new()
-        .prefix("tauri_current_app")
-        .tempdir()?;
-    let tmp_extract_dir = tempfile::Builder::new()
-        .prefix("tauri_updated_app")
-        .tempdir()?;
-
-    let mut archive = tar::Archive::new(GzDecoder::new(Cursor::new(bytes)));
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let collected_path: PathBuf = entry.path()?.iter().skip(1).collect();
-        let extraction_path = tmp_extract_dir.path().join(&collected_path);
-        if let Some(parent) = extraction_path.parent() {
-            std::fs::create_dir_all(parent)?;
+    let unpack = |dir: &Path| -> std::io::Result<()> {
+        let mut archive = tar::Archive::new(GzDecoder::new(Cursor::new(bytes)));
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            let collected_path: PathBuf = entry.path()?.iter().skip(1).collect();
+            let extraction_path = dir.join(&collected_path);
+            if let Some(parent) = extraction_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            entry.unpack(&extraction_path)?;
         }
-        if let Err(err) = entry.unpack(&extraction_path) {
-            std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-            return Err(err.into());
-        }
-    }
-
-    let move_result = std::fs::rename(extract_path, tmp_backup_dir.path().join("current_app"));
-    let need_authorization = match move_result {
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => true,
-        Err(err) => {
-            std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-            return Err(err.into());
-        }
-        Ok(()) => false,
+        Ok(())
     };
+    let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+    let (staging, need_authorization) =
+        match stage(extract_path, &std::env::temp_dir(), &unpack, &rename)? {
+            Staged::Moved(staging) => (staging, false),
+            Staged::NeedsAdmin(staging) => (staging, true),
+        };
+    let tmp_extract_dir = &staging.new_app;
 
     if need_authorization {
         let apple_script = format!(
@@ -295,14 +288,14 @@ pub fn install_files(
             )));
         }
     } else {
-        let backup = tmp_backup_dir.path().join("current_app");
+        let backup = staging.old_app();
         if let Err(error) =
             super::move_new_app_into_place(tmp_extract_dir.path(), extract_path, &backup)
         {
             // The backup could not go back either: keep its folder rather
             // than let the drop delete the only copy of the app.
             if backup.exists() {
-                let _ = tmp_backup_dir.keep();
+                let _ = staging.backup.keep();
             }
             return Err(error.into());
         }
