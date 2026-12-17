@@ -3,7 +3,10 @@
 //! The install side effects go to a recording host; no installer runs.
 
 use accshift_app::lifecycle::process;
-use accshift_app::lifecycle::update_flow::{run_command, ApplyHost, CommandResult, UpdateCommand};
+use accshift_app::lifecycle::update_flow::{
+    classify_update_check_error, run_command, ApplyHost, CommandResult, UpdateCommand,
+    UpdateErrorCode,
+};
 use accshift_app::lifecycle::updater::{
     bundle_type, bundle_type_from_marker, escape_nsis_current_exe_arg, fallback_targets,
     installer_for_bundle_type, parse_manifest, updater_arch, updater_os, verify_signature,
@@ -683,13 +686,49 @@ fn a_failing_endpoint_falls_through_to_the_next_one() {
     assert!(check(both).unwrap().is_some());
     assert_eq!(broken.requests().len(), 1);
 
-    // Only failing statuses: no last error is kept, so the release is "not found".
+    // Only failing statuses: the last status is the error, not a bad manifest.
     let missing = Server::start(|_| (404, Vec::new()));
     let error = check(config(&missing, &key.pubkey(), "1.0.5", None)).unwrap_err();
+    assert!(error.to_string().contains("404"), "{error}");
     assert_eq!(
-        error.to_string(),
-        "Could not fetch a valid release JSON from the remote"
+        classify_update_check_error(Some(&error.to_string())),
+        UpdateErrorCode::CheckFailed
     );
+}
+
+/// A release host that answers 5xx, 403 or 429 is down or rate limiting:
+/// the check failed, the manifest is not invalid, and the log keeps the
+/// status.
+#[test]
+fn a_server_error_status_is_a_failed_check_with_its_status() {
+    let key = TestKey::new();
+    for status in [500u16, 403, 429] {
+        let server = Server::start(move |_| (status, b"busy".to_vec()));
+        let error = check(config(&server, &key.pubkey(), "1.0.5", None)).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(&status.to_string()), "{status}: {text}");
+        assert_eq!(
+            classify_update_check_error(Some(&text)),
+            UpdateErrorCode::CheckFailed,
+            "{status}: {text}"
+        );
+    }
+}
+
+/// A 200 whose body is not JSON, or JSON without a version, is a broken
+/// manifest.
+#[test]
+fn a_success_with_a_broken_body_is_an_invalid_manifest() {
+    let key = TestKey::new();
+    for body in [&b"<html>rate limited</html>"[..], &br#"{"notes":"x"}"#[..]] {
+        let server = Server::start(move |_| (200, body.to_vec()));
+        let error = check(config(&server, &key.pubkey(), "1.0.5", None)).unwrap_err();
+        assert_eq!(
+            classify_update_check_error(Some(&error.to_string())),
+            UpdateErrorCode::ManifestInvalid,
+            "{error}"
+        );
+    }
 }
 
 #[test]

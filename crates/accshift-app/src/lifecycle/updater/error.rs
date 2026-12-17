@@ -20,6 +20,10 @@ pub enum UpdaterError {
     /// Transparent `serde_json::Error`.
     Serialization(String),
     ReleaseNotFound,
+    /// The release host answered the check with a non-success status, kept
+    /// as its text (`503 Service Unavailable`): a failed check, not a bad
+    /// manifest.
+    CheckStatus(String),
     UnsupportedArch,
     UnsupportedOs,
     FailedToDetermineExtractPath,
@@ -58,6 +62,9 @@ impl fmt::Display for UpdaterError {
             | Self::Base64(text) => f.write_str(text),
             Self::ReleaseNotFound => {
                 f.write_str("Could not fetch a valid release JSON from the remote")
+            }
+            Self::CheckStatus(status) => {
+                write!(f, "Update check request failed with status: {status}")
             }
             Self::UnsupportedArch => f.write_str(
                 "Unsupported application architecture, expected one of `x86`, `x86_64`, `arm` or `aarch64`.",
