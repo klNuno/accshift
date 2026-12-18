@@ -185,6 +185,7 @@ impl AppModel {
         };
         if platform.is_some()
             && (self.menu_switch.is_some()
+                || self.updates.installing()
                 || b.personas.switching()
                 || b.accounts.loading.switching_platform().is_some())
         {
@@ -273,7 +274,8 @@ impl AppModel {
     /// switch runs; the outcome comes back from the loader. False when it
     /// did not start.
     pub(super) fn switch_account(&mut self, account: &PlatformAccount) -> bool {
-        if self.menu_switch.is_some() {
+        // An install may end the process at any time.
+        if self.menu_switch.is_some() || self.updates.installing() {
             return false;
         }
         let Some(b) = self.booted.as_mut() else {

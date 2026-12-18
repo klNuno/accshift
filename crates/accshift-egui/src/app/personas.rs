@@ -417,7 +417,10 @@ impl AppModel {
         let Some(b) = self.booted.as_ref() else {
             return true;
         };
-        if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
+        if b.secure.is_pin_locked()
+            || !b.stores.settings().personas_enabled
+            || self.updates.installing()
+        {
             return true;
         }
         if let Some(platform) = switching_platform(b)

@@ -1262,3 +1262,40 @@ fn the_capture_scrolls_the_tab_to_the_listening_row() {
     let scroll = app.settings_panel.as_ref().unwrap().scroll;
     assert!(scroll > 0.0, "the listening row stayed below the fold");
 }
+
+/// A switch left running on another tab holds back the install of a window
+/// hidden in the tray, and no switch starts once an install runs.
+#[test]
+fn an_unattended_install_and_a_switch_never_overlap() {
+    use super::super::updates::HIDDEN_INSTALL_DELAY;
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(&ctx, json!({}), "");
+    settle(&mut app, &ctx);
+    app.updates.ready_for_test();
+    app.updates.allow_unattended_for_test();
+    let mut held = super::held::HeldCommands::new(&mock);
+    held.hold("platform_switch_account");
+    assert!(app.switch_loaded_account(STEAM_OTHER));
+    app.apply_one(&ctx, Action::TabChange("riot".into()));
+
+    let long_ago = Instant::now()
+        .checked_sub(HIDDEN_INSTALL_DELAY + std::time::Duration::from_secs(1))
+        .expect("the machine has been up for a minute");
+    app.set_window_hidden(true, long_ago);
+    frame(&mut app, &ctx);
+    frame(&mut app, &ctx);
+    assert!(app.updates.ready(), "installed over a running switch");
+    app.install_update_on_quit();
+    assert!(app.updates.ready(), "quit installed over a running switch");
+
+    app.set_window_hidden(false, long_ago);
+    held.release("platform_switch_account");
+    settle(&mut app, &ctx);
+    app.install_update_on_quit();
+    assert!(
+        app.updates.installing(),
+        "the switch ended: the install runs"
+    );
+    app.apply_one(&ctx, Action::TabChange("steam".into()));
+    assert!(!app.switch_loaded_account(STEAM_OTHER));
+}

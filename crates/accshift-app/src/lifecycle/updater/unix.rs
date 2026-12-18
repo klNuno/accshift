@@ -272,12 +272,9 @@ pub fn install_files(
         return Err(UpdaterError::NeedsPrompt);
     }
     if need_authorization {
-        let apple_script = format!(
-            "do shell script \"{}\" with administrator privileges",
-            super::staging::admin_move_command(
-                &extract_path.display().to_string(),
-                &tmp_extract_dir.path().display().to_string(),
-            )
+        let apple_script = super::staging::admin_move_script(
+            &extract_path.display().to_string(),
+            &tmp_extract_dir.path().display().to_string(),
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let res = main_thread(Box::new(move || {

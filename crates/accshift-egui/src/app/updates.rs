@@ -407,7 +407,7 @@ impl AppModel {
             ctx.request_repaint_after(HIDDEN_INSTALL_DELAY - waited);
             return;
         }
-        if self.switching() || self.backup.holds_writes() {
+        if self.busy() || self.backup.holds_writes() {
             ctx.request_repaint_after(HIDDEN_INSTALL_RETRY);
             return;
         }
@@ -415,11 +415,26 @@ impl AppModel {
         self.apply_update_outputs(ctx, outputs);
     }
 
-    /// An account or persona switch runs: a relaunch would cut it mid-step.
+    /// An account or persona switch runs, on any tab or from a platform
+    /// menu: a relaunch would cut it mid-step.
     fn switching(&self) -> bool {
-        self.booted.as_ref().is_some_and(|b| {
-            b.accounts.loading.loader.switching_account_id().is_some() || b.personas.switching()
-        })
+        self.menu_switch.is_some()
+            || self.booted.as_ref().is_some_and(|b| {
+                b.accounts.loading.loader.switching_account_id().is_some()
+                    || b.accounts.loading.switching_platform().is_some()
+                    || b.personas.switching()
+            })
+    }
+
+    /// [`Self::switching`], a deep link under way or an account being
+    /// added: nobody asked for this install, so it waits for all of them.
+    fn busy(&self) -> bool {
+        self.switching()
+            || self.deep_links.controller.is_busy()
+            || self
+                .booted
+                .as_ref()
+                .is_some_and(|b| b.accounts.add_flow.is_active())
     }
 
     /// The app quits with a downloaded update: it installs on the way out,
@@ -427,7 +442,7 @@ impl AppModel {
     /// Not during a switch or while a backup holds the writes, and never a
     /// package that asks for a password.
     pub fn install_update_on_quit(&mut self) {
-        if !self.updates.unattended || self.switching() || self.backup.holds_writes() {
+        if !self.updates.unattended || self.busy() || self.backup.holds_writes() {
             return;
         }
         let Some((update, bytes)) = self.updates.flow.take_for_quit() else {

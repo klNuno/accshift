@@ -27,12 +27,28 @@ impl Staging {
 /// without an app.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn admin_move_command(app: &str, new: &str) -> String {
-    let old = format!("{app}.old");
+    let old = sh_quote(&format!("{app}.accshift-old"));
+    let app = sh_quote(app);
+    let new = sh_quote(new);
     format!(
-        "rm -rf '{old}' && mv -f '{app}' '{old}' && \
-         if mv -f '{new}' '{app}'; then rm -rf '{old}' || true; \
-         else mv -f '{old}' '{app}'; exit 1; fi"
+        "rm -rf {old} && mv -f {app} {old} && \
+         if mv -f {new} {app}; then rm -rf {old} || true; \
+         else rm -rf {app}; mv -f {old} {app}; exit 1; fi"
     )
+}
+
+/// `text` as one word of a POSIX shell.
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The AppleScript that runs [`admin_move_command`] as an admin.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn admin_move_script(app: &str, new: &str) -> String {
+    let command = admin_move_command(app, new)
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!("do shell script \"{command}\" with administrator privileges")
 }
 
 /// How the running app was moved aside.
@@ -345,6 +361,30 @@ mod tests {
         assert!(!run_admin_move(&app, &root.path().join("missing")));
         assert!(app.join("old").exists());
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    /// A quote in the install path stays inside its word, in the shell and
+    /// in the AppleScript string around it.
+    #[test]
+    #[cfg(unix)]
+    fn the_admin_move_takes_a_path_with_quotes() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("It's \"mine\"; touch pwned.app");
+        let new = root.path().join("staged");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        std::fs::write(new.join("new"), b"new").unwrap();
+
+        assert!(run_admin_move(&app, &new));
+        assert!(app.join("new").exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_admin_script_escapes_its_command() {
+        let script = admin_move_script("/Apps/a\"b\\c.app", "/tmp/new");
+        assert!(script.starts_with("do shell script \"rm -rf '/Apps/a\\\"b\\\\c.app.accshift-old'"));
+        assert!(script.ends_with("\" with administrator privileges"));
     }
 
     #[test]

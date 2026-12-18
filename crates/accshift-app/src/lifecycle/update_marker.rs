@@ -98,10 +98,28 @@ pub fn take(path: &Path, running: &str) -> Option<LastInstall> {
     }
 }
 
+/// The version whose install failed before this launch.
+static FAILED_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The version the last launch failed to install, once
+/// [`report_last_install`] read the marker: it installs again only on a
+/// click.
+pub fn failed_target() -> Option<&'static str> {
+    FAILED_TARGET.get().map(String::as_str)
+}
+
+/// Keeps `version` for [`failed_target`]. The first call of a launch wins.
+pub fn remember_failed_target(version: &str) {
+    let _ = FAILED_TARGET.set(version.to_string());
+}
+
 /// [`take`], then its telemetry. Called once per launch, after the
 /// telemetry queue started.
 pub fn report_last_install(backend: &dyn Backend, path: &Path, running: &str) {
     if let Some(last) = take(path, running) {
+        if let LastInstall::Failed { version } = &last {
+            remember_failed_target(version);
+        }
         let (stage, version, code) = last.track();
         track_update(
             backend,

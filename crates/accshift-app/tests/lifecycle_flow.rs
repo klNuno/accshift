@@ -1121,3 +1121,22 @@ fn relaunch_releases_the_instance_spawns_then_exits_and_never_exits_alone() {
     assert!(binary.is_file());
     assert_eq!(process::relaunch_program(&binary), binary);
 }
+
+/// A version whose install failed before this launch waits for the click:
+/// installing it again by itself would fail the same way at every launch.
+#[test]
+fn a_version_that_failed_to_install_waits_for_the_click() {
+    use accshift_app::lifecycle::update_marker;
+    let mut updater = AppUpdater::<FakeUpdate>::new(false);
+    updater.start();
+    updater.on_check_result(Ok(Some(FakeUpdate("9.9.9"))));
+    updater.on_download_result(Ok(vec![1]));
+    assert!(updater.can_apply_unattended());
+
+    update_marker::remember_failed_target("9.9.9");
+    assert!(!updater.can_apply_unattended());
+    assert!(updater.apply_hidden().is_empty());
+    assert!(updater.take_for_quit().is_none());
+    // The button still installs it.
+    assert!(!updater.apply().is_empty());
+}
