@@ -104,6 +104,8 @@ impl Runner {
         let mut raised = true;
         if let Some(live) = &mut self.live {
             live.window.set_visible(true);
+            // Each stay in the tray waits its own minute before an install.
+            live.shell.set_window_hidden(false, Instant::now());
             if live.window.is_minimized() == Some(true) {
                 live.window.set_minimized(false);
             }

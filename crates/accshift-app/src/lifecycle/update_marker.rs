@@ -84,10 +84,9 @@ impl LastInstall {
 pub fn take(path: &Path, running: &str) -> Option<LastInstall> {
     let text = std::fs::read_to_string(path).ok();
     clear(path);
-    let text = text?;
+    let marker: Marker = serde_json::from_str(&text?).ok()?;
     // Any install since the failure settles it; only a new failure stays.
     let _ = std::fs::remove_file(failed_path(path));
-    let marker: Marker = serde_json::from_str(&text).ok()?;
     if running == marker.target {
         Some(LastInstall::Applied {
             version: marker.target,

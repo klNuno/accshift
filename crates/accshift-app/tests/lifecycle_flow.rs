@@ -1144,6 +1144,14 @@ fn a_failed_version_is_remembered_until_an_install_goes_through() {
         Some("1.2.0")
     );
 
+    // A marker cut short tells nothing.
+    std::fs::write(&marker, b"{").unwrap();
+    assert!(update_marker::take(&marker, "1.0.5").is_none());
+    assert_eq!(
+        update_marker::failed_target(&marker).as_deref(),
+        Some("1.2.0")
+    );
+
     // The click installed it.
     update_marker::write(&marker, "1.0.5", "1.2.0").unwrap();
     assert!(update_marker::take(&marker, "1.2.0").is_some());
