@@ -428,11 +428,9 @@ impl<P: PendingUpdate> AppUpdater<P> {
     }
 
     /// True when the downloaded update may install without a click: ready,
-    /// and no install of it failed, in this launch or right before it.
+    /// and no such install failed this launch.
     pub fn can_apply_unattended(&self) -> bool {
-        self.state == UpdateState::Ready
-            && !self.unattended_off
-            && super::update_marker::failed_target() != Some(self.version.as_str())
+        self.state == UpdateState::Ready && !self.unattended_off
     }
 
     /// [`Self::apply`] for an app hidden in the tray: nothing is shown and

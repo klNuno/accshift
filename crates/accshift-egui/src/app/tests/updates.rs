@@ -220,3 +220,32 @@ fn quitting_installs_the_downloaded_update() {
     app.install_update_on_quit();
     assert!(app.updates.installing());
 }
+
+/// A version an earlier launch failed to install waits for the click,
+/// hidden or on quit.
+#[test]
+fn a_version_that_failed_to_install_waits_for_the_click() {
+    use super::super::updates::HIDDEN_INSTALL_DELAY;
+    use accshift_app::lifecycle::update_marker;
+    let dir = std::env::temp_dir().join(format!("accshift-egui-failed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let marker = update_marker::path_in(&dir);
+    let ctx = Context::default();
+    let mut app = about_app(&ctx);
+    app.updates.ready_for_test();
+    app.updates.allow_unattended_for_test();
+    let target = app.updates.target_for_test();
+    update_marker::write(&marker, "0.0.1", &target).unwrap();
+    assert!(update_marker::take(&marker, "0.0.1").is_some());
+    app.updates.marker_for_test(marker);
+
+    let long_ago = Instant::now()
+        .checked_sub(HIDDEN_INSTALL_DELAY + std::time::Duration::from_secs(1))
+        .expect("the machine has been up for a minute");
+    app.set_window_hidden(true, long_ago);
+    frame(&mut app, &ctx);
+    assert!(app.updates.ready());
+    app.install_update_on_quit();
+    assert!(app.updates.ready());
+    let _ = std::fs::remove_dir_all(&dir);
+}

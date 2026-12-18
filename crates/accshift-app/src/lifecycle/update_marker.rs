@@ -84,12 +84,16 @@ impl LastInstall {
 pub fn take(path: &Path, running: &str) -> Option<LastInstall> {
     let text = std::fs::read_to_string(path).ok();
     clear(path);
-    let marker: Marker = serde_json::from_str(&text?).ok()?;
+    let text = text?;
+    // Any install since the failure settles it; only a new failure stays.
+    let _ = std::fs::remove_file(failed_path(path));
+    let marker: Marker = serde_json::from_str(&text).ok()?;
     if running == marker.target {
         Some(LastInstall::Applied {
             version: marker.target,
         })
     } else if running == marker.from {
+        let _ = std::fs::write(failed_path(path), &marker.target);
         Some(LastInstall::Failed {
             version: marker.target,
         })
@@ -98,28 +102,23 @@ pub fn take(path: &Path, running: &str) -> Option<LastInstall> {
     }
 }
 
-/// The version whose install failed before this launch.
-static FAILED_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// The version the last launch failed to install, once
-/// [`report_last_install`] read the marker: it installs again only on a
-/// click.
-pub fn failed_target() -> Option<&'static str> {
-    FAILED_TARGET.get().map(String::as_str)
+/// Beside the marker at `marker`: the version whose install failed.
+fn failed_path(marker: &Path) -> PathBuf {
+    marker.with_file_name("update-failed-target")
 }
 
-/// Keeps `version` for [`failed_target`]. The first call of a launch wins.
-pub fn remember_failed_target(version: &str) {
-    let _ = FAILED_TARGET.set(version.to_string());
+/// The version an earlier launch failed to install: it installs again only
+/// on a click, launch after launch, until an install goes through.
+pub fn failed_target(marker: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(failed_path(marker)).ok()?;
+    let version = text.trim();
+    (!version.is_empty()).then(|| version.to_string())
 }
 
 /// [`take`], then its telemetry. Called once per launch, after the
 /// telemetry queue started.
 pub fn report_last_install(backend: &dyn Backend, path: &Path, running: &str) {
     if let Some(last) = take(path, running) {
-        if let LastInstall::Failed { version } = &last {
-            remember_failed_target(version);
-        }
         let (stage, version, code) = last.track();
         track_update(
             backend,

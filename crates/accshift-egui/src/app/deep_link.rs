@@ -51,6 +51,12 @@ pub(super) struct DeepLinks {
 }
 
 impl DeepLinks {
+    /// A link is being handled, or its answer to the Stream Deck is still
+    /// waiting on the Steam check.
+    pub(super) fn busy(&self) -> bool {
+        self.controller.is_busy() || self.verification.is_some()
+    }
+
     /// The controller, started.
     pub(super) fn started() -> Self {
         let mut links = Self::default();

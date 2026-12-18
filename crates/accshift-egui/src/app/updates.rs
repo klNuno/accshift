@@ -360,8 +360,18 @@ impl AppModel {
                     }
                 }
                 Err(TryRecvError::Empty) => {}
-                // The thread panicked: nothing will answer.
-                Err(TryRecvError::Disconnected) => self.updates.running = None,
+                // The thread panicked: nothing will answer. An install
+                // left as running would hold every switch back.
+                Err(TryRecvError::Disconnected) => {
+                    self.updates.running = None;
+                    if self.updates.installing() {
+                        let outputs = self
+                            .updates
+                            .flow
+                            .on_install_result(Err("the install stopped".into()));
+                        self.apply_update_outputs(ctx, outputs);
+                    }
+                }
             }
         }
         if let Some(due) = self.updates.due {
@@ -411,6 +421,9 @@ impl AppModel {
             ctx.request_repaint_after(HIDDEN_INSTALL_RETRY);
             return;
         }
+        if self.updates.failed_before() {
+            return;
+        }
         let outputs = self.updates.flow.apply_hidden();
         self.apply_update_outputs(ctx, outputs);
     }
@@ -430,7 +443,7 @@ impl AppModel {
     /// added: nobody asked for this install, so it waits for all of them.
     fn busy(&self) -> bool {
         self.switching()
-            || self.deep_links.controller.is_busy()
+            || self.deep_links.busy()
             || self
                 .booted
                 .as_ref()
@@ -442,7 +455,11 @@ impl AppModel {
     /// Not during a switch or while a backup holds the writes, and never a
     /// package that asks for a password.
     pub fn install_update_on_quit(&mut self) {
-        if !self.updates.unattended || self.busy() || self.backup.holds_writes() {
+        if !self.updates.unattended
+            || self.busy()
+            || self.backup.holds_writes()
+            || self.updates.failed_before()
+        {
             return;
         }
         let Some((update, bytes)) = self.updates.flow.take_for_quit() else {
@@ -567,6 +584,15 @@ impl AppModel {
 }
 
 impl Updates {
+    /// An earlier launch failed to install this very version: it waits for
+    /// the click instead of failing the same way at every launch.
+    fn failed_before(&self) -> bool {
+        self.marker
+            .as_deref()
+            .and_then(accshift_app::lifecycle::update_marker::failed_target)
+            .is_some_and(|version| version == self.flow.version())
+    }
+
     /// An install is under way: its relaunch may end the process at any
     /// time, so no backup starts.
     pub(super) fn installing(&self) -> bool {
@@ -625,8 +651,21 @@ impl Updates {
         self.flow.state() == update_flow::UpdateState::Ready
     }
 
+    /// The version of the downloaded update.
+    #[cfg(test)]
+    pub(super) fn target_for_test(&self) -> String {
+        self.flow.version().to_string()
+    }
+
+    /// An install leaves its marker at `marker`.
+    #[cfg(test)]
+    pub(super) fn marker_for_test(&mut self, marker: PathBuf) {
+        self.marker = Some(marker);
+    }
+
     /// This run installs with nobody there, as a release run of an
     /// installer or an AppImage does.
+    #[cfg(test)]
     pub(super) fn allow_unattended_for_test(&mut self) {
         self.unattended = true;
     }

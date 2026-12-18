@@ -1122,21 +1122,30 @@ fn relaunch_releases_the_instance_spawns_then_exits_and_never_exits_alone() {
     assert_eq!(process::relaunch_program(&binary), binary);
 }
 
-/// A version whose install failed before this launch waits for the click:
-/// installing it again by itself would fail the same way at every launch.
+/// A version whose install failed is remembered launch after launch, until
+/// an install goes through.
 #[test]
-fn a_version_that_failed_to_install_waits_for_the_click() {
-    use accshift_app::lifecycle::update_marker;
-    let mut updater = AppUpdater::<FakeUpdate>::new(false);
-    updater.start();
-    updater.on_check_result(Ok(Some(FakeUpdate("9.9.9"))));
-    updater.on_download_result(Ok(vec![1]));
-    assert!(updater.can_apply_unattended());
+fn a_failed_version_is_remembered_until_an_install_goes_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = update_marker::path_in(dir.path());
+    assert_eq!(update_marker::failed_target(&marker), None);
 
-    update_marker::remember_failed_target("9.9.9");
-    assert!(!updater.can_apply_unattended());
-    assert!(updater.apply_hidden().is_empty());
-    assert!(updater.take_for_quit().is_none());
-    // The button still installs it.
-    assert!(!updater.apply().is_empty());
+    update_marker::write(&marker, "1.0.5", "1.2.0").unwrap();
+    assert!(update_marker::take(&marker, "1.0.5").is_some());
+    assert_eq!(
+        update_marker::failed_target(&marker).as_deref(),
+        Some("1.2.0")
+    );
+    // The launches after it leave no marker and still know.
+    assert!(update_marker::take(&marker, "1.0.5").is_none());
+    assert!(update_marker::take(&marker, "1.0.5").is_none());
+    assert_eq!(
+        update_marker::failed_target(&marker).as_deref(),
+        Some("1.2.0")
+    );
+
+    // The click installed it.
+    update_marker::write(&marker, "1.0.5", "1.2.0").unwrap();
+    assert!(update_marker::take(&marker, "1.2.0").is_some());
+    assert_eq!(update_marker::failed_target(&marker), None);
 }
