@@ -18,6 +18,7 @@
 //! offset, `translate(-50%, -50%)` included, lands on a whole device pixel.
 
 use egui::accesskit::Role;
+use egui::emath::TSTransform;
 use egui::{
     pos2, vec2, Color32, FontId, Id, LayerId, Order, PointerButton, Rect, Response, Sense, Ui,
     WidgetInfo,
@@ -33,7 +34,7 @@ use crate::app::vars::Vars;
 use crate::app::Action;
 use crate::icons;
 use crate::theme::Rgba;
-use crate::ui::anim::{self, Timing, Transition};
+use crate::ui::anim::{self, Animation, Keyframes, Timing, Transition};
 use crate::ui::paint::{Border, BoxShadow, BoxStyle, Corners, Transform};
 use crate::ui::snap;
 
@@ -55,6 +56,15 @@ pub fn height(os: RuntimeOs) -> f32 {
 const T120: Transition = Transition::new(0.12, Timing::EASE_OUT);
 /// `.tab-wrap:hover .tab-tooltip { transition-delay: 300ms }`.
 const TOOLTIP_IN: Transition = Transition::new(0.12, Timing::EASE_OUT).with_delay(0.3);
+
+/// The update button's entrance, played once when it first shows: it pops
+/// in past its size and settles.
+const UPDATE_POP: Animation = Animation::new(0.32, Timing::cubic_bezier(0.34, 1.56, 0.64, 1.0));
+const UPDATE_FADE: Animation = Animation::new(0.16, Timing::EASE_OUT);
+/// Then one ring leaves its border and fades out.
+const UPDATE_RING: Animation = Animation::new(0.7, Timing::EASE_OUT).with_delay(0.24);
+/// How far the ring travels from the border.
+const UPDATE_RING_REACH: f32 = 4.0;
 
 /// The update call to action.
 #[derive(Clone, Debug)]
@@ -650,22 +660,44 @@ fn update_button(ui: &mut Ui, rect: Rect, cta: &UpdateCta, props: &TitleBarProps
     };
     let bg = anim::transition(&ctx, id.with("bg"), bg, &T120);
     let opacity = anim::transition(&ctx, id.with("op"), if enabled { 1.0 } else { 0.6 }, &T120);
-    let mut painter = ui.painter().clone();
-    painter.multiply_opacity(opacity);
-    BoxStyle {
-        background: bg,
-        radius: Corners::all(999.0),
-        border: Border::all(1.0, v.fg.mix(0.25, v.border)),
-        ..BoxStyle::default()
+    // The entrance: every value rests at 1 once played, and at once when
+    // animations are off.
+    let ramp = Keyframes::from_to(0.0f32, 1.0);
+    let pop = anim::animate(&ctx, id.with("pop"), &ramp, &UPDATE_POP, 1.0);
+    let fade = anim::animate(&ctx, id.with("fade"), &ramp, &UPDATE_FADE, 1.0);
+    let ring = anim::animate(&ctx, id.with("ring"), &ramp, &UPDATE_RING, 1.0);
+    if ring < 1.0 {
+        let mut halo = ui.painter().clone();
+        halo.multiply_opacity(0.5 * (1.0 - ring));
+        BoxStyle {
+            radius: Corners::all(999.0),
+            border: Border::all(1.0, v.fg),
+            ..BoxStyle::default()
+        }
+        .paint(&halo, rect.expand(UPDATE_RING_REACH * ring));
     }
-    .paint(&painter, rect);
-    let font = FontId::new(11.0, semibold());
-    let galley = painter.layout_no_wrap(cta.label.to_owned(), font, v.fg.to_color32());
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        v.fg.to_color32(),
-    );
+    let centre = rect.center().to_vec2();
+    let transform = TSTransform::from_translation(centre)
+        * TSTransform::from_scaling(0.8 + 0.2 * pop)
+        * TSTransform::from_translation(-centre);
+    ui.with_visual_transform(transform, |ui| {
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(opacity * fade);
+        BoxStyle {
+            background: bg,
+            radius: Corners::all(999.0),
+            border: Border::all(1.0, v.fg.mix(0.25, v.border)),
+            ..BoxStyle::default()
+        }
+        .paint(&painter, rect);
+        let font = FontId::new(11.0, semibold());
+        let galley = painter.layout_no_wrap(cta.label.to_owned(), font, v.fg.to_color32());
+        painter.galley(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            v.fg.to_color32(),
+        );
+    });
     enabled && response.clicked()
 }
 
