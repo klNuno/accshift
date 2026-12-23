@@ -196,6 +196,34 @@ fn a_capture_without_a_session_never_takes_the_place_of_the_previous_one() {
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
+// Regression: one item left behind by a sign-out counted as a whole session,
+// and the kept one went after it.
+#[test]
+fn what_a_sign_out_leaves_never_takes_the_place_of_the_previous_one() {
+    let _config = config_guard();
+    let (service, ctx, live) = setup("previous-partial");
+    let kept = |ctx: &TempCtx| {
+        let latest = service.snapshot_root(ctx, ANNA).unwrap();
+        let file = latest.join(PREVIOUS_CAPTURE_DIR).join("session.json");
+        read_decrypted_bytes(&file).map(|data| String::from_utf8(data).unwrap())
+    };
+    add(&service, &ctx, &live, ANNA, "anna");
+    let sign_out_halfway = || fs::remove_file(live.join("session.json")).unwrap();
+
+    sign_out_halfway();
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert_eq!(kept(&ctx).as_deref(), Ok("anna"));
+
+    seed_live_session(&live, b"boris");
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+
+    sign_out_halfway();
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert_eq!(kept(&ctx).as_deref(), Ok("anna"));
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
 #[test]
 fn a_capture_without_a_session_is_not_a_previous_session() {
     let _config = config_guard();

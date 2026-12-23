@@ -69,12 +69,13 @@ impl DescriptorService {
                 })
             };
             // A signed-out launcher has no session to put in exchange for one
-            // that is already kept.
-            let has_room = || {
-                holds_session(state, staged)
-                    || !holds_session(state, &cache_dir.join(PREVIOUS_CAPTURE_DIR))
+            // that is already kept, and what it left behind takes no one's
+            // place either.
+            let replaceable = || {
+                let kept = session_size(state, &cache_dir.join(PREVIOUS_CAPTURE_DIR));
+                session_size(state, staged) >= kept && session_size(state, &cache_dir) >= kept
             };
-            if replaces_previous && holds_session(state, &cache_dir) && changed() && has_room() {
+            if replaces_previous && holds_session(state, &cache_dir) && changed() && replaceable() {
                 for item in StateItem::all(&runtime.profile.state) {
                     let name = item.snapshot();
                     snapshot_crypto::duplicate_snapshot(&cache_dir.join(name), &kept.join(name))?;
@@ -538,9 +539,15 @@ pub(super) fn session_items(state: &State) -> Vec<StateItem<'_>> {
 
 /// Whether a capture holds a session.
 fn holds_session(state: &State, capture: &Path) -> bool {
+    session_size(state, capture) > 0
+}
+
+/// How many of the session's items a capture holds. A sign-out may leave some.
+fn session_size(state: &State, capture: &Path) -> usize {
     session_items(state)
         .iter()
-        .any(|item| path_has_content(&capture.join(item.snapshot()), true))
+        .filter(|item| path_has_content(&capture.join(item.snapshot()), true))
+        .count()
 }
 
 /// Builds an account's folder with its two captures the other way round, next
@@ -559,6 +566,9 @@ fn stage_swap(cache_dir: &Path) -> Result<RestoreStep, String> {
         &staging.join(PREVIOUS_CAPTURE_DIR),
         &[PREVIOUS_CAPTURE_DIR],
     )?;
+    // The originals go as soon as the swap is done, and nothing else holds
+    // these two sessions: a power cut must not find the copies unwritten.
+    snapshot_crypto::flush_files(&staging)?;
     Ok(RestoreStep::Dir {
         staging,
         live: cache_dir.to_path_buf(),

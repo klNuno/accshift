@@ -179,6 +179,17 @@ fn files_under(item: &Path) -> std::io::Result<BTreeMap<PathBuf, PathBuf>> {
     Ok(out)
 }
 
+/// Writes every file under `dir` through to the disk.
+pub fn flush_files(dir: &Path) -> Result<(), String> {
+    let flush = |path: &PathBuf| {
+        let file = fs::OpenOptions::new().write(true).open(path)?;
+        file.sync_all()
+    };
+    files_under(dir)
+        .and_then(|files| files.values().try_for_each(flush))
+        .map_err(|e| format!("Could not write {} to disk: {e}", dir.display()))
+}
+
 fn discard_dir(dir: &Path) {
     free_dir_secrets(dir);
     let _ = fs::remove_dir_all(dir);
