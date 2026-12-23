@@ -3,7 +3,7 @@
 //! goes on top. A task returns a [`TaskOutcome`], the effects the UI applies
 //! on its thread in order.
 
-use super::PlatformTask;
+use super::{ConfirmRequest, PlatformTask};
 use crate::error::BackendError;
 use crate::stores::DefaultGame;
 use crate::text::Text;
@@ -15,6 +15,8 @@ pub enum TaskEffect {
     Toast(Text),
     /// Reload the accounts.
     RefreshAccounts,
+    /// Open the confirm dialog of the task's second step.
+    OpenConfirm(Box<ConfirmRequest>),
     /// Remove the account of this platform from the app: its card when
     /// its tab shows, its folder placement and its shortcut. The task may
     /// finish after the user moved to another tab.

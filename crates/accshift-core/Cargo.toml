@@ -30,6 +30,8 @@ rfd = "0.18"
 dirs = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+# The payload of the Riot client's ID token.
+base64 = "0.23"
 winreg = { workspace = true }
 windows-sys = { workspace = true }
 

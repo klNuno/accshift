@@ -11,7 +11,7 @@ use accshift_app::actions::dialogs::{finish_rename_account, rename_account_block
 use accshift_app::actions::toasts::AddToastOptions;
 use accshift_app::actions::{card_actions, load_options, toasts, AppEffect};
 use accshift_app::jobs::{Pending, Poll};
-use accshift_app::menu::{PlatformTask, TaskEffect};
+use accshift_app::menu::{PlatformTask, TaskEffect, TaskOutcome};
 use accshift_app::platform_add_flow::{AddFlowEvent, SetupChipAction};
 use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
@@ -20,6 +20,15 @@ use egui::Context;
 use super::running_game::Held;
 use super::{Action, AppModel};
 use crate::ui::components::controls::field_menu;
+
+/// A menu task that closes and opens a launcher, on the job pool.
+pub(super) struct MenuSwitch {
+    /// The launcher's platform, as a toast names it.
+    pub(super) platform: &'static str,
+    /// The account whose card shows the task running, if it has one.
+    pub(super) account_id: Option<String>,
+    job: Pending<TaskOutcome>,
+}
 
 /// Takes the finished jobs out of `jobs`, their results in order.
 fn take_finished<T>(jobs: &mut Vec<Pending<T>>) -> Vec<T> {
@@ -187,7 +196,9 @@ impl AppModel {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
             | PlatformTask::SteamRunGame { .. } => Some("Steam"),
-            PlatformTask::RiotRunGame { .. } => Some("Riot Games"),
+            PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => {
+                Some("Riot Games")
+            }
             _ => None,
         };
         if platform.is_some()
@@ -195,14 +206,26 @@ impl AppModel {
                 || b.personas.switching()
                 || b.accounts.loading.switching_platform().is_some())
         {
+            // Its menu entry promises a dialog: say why none comes.
+            if matches!(task, PlatformTask::RiotOpenClient { .. }) {
+                self.toast_switch_busy();
+            }
             return false;
         }
+        let account_id = match &task {
+            PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
+            _ => None,
+        };
         let settings = b.stores.settings().clone();
         let job = self
             .jobs
             .run(move |backend| adapter.run_task(&task, backend, &settings, &close_game));
         if let Some(platform) = platform {
-            self.menu_switch = Some((platform, job));
+            self.menu_switch = Some(MenuSwitch {
+                platform,
+                account_id,
+                job,
+            });
         } else {
             self.task_jobs.push(job);
         }
@@ -228,9 +251,9 @@ impl AppModel {
     /// order it reported them.
     pub(super) fn pump_tasks(&mut self, ctx: &Context) {
         let mut outcomes = take_finished(&mut self.task_jobs);
-        if let Some((platform, mut job)) = self.menu_switch.take() {
-            match job.poll() {
-                Poll::Waiting => self.menu_switch = Some((platform, job)),
+        if let Some(mut switch) = self.menu_switch.take() {
+            match switch.job.poll() {
+                Poll::Waiting => self.menu_switch = Some(switch),
                 Poll::Ready(outcome) => outcomes.push(outcome),
                 Poll::Gone => {}
             }
@@ -253,6 +276,10 @@ impl AppModel {
             }
             TaskEffect::RefreshAccounts => {
                 self.load_accounts(load_options(true, false, false, false));
+            }
+            TaskEffect::OpenConfirm(request) => {
+                let effects = self.dialogs.open_task_confirm(&request);
+                self.apply_effects(ctx, effects);
             }
             TaskEffect::RemoveAccount {
                 platform_id,

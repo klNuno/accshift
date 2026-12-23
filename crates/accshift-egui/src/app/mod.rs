@@ -304,7 +304,7 @@ pub struct AppModel {
     /// Menu tasks and account renames on the job pool.
     task_jobs: Vec<Pending<TaskOutcome>>,
     /// A menu switch owns the same launchers as a grid or persona switch.
-    menu_switch: Option<(&'static str, Pending<TaskOutcome>)>,
+    menu_switch: Option<effects::MenuSwitch>,
     /// The switch a running Steam game held back, while its confirm shows.
     running_game: running_game::Pending,
     rename_jobs: Vec<Pending<BackendResult<()>>>,

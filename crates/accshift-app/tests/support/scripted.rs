@@ -637,9 +637,12 @@ impl Backend for Scripted {
         self.inner.riot_capture_profile(profile_id)
     }
 
-    fn riot_open_client(&self) -> BackendResult<()> {
-        self.record("riot_open_client", String::new());
-        self.inner.riot_open_client()
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()> {
+        self.record("riot_open_client", profile_id.to_string());
+        if let Some(answer) = self.next("riot_open_client") {
+            return answer;
+        }
+        self.inner.riot_open_client(profile_id)
     }
 
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {

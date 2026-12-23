@@ -540,6 +540,11 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
             .unwrap_err();
         assert_eq!(error.message, PIN_LOCKED_MESSAGE);
         assert!(error.is_pin_locked());
+        // Both halves of a reconnect: the client opened, then the capture.
+        let error = real.riot_open_client("profile").unwrap_err();
+        assert_eq!(error.message, PIN_LOCKED_MESSAGE);
+        let error = real.riot_reconnect_profile("profile").unwrap_err();
+        assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     }
 }
 
@@ -616,6 +621,18 @@ fn riot_and_roblox_check_their_arguments_first() {
             .message,
         "Riot profile not found"
     );
+    // Opening the client to sign in names its profile before the client is
+    // looked for.
+    assert_eq!(
+        real.riot_open_client(" padded").unwrap_err().message,
+        "Invalid Riot profile id"
+    );
+    assert_eq!(
+        real.riot_open_client("unknown-profile")
+            .unwrap_err()
+            .message,
+        "Riot profile not found"
+    );
     // The game launch checks its id, its product and the profile before it
     // looks at the install or a process.
     assert_eq!(
@@ -664,6 +681,14 @@ fn riot_and_roblox_are_not_registered_off_windows() {
     assert_eq!(
         real.riot_capture_profile("p").unwrap_err().message,
         "Command riot_capture_profile not found"
+    );
+    assert_eq!(
+        real.riot_open_client("p").unwrap_err().message,
+        "Command riot_open_client not found"
+    );
+    assert_eq!(
+        real.riot_reconnect_profile("p").unwrap_err().message,
+        "Command riot_reconnect_profile not found"
     );
     assert_eq!(
         real.riot_get_installed_games().unwrap_err().message,

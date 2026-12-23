@@ -146,9 +146,9 @@ impl MockBackend {
                 self.switch(&platform, arg_str(args, &["accountId"]))?;
                 Value::Null
             }
-            // The switch with a game: the same PIN gate, delay and current
-            // profile; no game starts.
-            "riot_switch_profile_and_launch_game" => {
+            // The switch with a game and the login screen of a reconnect: the
+            // same PIN gate, delay and current profile; nothing starts.
+            "riot_switch_profile_and_launch_game" | "riot_open_client" => {
                 self.switch("riot", arg_str(args, &["profileId"]))?;
                 Value::Null
             }

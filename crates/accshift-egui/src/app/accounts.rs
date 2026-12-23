@@ -173,6 +173,8 @@ pub struct Accounts {
     /// The selected ids while the bulk edit mode is open: the cards
     /// turn accent when selected and switch on one click.
     pub bulk_selection: Option<BTreeSet<String>>,
+    /// The account whose Reconnect is closing and opening its launcher.
+    pub busy_account: Option<String>,
     /// The card being pressed or dragged.
     pub drag: DragManager,
     /// The ids of the dragged card's list as last rendered.
@@ -250,6 +252,7 @@ impl Accounts {
             cs2: Cs2Cards::default(),
             tour: None,
             bulk_selection: None,
+            busy_account: None,
             drag: DragManager::default(),
             drag_order: Vec::new(),
             add_flow: PlatformAddFlow::new(),
@@ -635,6 +638,7 @@ impl Accounts {
             active_tab: tab,
             pending_setup_account: self.setup.as_ref().map(|(account, _)| account),
             bulk_selection: self.bulk_selection.as_ref(),
+            busy_account: self.busy_account.as_deref(),
             drag_item: self.drag.drag_item(),
             collapsed_sections: self.pipeline.collapsed_sections(),
         };

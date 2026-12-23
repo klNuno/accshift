@@ -428,6 +428,40 @@ impl AppModel {
         }
     }
 
+    /// The platform of the running switch: a grid, menu or persona one.
+    fn busy_platform(&self) -> Option<String> {
+        let b = self.booted.as_ref()?;
+        if let Some(platform) = self.switch_platform() {
+            return Some(platform);
+        }
+        let id = b.personas.switching_persona_id()?;
+        let persona = b.personas.personas().iter().find(|p| p.id == id)?;
+        let platform_id = &persona.assignments.first()?.platform_id;
+        let def = b.accounts.registry.definition(platform_id);
+        Some(def.map_or_else(|| platform_id.clone(), |def| def.name.clone()))
+    }
+
+    /// [`Self::busy_platform`] without the persona switches.
+    fn switch_platform(&self) -> Option<String> {
+        switching_platform(self.booted.as_ref()?)
+            .or_else(|| self.menu_switch.as_ref().map(|switch| switch.platform))
+            .map(str::to_string)
+    }
+
+    /// Says which platform's switch refused a new one.
+    pub(super) fn toast_switch_busy(&mut self) {
+        let Some(platform) = self.busy_platform() else {
+            return;
+        };
+        self.toasts.push(
+            Toast::new(
+                Text::with("personas.switchBusy", [("platform", platform)]),
+                ToastKind::Info,
+            ),
+            std::time::Instant::now(),
+        );
+    }
+
     fn persona_blocked(&mut self) -> bool {
         let Some(b) = self.booted.as_ref() else {
             return true;
@@ -435,19 +469,12 @@ impl AppModel {
         if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
             return true;
         }
-        if let Some(platform) = switching_platform(b)
-            .or_else(|| self.menu_switch.as_ref().map(|(platform, _)| *platform))
-        {
-            self.toasts.push(
-                Toast::new(
-                    Text::with("personas.switchBusy", [("platform", platform)]),
-                    ToastKind::Info,
-                ),
-                std::time::Instant::now(),
-            );
+        let persona_switching = b.personas.switching();
+        if self.switch_platform().is_some() {
+            self.toast_switch_busy();
             return true;
         }
-        b.personas.switching()
+        persona_switching
     }
 
     fn persona_plan(&self, persona: Persona) -> Option<PersonaPlan> {

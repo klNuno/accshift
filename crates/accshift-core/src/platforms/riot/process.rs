@@ -222,6 +222,9 @@ pub(super) enum CloseError {
     /// A quit was asked or a kill tried, or a step after the close failed.
     /// The caller relaunches the client so it is never left closed.
     AfterClose(String),
+    /// Like [`Self::AfterClose`], but the live session was cleared, maybe
+    /// only in part: it is no longer the one of the profile that was current.
+    AfterClear(String),
 }
 
 impl CloseError {
@@ -233,7 +236,9 @@ impl CloseError {
 impl From<CloseError> for String {
     fn from(error: CloseError) -> Self {
         match error {
-            CloseError::Refused(message) | CloseError::AfterClose(message) => message,
+            CloseError::Refused(message)
+            | CloseError::AfterClose(message)
+            | CloseError::AfterClear(message) => message,
         }
     }
 }
