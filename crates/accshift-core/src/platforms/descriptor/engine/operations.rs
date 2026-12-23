@@ -271,10 +271,12 @@ impl DescriptorService {
         let tracked = live
             .as_ref()
             .and_then(|found| self.tracked_account(app, &runtime, &cfg, &found.id));
-        let listed_under_another_id = live
-            .as_ref()
-            .filter(|found| tracked.as_ref().is_some_and(|id| *id != found.id))
-            .map(|found| found.id.clone());
+        let listed_under_another_id = stored
+            .iter()
+            .filter(|id| is_minted_id(id))
+            .filter_map(|id| self.captured_identity(app, &runtime, id))
+            .filter(|id| !stored.contains(id))
+            .collect();
 
         self.still_on(start)?;
         if runtime.profile.setup.adopt_signed_in {
@@ -444,7 +446,7 @@ impl DescriptorService {
         // another sign-in. A log may still name the account that left.
         let session_named = cleared && live.is_some();
         let found = live.filter(|found| {
-            job.listed_under_another_id.as_ref() != Some(&found.id)
+            !job.listed_under_another_id.contains(&found.id)
                 && (!job.known_account_ids.contains(&found.id)
                     || cleared && !self.snapshot_has_content(app, &found.id))
         });
