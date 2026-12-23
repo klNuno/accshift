@@ -219,6 +219,33 @@ fn a_dropped_waiting_link_answers_that_it_did_not_switch() {
 }
 
 #[test]
+fn a_shortcut_that_waited_for_nothing_says_so() {
+    // Regression: only a deck was told, and the shortcut looked dead.
+    let dropped = "toast.deepLinkDropped".to_string();
+    for lock in [false, true] {
+        let ctx = Context::default();
+        let app = fixture(&ctx);
+        let (mut app, mut held) = add_being_cancelled(&ctx, app);
+        shortcut(&mut app, "steam", OTHER);
+        pump::until(&mut app, &ctx, frame, |app| app.link_waits_for_add());
+        assert!(!toast_keys(&app).contains(&dropped));
+        if lock {
+            let b = app.booted.as_mut().unwrap();
+            b.secure.handle_backend_locked();
+        } else {
+            app.apply_one(&ctx, Action::TabChange("roblox".into()));
+        }
+        frames(&mut app, &ctx);
+        // The lock screen answers by itself, and names nobody.
+        assert_eq!(toast_keys(&app).contains(&dropped), !lock);
+        assert!(!app.deep_links.controller.is_busy());
+        held.release("platform_cancel_setup");
+        frames(&mut app, &ctx);
+        assert_eq!(app.mock.as_ref().unwrap().seen(SWITCH), 0);
+    }
+}
+
+#[test]
 fn a_card_clicked_over_a_waiting_link_answers_the_link() {
     use accshift_app::lifecycle::deep_link::DeckResult;
     let ctx = Context::default();

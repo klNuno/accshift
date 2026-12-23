@@ -411,6 +411,7 @@
   "toast.deepLinkPlatformDisabled": "{platform} está desactivado en Configuración",
   "toast.deepLinkAccountNotFound": "Ninguna cuenta de {platform} coincide con \"{account}\"",
   "toast.deepLinkSwitched": "Cambio a {account} en {platform} completado",
+  "toast.deepLinkDropped": "No se cambió a {account} en {platform}",
   "toast.deckSteamStarted": "Steam abierto para {account}. Comprobando el inicio de sesión.",
   "toast.deckSteamConfirmed": "Inicio de sesión en Steam confirmado para {account}",
   "toast.deckSteamReconnect": "Vuelve a iniciar sesión con {account} en Steam",

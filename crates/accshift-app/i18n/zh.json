@@ -411,6 +411,7 @@
   "toast.deepLinkPlatformDisabled": "{platform} 已在设置中禁用",
   "toast.deepLinkAccountNotFound": "没有与「{account}」匹配的 {platform} 账号",
   "toast.deepLinkSwitched": "已在 {platform} 切换到 {account}",
+  "toast.deepLinkDropped": "未在 {platform} 切换到 {account}",
   "toast.deckSteamStarted": "已为 {account} 打开 Steam，正在验证登录状态。",
   "toast.deckSteamConfirmed": "已确认 {account} 登录 Steam",
   "toast.deckSteamReconnect": "请在 Steam 中重新登录 {account}",

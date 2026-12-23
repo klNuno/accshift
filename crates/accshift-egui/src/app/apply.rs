@@ -207,7 +207,7 @@ impl AppModel {
             // Its card shows the wait from the next frame on.
             ctx.request_repaint();
             if replaced {
-                self.waiting_link_dropped(ctx, DeepLinkAnswer::Switched(false));
+                self.waiting_link_dropped(ctx, DeepLinkAnswer::Dropped);
             }
             return SwitchStart::Waiting;
         }
@@ -247,7 +247,7 @@ impl AppModel {
                 if locked {
                     DeepLinkAnswer::Locked
                 } else {
-                    DeepLinkAnswer::Switched(false)
+                    DeepLinkAnswer::Dropped
                 },
             );
             return;

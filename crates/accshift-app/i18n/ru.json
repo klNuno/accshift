@@ -411,6 +411,7 @@
   "toast.deepLinkPlatformDisabled": "{platform} отключён в настройках",
   "toast.deepLinkAccountNotFound": "Нет аккаунта {platform}, подходящего под «{account}»",
   "toast.deepLinkSwitched": "В {platform} выбран аккаунт {account}",
+  "toast.deepLinkDropped": "Переход на {account} в {platform} отменён",
   "toast.deckSteamStarted": "Steam открыт для {account}. Проверяем вход.",
   "toast.deckSteamConfirmed": "Вход в Steam для {account} подтверждён",
   "toast.deckSteamReconnect": "Войдите в Steam снова под учётной записью {account}",
