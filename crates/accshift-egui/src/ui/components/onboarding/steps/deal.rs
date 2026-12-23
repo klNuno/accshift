@@ -273,7 +273,7 @@ impl Deal {
         } else {
             let k = ((props.now - view.deal_since) / DEAL_TITLE).clamp(0.0, 1.0) as f32;
             if k < 1.0 {
-                ctx.request_repaint();
+                anim::request_slow_frame(&ctx);
             }
             let pink = Rgba::hex(0xf0a3a3, 1.0);
             let (color, blur, alpha) = if k < 0.4 {
