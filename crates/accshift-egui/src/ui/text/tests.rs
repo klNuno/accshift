@@ -502,7 +502,8 @@ fn searches_are_bounded() {
     assert_eq!(asked, MOST_ASKED);
 }
 
-/// A search that dies must not keep the next character from starting one.
+/// A search that dies takes neither the characters that wait with it nor the
+/// next search away.
 #[test]
 fn a_search_that_dies_lets_the_next_one_start() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -515,13 +516,16 @@ fn a_search_that_dies_lets_the_next_one_start() {
         Vec::new()
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut name = "\u{10380}";
     while !AGAIN.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
         frames(&ctx, 1, |ctx| {
-            layout(ctx, name, &TextStyle::new(13.0, 500), at(0.0))
+            layout(
+                ctx,
+                "\u{10380}\u{10381}",
+                &TextStyle::new(13.0, 500),
+                at(0.0),
+            )
         });
         std::thread::sleep(std::time::Duration::from_millis(20));
-        name = "\u{10381}";
     }
     assert!(
         AGAIN.load(Ordering::SeqCst),

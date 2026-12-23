@@ -6,7 +6,7 @@
 //! frame. The text shows its boxes until then, and keeps them when nothing
 //! installed draws the character. Each character is asked for once.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
@@ -36,7 +36,7 @@ struct State {
     /// Every character ever asked for, answered or not.
     asked: HashSet<char>,
     /// The ones [`look_up`] has not taken yet.
-    waiting: Vec<char>,
+    waiting: VecDeque<char>,
     /// A [`look_up`] thread is at work and takes what waits.
     looking: bool,
 }
@@ -49,7 +49,7 @@ impl Missing {
         self.state.lock().is_ok_and(|mut s| {
             let new = !private && s.asked.len() < MOST_ASKED && s.asked.insert(c);
             if new {
-                s.waiting.push(c);
+                s.waiting.push_back(c);
             }
             new
         })
@@ -64,16 +64,14 @@ impl Missing {
         })
     }
 
-    /// The characters to ask for now, each handed out once. None ends the
-    /// search: the next character starts another.
-    fn take(&self) -> Vec<char> {
-        self.state
-            .lock()
-            .map(|mut s| {
-                s.looking = !s.waiting.is_empty();
-                std::mem::take(&mut s.waiting)
-            })
-            .unwrap_or_default()
+    /// The next character to ask for, handed out once and alone: a search that
+    /// dies on it leaves the others. None ends the search: the next character
+    /// starts another.
+    fn take(&self) -> Option<char> {
+        let mut s = self.state.lock().ok()?;
+        let next = s.waiting.pop_front();
+        s.looking = next.is_some();
+        next
     }
 }
 
@@ -85,10 +83,10 @@ struct Search {
 }
 
 impl Search {
-    fn take(&mut self) -> Vec<char> {
-        let chars = self.missing.take();
-        self.ended = chars.is_empty();
-        chars
+    fn take(&mut self) -> Option<char> {
+        let next = self.missing.take();
+        self.ended = next.is_none();
+        next
     }
 }
 
@@ -129,22 +127,16 @@ pub(super) fn look_up(ctx: &Context, missing: &Arc<Missing>, find: Find) {
         .name("font-fallback".into())
         .spawn(move || {
             let mut found: Vec<Faces> = Vec::new();
-            loop {
-                let chars = search.take();
-                if chars.is_empty() {
-                    break;
+            while let Some(c) = search.take() {
+                // A name's letters usually share one face.
+                if found.iter().any(|faces| draw(faces, c)) {
+                    continue;
                 }
-                for c in chars {
-                    // A name's letters usually share one face.
-                    if found.iter().any(|faces| draw(faces, c)) {
-                        continue;
-                    }
-                    let faces: Faces = find(c).into();
-                    if !faces.is_empty() {
-                        // Not once at the end: the other searches may be slow.
-                        book::add_found(&ctx, &faces);
-                        found.push(faces);
-                    }
+                let faces: Faces = find(c).into();
+                if !faces.is_empty() {
+                    // Not once at the end: the other searches may be slow.
+                    book::add_found(&ctx, &faces);
+                    found.push(faces);
                 }
             }
         });
