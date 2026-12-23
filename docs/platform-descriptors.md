@@ -179,8 +179,8 @@ exists wins, and the first listed is used when none do.
 `close.processes` are shut down before any file is touched, with `timeoutMs` for
 all of them and `settleMs` afterwards so exit-time flushes land. List the launcher
 itself first. When one of them stays open, the operation stops there and changes
-nothing; a Windows service only counts while it holds one of the session files. `beforeCapture`
-moves the shutdown ahead of the capture, for clients that only write their
+nothing. Only the current user's session counts: another user's launcher and the
+Windows services are left alone. `beforeCapture` moves the shutdown ahead of the capture, for clients that only write their
 session out when they exit.
 
 `launch.args` are passed to the binary, optionally only when the resolved binary

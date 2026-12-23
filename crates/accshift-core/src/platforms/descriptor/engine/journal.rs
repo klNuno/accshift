@@ -102,7 +102,7 @@ impl DescriptorService {
         if !self.journal_path(app)?.exists() {
             return Ok(());
         }
-        self.quit_and_wait(app, closed)?;
+        self.quit_and_wait(closed)?;
         self.undo_interrupted_restore(app)
     }
 
