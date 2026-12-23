@@ -55,12 +55,14 @@ pub(super) fn apply_detected_identity(
     let previous_account_puuid = profile.account_puuid.clone();
     let previous_label = profile.label.clone();
 
-    profile.account_name = trim_or_empty(&identity.account_name);
-    profile.account_tag_line = trim_or_empty(&identity.account_tag_line);
     profile.account_puuid = trim_or_empty(&identity.account_puuid);
-
-    if should_sync_label && !next_alias.is_empty() {
-        profile.label = next_alias;
+    // A PUUID read without its name keeps the one already known.
+    if !next_alias.is_empty() {
+        profile.account_name = trim_or_empty(&identity.account_name);
+        profile.account_tag_line = trim_or_empty(&identity.account_tag_line);
+        if should_sync_label {
+            profile.label = next_alias;
+        }
     }
 
     profile.account_name != previous_account_name
@@ -171,9 +173,6 @@ pub(super) enum OutgoingBackup {
     /// The live session is another account's: saving it would overwrite the
     /// profile's snapshot with the wrong account.
     IdentityMismatch,
-    /// Nobody can name the live session and the profile's own is expired:
-    /// whoever signed in since may be another account.
-    Unattributed,
 }
 
 /// The profile the live session belongs to, before it is replaced or cleared:
@@ -202,33 +201,30 @@ pub(super) fn outgoing_profile_id(
         .map_or_else(|| current_id.clone(), |profile| profile.id.clone())
 }
 
-/// [`plan_outgoing_backup`] for a stored profile. An unnamed session is the
-/// profile's own most of the time, except when the profile is expired: a
-/// reconnect that was given up leaves it current, and any account may have
-/// signed in since.
-pub(super) fn plan_stored_backup(
-    app_handle: &dyn AppContext,
-    cfg: &config::AppConfig,
-    profile_id: &str,
-    eligible_states: &[&str],
-    has_live_tokens: bool,
-    live: Option<&RiotDetectedIdentity>,
-) -> OutgoingBackup {
-    let plan = plan_outgoing_backup(
-        find_profile(cfg, profile_id),
-        eligible_states,
-        has_live_tokens,
-        live,
-    );
-    let unnamed = OutgoingBackup::Backup {
-        adopt_identity: false,
-    };
-    if plan == unnamed && profile_reads_expired(app_handle, cfg, profile_id) {
-        return OutgoingBackup::Unattributed;
+/// Whose session is about to be saved and replaced: the account the client
+/// names, else the one its settings file belongs to. A closed client leaves
+/// only the file, and a name without a PUUID proves nothing. Read before the
+/// client is closed and the session cleared.
+pub(super) fn outgoing_identity(
+    client: Option<RiotDetectedIdentity>,
+    install_dir: Option<&Path>,
+) -> Option<RiotDetectedIdentity> {
+    let named = |identity: &RiotDetectedIdentity| !identity.account_puuid.trim().is_empty();
+    if client.as_ref().is_some_and(named) {
+        return client;
     }
-    plan
+    let settings = live_path_for(&RIOT_SNAPSHOT_ITEMS[0], install_dir);
+    let contents = settings.ok().flatten().map(fs::read_to_string);
+    contents
+        .and_then(Result::ok)
+        .and_then(|contents| settings_file_identity(&contents))
+        .or(client)
 }
 
+/// What to do with the live session of `profile`. With no identity at all
+/// (`live` is `None`: the client is closed and its settings file, written by
+/// an older version, names nobody) the session is saved into the profile,
+/// expired or not: it is most likely its own.
 pub(super) fn plan_outgoing_backup(
     profile: Option<&RiotProfileConfig>,
     eligible_states: &[&str],
@@ -246,7 +242,7 @@ pub(super) fn plan_outgoing_backup(
         IdentityCheck::Match | IdentityCheck::Unclaimed => OutgoingBackup::Backup {
             adopt_identity: true,
         },
-        // The client is closed or its local API is down. The flushed file is
+        // Neither the client nor its settings file names anyone. The file is
         // most likely the profile's own session with rotated tokens, and
         // skipping it would leave the profile on tokens the server already
         // revoked. Keep the backup, but trust nothing about the identity.
@@ -268,6 +264,9 @@ pub(super) fn adopt_detected_identity(
     }
     profile.account_puuid.clear();
     apply_detected_identity(profile, identity);
+    // The name seen before was another account's.
+    profile.account_name = trim_or_empty(&identity.account_name);
+    profile.account_tag_line = trim_or_empty(&identity.account_tag_line);
     true
 }
 

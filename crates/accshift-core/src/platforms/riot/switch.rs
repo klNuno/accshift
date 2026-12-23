@@ -39,7 +39,8 @@ pub(super) fn run_switch(
     // reading for the previous target would read this switch's account, and
     // the config saved below already holds whatever that watch stored.
     let watch = crate::platforms::session_marks::supersede_watch(app_handle, "riot");
-    let current_live_identity = detect_live_identity().ok();
+    let current_live_identity =
+        outgoing_identity(detect_live_identity().ok(), client_path.parent());
     let mut cfg = config::load_config(app_handle);
     cleanup_expired_pending_profiles(app_handle, &mut cfg)?;
     if find_profile(&cfg, &target_id).is_none() {
@@ -215,8 +216,9 @@ pub(super) enum SwitchWork {
     /// There is no session to restore. Only the login screen can open.
     SignInRequired,
     /// The target is the current profile and the live session has tokens, but
-    /// no identity check could say whose they are (client closed, local API
-    /// down). Neither the live files nor the snapshot were touched.
+    /// nothing could say whose they are (client closed or its local API down,
+    /// and no ID token in its settings file). Neither the live files nor the
+    /// snapshot were touched.
     KeptUnconfirmed,
 }
 
@@ -255,7 +257,7 @@ pub fn open_client_for_reconnect(app_handle: AppCtx, profile_id: String) -> Resu
         &app_handle,
         &target_id,
         client_path.parent(),
-        detect_live_identity().ok().as_ref(),
+        outgoing_identity(detect_live_identity().ok(), client_path.parent()).as_ref(),
         &|| ensure_no_riot_game_running("reconnecting a Riot account"),
         &SwitchIo {
             launch: &|product| launch_riot_product(&client_path, product),
@@ -324,10 +326,8 @@ pub(super) fn open_login_for_profile(
         quit_for_switch(app_handle, io)?;
     }
     let work = (|| {
-        let plan = plan_stored_backup(
-            app_handle,
-            &cfg,
-            &outgoing_id,
+        let plan = plan_outgoing_backup(
+            find_profile(&cfg, &outgoing_id),
             SWITCH_BACKUP_STATES,
             riot_settings_file_ready(install_dir).unwrap_or(false),
             live_identity,
@@ -370,15 +370,6 @@ fn save_outgoing_session(
                 app_handle,
                 "riot.switch_profile",
                 "Skipped the outgoing backup: the signed-in Riot account is not this profile's",
-                format!("profile={}", crate::platforms::redact_id(outgoing_id)),
-            );
-            Ok(false)
-        }
-        OutgoingBackup::Unattributed => {
-            log_platform_info(
-                app_handle,
-                "riot.switch_profile",
-                "Skipped the outgoing backup: the profile is expired and the signed-in Riot account could not be read",
                 format!("profile={}", crate::platforms::redact_id(outgoing_id)),
             );
             Ok(false)
@@ -561,22 +552,16 @@ pub(super) fn switch_after_quit(
                 refuse_unrecorded_account(app_handle, profile, live_identity)?;
             }
         }
-        let plan = plan_stored_backup(
-            app_handle,
-            cfg,
-            &outgoing_id,
+        let plan = plan_outgoing_backup(
+            find_profile(cfg, &outgoing_id),
             SWITCH_BACKUP_STATES,
             has_live_tokens,
             live_identity,
         );
-        let unconfirmed = matches!(
-            plan,
-            OutgoingBackup::Unattributed
-                | OutgoingBackup::Backup {
-                    adopt_identity: false
-                }
-        );
-        if outgoing_id == target_id && unconfirmed {
+        let unconfirmed = OutgoingBackup::Backup {
+            adopt_identity: false,
+        };
+        if outgoing_id == target_id && plan == unconfirmed {
             log_platform_info(
                 app_handle,
                 "riot.switch_profile",

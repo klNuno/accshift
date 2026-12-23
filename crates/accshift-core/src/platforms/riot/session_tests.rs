@@ -1553,27 +1553,78 @@ fn switching_to_a_second_profile_of_the_signed_in_account_keeps_its_live_session
     assert_eq!(cfg.riot.current_profile_id, twin);
 }
 
-// -- An unnamed session is never saved into an expired profile ------------
+// -- A closed client: its settings file names the account signed in -------
 
-/// An expired profile is current: a reconnect made it so and was given up,
-/// then another account was signed in by hand and the client closed. `marked`
-/// says how it reads as expired: the mark of an earlier switch, or its saved
-/// session past the restore window. Its saved copy holds `token-a0`.
-fn abandoned_reconnect(tag: &str, marked: bool) -> (SwitchFixture, config::AppConfig) {
+const OTHER: &str = "riot-profile-other";
+/// Synthetic PUUIDs, shaped like Riot's.
+const EXPIRED_PUUID: &str = "00000000-0000-5000-8000-0000000000a0";
+const SIGNED_IN_PUUID: &str = "00000000-0000-5000-8000-0000000000b0";
+const OTHER_PUUID: &str = "00000000-0000-5000-8000-0000000000c0";
+const UNKNOWN_PUUID: &str = "00000000-0000-5000-8000-0000000000d0";
+/// A creation time whose restore window ended long ago.
+const LONG_AGO: u64 = 1_500_000_000_000;
+
+/// An unsigned ID token with `claims` as its payload.
+fn id_token(claims: &str) -> String {
+    use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
+    let part = |json: &str| BASE64_URL_SAFE_NO_PAD.encode(json);
+    format!(
+        "{}.{}.c3ludGhldGlj",
+        part(r#"{"alg":"none"}"#),
+        part(claims)
+    )
+}
+
+/// A settings file of the current client: the session `token`, created at
+/// `created` (Unix ms), and its `id_token`. Synthetic values.
+fn psl_file(created: u64, token: &str, id_token: &str) -> String {
+    format!(
+        "\
+psl:
+  authorization:
+    riot-client:
+      claims: []
+      id_token: {id_token}
+      last_token_creation_time: {created}
+      max_duration_between_restores: 39169575
+      refresh_token: {token}
+riot-login:
+  persist: null
+"
+    )
+}
+
+/// Three saved profiles: the current one, `EXPIRED` (`token-a0`, created at
+/// `saved_at`, marked as expired or not), `SIGNED_IN` (`token-t0`) and `OTHER`
+/// (`token-c0`). The client is closed; the session it left, `token-t1`, is the
+/// one of `owner`.
+fn closed_client(
+    tag: &str,
+    owner: &str,
+    marked: bool,
+    saved_at: u64,
+) -> (SwitchFixture, config::AppConfig) {
     use crate::platforms::session_marks::{set_mark_in, SessionMark};
     let fx = reconnect_fixture(tag, EXPIRED);
-    fs::write(
-        &fx.settings,
-        if marked {
-            "private: token-a0\nsessions: {}\n".to_string()
-        } else {
-            "psl:\n  authorization:\n    riot-client:\n      last_token_creation_time: 1500000000000\n      max_duration_between_restores: 60\n      refresh_token: token-a0\n".to_string()
-        },
-    )
-    .unwrap();
+    let now = crate::platforms::now_unix_ms();
+    let session = |created: u64, token: &str, puuid: &str| {
+        let claims = format!(r#"{{"sub":"{puuid}"}}"#);
+        fs::write(&fx.settings, psl_file(created, token, &id_token(&claims))).unwrap();
+    };
+    session(saved_at, "token-a0", EXPIRED_PUUID);
     backup_live_snapshot(&fx.ctx, EXPIRED, Some(&fx.install)).unwrap();
-    fx.write_live("token-t1");
-    let mut cfg = config::load_config(&fx.ctx);
+    session(now, "token-c0", OTHER_PUUID);
+    backup_live_snapshot(&fx.ctx, OTHER, Some(&fx.install)).unwrap();
+    session(now, "token-t1", owner);
+
+    let mut cfg = config_with(
+        vec![
+            profile(EXPIRED, "ready", EXPIRED_PUUID),
+            profile(SIGNED_IN, "ready", SIGNED_IN_PUUID),
+            profile(OTHER, "ready", OTHER_PUUID),
+        ],
+        EXPIRED,
+    );
     if marked {
         set_mark_in(&mut cfg, "riot", EXPIRED, SessionMark::default());
     }
@@ -1581,45 +1632,197 @@ fn abandoned_reconnect(tag: &str, marked: bool) -> (SwitchFixture, config::AppCo
     (fx, cfg)
 }
 
+/// A switch to `target`, then a new account setup, each run on its own
+/// `closed_client`. `check` gets the state each one leaves.
+fn leave_closed_client(
+    tag: &str,
+    target: &str,
+    client: impl Fn(&str) -> (SwitchFixture, config::AppConfig),
+    check: impl Fn(&str, &SwitchFixture, &config::AppConfig),
+) {
+    let (fx, mut cfg) = client(&format!("{tag}-switch"));
+    let owner = outgoing_identity(None, Some(&fx.install));
+    let work = switch_after_quit(&fx.ctx, &mut cfg, target, Some(&fx.install), owner.as_ref());
+    assert_eq!(work, Ok(SwitchWork::Switched), "{tag}");
+    assert_eq!(cfg.riot.current_profile_id, target, "{tag}");
+    check("switch", &fx, &cfg);
+    drop(fx);
+
+    let (fx, mut cfg) = client(&format!("{tag}-setup"));
+    let owner = outgoing_identity(None, Some(&fx.install));
+    let outgoing = outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, owner.as_ref(), None);
+    backup_before_setup(&fx.ctx, &mut cfg, &outgoing, Some(&fx.install), owner).unwrap();
+    check("setup", &fx, &cfg);
+}
+
+fn is_marked(cfg: &config::AppConfig) -> bool {
+    let marks = cfg.session_marks.get("riot");
+    marks.is_some_and(|marks| marks.contains_key(EXPIRED))
+}
+
 #[test]
-fn an_unnamed_session_never_replaces_the_copy_of_an_expired_profile() {
-    let marks = |cfg: &config::AppConfig| cfg.session_marks.clone();
-    for (tag, marked) in [("abandoned-marked", true), ("abandoned-window", false)] {
-        // A switch to another profile.
-        let (fx, mut cfg) = abandoned_reconnect(tag, marked);
-        let before = marks(&cfg);
-        let work = switch_after_quit(&fx.ctx, &mut cfg, SIGNED_IN, Some(&fx.install), None);
-        assert_eq!(work, Ok(SwitchWork::Switched), "{tag}");
-        assert!(
-            fx.snapshot(EXPIRED).contains("token-a0"),
-            "{tag}: another account's session replaced the copy"
+fn a_closed_client_saves_the_new_login_of_an_expired_profile() {
+    // The sign-in ended after the watch marked the profile; or its saved copy
+    // is past its window while the client kept renewing the live session.
+    let now = crate::platforms::now_unix_ms();
+    for (tag, marked, saved_at) in [("late-login", true, now), ("renewed", false, LONG_AGO)] {
+        leave_closed_client(
+            tag,
+            SIGNED_IN,
+            |tag| closed_client(tag, EXPIRED_PUUID, marked, saved_at),
+            |step, fx, cfg| {
+                assert!(
+                    fx.snapshot(EXPIRED).contains("token-t1"),
+                    "{tag}, {step}: the good session was not saved"
+                );
+                assert!(!is_marked(cfg), "{tag}, {step}: still marked as expired");
+                assert!(fx.snapshot(SIGNED_IN).contains("token-t0"), "{tag}, {step}");
+                let saved = find_profile(cfg, EXPIRED).unwrap();
+                assert_eq!(
+                    current_account_alias(saved),
+                    "name-riot-profile-expired#EUW",
+                    "{tag}, {step}: a token without a name erased the profile's"
+                );
+            },
         );
-        assert_eq!(marks(&cfg), before, "{tag}: the mark was lifted");
-        assert!(fx.live().contains("token-t0"), "{tag}: {}", fx.live());
-        drop(fx);
-
-        // A new account setup.
-        let (fx, mut cfg) = abandoned_reconnect(tag, marked);
-        backup_before_setup(&fx.ctx, &mut cfg, EXPIRED, Some(&fx.install), None).unwrap();
-        assert!(fx.snapshot(EXPIRED).contains("token-a0"), "{tag}: setup");
-        assert_eq!(marks(&cfg), before, "{tag}: setup");
-        drop(fx);
-
-        // A named session is still saved: the profile's own new login.
-        let (fx, mut cfg) = abandoned_reconnect(tag, marked);
-        let own = live("puuid-expired");
-        switch_after_quit(&fx.ctx, &mut cfg, SIGNED_IN, Some(&fx.install), Some(&own)).unwrap();
-        assert!(fx.snapshot(EXPIRED).contains("token-t1"), "{tag}: own");
-        assert!(marks(&cfg).is_empty(), "{tag}: own");
     }
 }
 
 #[test]
-fn reselecting_an_expired_current_profile_never_restores_its_older_copy() {
-    // Nobody can say whose session is live: it may be the profile's new one.
-    let (fx, mut cfg) = abandoned_reconnect("abandoned-reselected", true);
-    let work = switch_after_quit(&fx.ctx, &mut cfg, EXPIRED, Some(&fx.install), None);
-    assert_eq!(work, Ok(SwitchWork::KeptUnconfirmed));
-    assert!(fx.live().contains("token-t1"), "{}", fx.live());
-    assert!(fx.snapshot(EXPIRED).contains("token-a0"));
+fn a_closed_client_saves_another_account_to_its_own_profile() {
+    // A reconnect of the expired profile was given up, then another account
+    // was signed in by hand and the client closed.
+    let now = crate::platforms::now_unix_ms();
+    let client = |tag: &str| closed_client(tag, SIGNED_IN_PUUID, true, now);
+    let check = |step: &str, fx: &SwitchFixture, cfg: &config::AppConfig| {
+        assert!(
+            fx.snapshot(SIGNED_IN).contains("token-t1"),
+            "{step}: the session was not saved to its account"
+        );
+        assert!(
+            fx.snapshot(EXPIRED).contains("token-a0"),
+            "{step}: another account's session replaced the copy"
+        );
+        assert!(is_marked(cfg), "{step}: the mark was lifted");
+    };
+    leave_closed_client("given-up", OTHER, client, check);
+
+    // The same, then the reconnect again.
+    let (fx, _) = client("given-up-reconnect");
+    let owner = outgoing_identity(None, Some(&fx.install));
+    let (result, events) = open_login(&fx, owner, Ok(()), Ok(()));
+    assert_eq!(result, Ok(()));
+    assert_eq!(events, ["guard", "quit", "launch riot-client"]);
+    check("reconnect", &fx, &config::load_config(&fx.ctx));
+    assert_eq!(riot_settings_file_ready(Some(&fx.install)), Ok(false));
+}
+
+#[test]
+fn a_closed_client_on_an_unknown_account_overwrites_no_copy() {
+    let now = crate::platforms::now_unix_ms();
+    leave_closed_client(
+        "unknown-account",
+        SIGNED_IN,
+        |tag| closed_client(tag, UNKNOWN_PUUID, false, now),
+        |step, fx, cfg| {
+            for (id, token) in [
+                (EXPIRED, "token-a0"),
+                (SIGNED_IN, "token-t0"),
+                (OTHER, "token-c0"),
+            ] {
+                assert!(
+                    fx.snapshot(id).contains(token),
+                    "{step}: the unknown account replaced the copy of {id}"
+                );
+            }
+            assert_eq!(cfg.riot.profiles.len(), 3, "{step}");
+        },
+    );
+}
+
+#[test]
+fn a_session_no_file_can_name_is_saved_to_the_current_profile() {
+    // An older client writes no ID token.
+    let now = crate::platforms::now_unix_ms();
+    leave_closed_client(
+        "older-client",
+        SIGNED_IN,
+        |tag| {
+            let (fx, cfg) = closed_client(tag, EXPIRED_PUUID, true, now);
+            fx.write_live("token-t1");
+            assert!(outgoing_identity(None, Some(&fx.install)).is_none());
+            (fx, cfg)
+        },
+        |step, fx, cfg| {
+            assert!(fx.snapshot(EXPIRED).contains("token-t1"), "{step}");
+            assert!(!is_marked(cfg), "{step}");
+        },
+    );
+}
+
+#[test]
+fn the_settings_file_only_names_a_session_the_client_does_not() {
+    let now = crate::platforms::now_unix_ms();
+    let (fx, _) = closed_client("name-order", SIGNED_IN_PUUID, false, now);
+    let puuid = |client: Option<RiotDetectedIdentity>| {
+        outgoing_identity(client, Some(&fx.install)).map(|identity| identity.account_puuid)
+    };
+    assert_eq!(puuid(None).as_deref(), Some(SIGNED_IN_PUUID));
+    assert_eq!(
+        puuid(Some(live(OTHER_PUUID))).as_deref(),
+        Some(OTHER_PUUID),
+        "the running client knows best"
+    );
+    // The client gave a name but no PUUID: it proves nothing.
+    assert_eq!(puuid(Some(live(""))).as_deref(), Some(SIGNED_IN_PUUID));
+
+    fs::remove_file(&fx.settings).unwrap();
+    assert_eq!(puuid(None), None);
+    assert_eq!(puuid(Some(live(""))).as_deref(), Some(""));
+}
+
+#[test]
+fn the_account_of_a_settings_file_is_read_from_its_id_token() {
+    let named = format!(
+        r#"{{"sub":"{EXPIRED_PUUID}","acct":{{"game_name":"Synthetic","tag_line":"TEST"}}}}"#
+    );
+    let read = |token: &str| {
+        settings_file_identity(&psl_file(LONG_AGO, "token-t1", token)).map(|identity| {
+            (
+                identity.account_puuid,
+                identity.account_name,
+                identity.account_tag_line,
+            )
+        })
+    };
+    let expected = Some((EXPIRED_PUUID.into(), "Synthetic".into(), "TEST".into()));
+    assert_eq!(read(&id_token(&named)), expected);
+    assert_eq!(read(&format!("\"{}\"", id_token(&named))), expected);
+    let bare = format!(r#"{{"sub":"{EXPIRED_PUUID}"}}"#);
+    let nameless = Some((EXPIRED_PUUID.into(), String::new(), String::new()));
+    assert_eq!(read(&id_token(&bare)), nameless);
+
+    for broken in [
+        "''",
+        "synthetic-id-token",
+        "one.two",
+        "one.%%%.three",
+        &id_token("not json"),
+        &id_token("{}"),
+        &id_token(r#"{"sub":7}"#),
+        &id_token(r#"{"sub":"not-a-puuid"}"#),
+    ] {
+        assert_eq!(read(broken), None, "{broken}");
+    }
+
+    let file = psl_file(LONG_AGO, "token-t1", &id_token(&named));
+    let without: String = file
+        .lines()
+        .filter(|line| !line.contains("id_token"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let elsewhere = file.replace("    riot-client:", "    league:");
+    for contents in [without.as_str(), elsewhere.as_str(), ""] {
+        assert!(settings_file_identity(contents).is_none(), "{contents}");
+    }
 }
