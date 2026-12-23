@@ -131,34 +131,42 @@ fn is_tmp_name(name: &str) -> bool {
 /// A temp file younger than this may belong to a write that goes on.
 const STALE_TMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-/// Deletes the temp files that writes cut short left in the state folders, and
-/// returns how many. Each holds a whole copy of the file it was to replace.
+/// Deletes the temp files that writes cut short left in the app's own folders,
+/// the saved sessions included, and returns how many. Each holds a whole copy
+/// of the file it was to replace.
 pub fn remove_stale_temp_files(app_handle: &dyn AppContext) -> usize {
-    let roots = [app_data_root(app_handle), app_local_data_root(app_handle)];
-    let mut folders: Vec<_> = roots
-        .into_iter()
-        .flatten()
-        .map(|r| r.join("state"))
-        .collect();
-    folders.extend(restore_journals_dir(app_handle));
-    folders.extend(client_store_folders(app_handle));
-    folders.sort();
-    folders.dedup();
+    let mut folders = client_store_folders(app_handle);
+    if let Ok(root) = app_data_root(app_handle) {
+        folders.push(root.join("state"));
+    }
+    if let Ok(root) = app_local_data_root(app_handle) {
+        folders.extend([root.join("state"), root.join("platforms")]);
+    }
     let now = std::time::SystemTime::now();
-    let stale = |entry: &fs::DirEntry| {
-        // Of the entry itself: a link is not followed.
-        let written = entry.metadata().ok().filter(fs::Metadata::is_file);
-        entry.file_name().to_str().is_some_and(is_tmp_name)
-            && written
-                .and_then(|metadata| now.duration_since(metadata.modified().ok()?).ok())
-                .is_some_and(|age| age >= STALE_TMP_AGE)
-    };
-    folders
-        .iter()
-        .filter_map(|folder| fs::read_dir(folder).ok())
-        .flat_map(|entries| entries.flatten())
-        .filter(|entry| stale(entry) && fs::remove_file(entry.path()).is_ok())
-        .count()
+    let mut removed = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            // Of the entry itself: a link is not followed.
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() && !crate::fs_utils::is_reparse_point(&entry) {
+                folders.push(entry.path());
+            }
+            let age = metadata
+                .modified()
+                .ok()
+                .and_then(|written| now.duration_since(written).ok());
+            if metadata.is_file()
+                && entry.file_name().to_str().is_some_and(is_tmp_name)
+                && age.is_some_and(|age| age >= STALE_TMP_AGE)
+                && fs::remove_file(entry.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
 
 /// Writes `bytes` to a new temp file next to `path`, synced.

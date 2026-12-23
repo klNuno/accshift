@@ -239,6 +239,9 @@ impl Maintenance for SystemMaintenance {
 
     fn prune_caches(&mut self) {
         prune_webview_caches(&self.ctx);
+        let Some(_operation) = self.lock("temp file sweep") else {
+            return;
+        };
         let removed = accshift_core::storage::remove_stale_temp_files(&self.ctx);
         if removed > 0 {
             let _ = logging::append_app_log(

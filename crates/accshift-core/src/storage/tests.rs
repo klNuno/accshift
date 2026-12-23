@@ -534,12 +534,13 @@ fn an_outside_change_between_two_window_moves_still_shows() {
 
 /// A write stopped before its rename leaves the whole new file beside the old.
 #[test]
-fn only_old_temp_files_of_the_state_folders_are_deleted() {
+fn only_old_temp_files_of_the_app_are_deleted() {
     let root = unique_test_root("stale-temp");
     let ctx = TestCtx { root: root.clone() };
     let state = app_data_root(&ctx).unwrap().join("state");
     let user = client_store_path(&ctx, STORE_FOLDERS).unwrap();
     let user = user.parent().unwrap();
+    let account = platform_snapshots_dir(&ctx, "epic").unwrap().join("4242");
     let write = |path: PathBuf, minutes: u64| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"{}").unwrap();
@@ -552,6 +553,8 @@ fn only_old_temp_files_of_the_state_folders_are_deleted() {
     let gone = [
         write(state.join(".accshift-4242-0.tmp"), 61),
         write(user.join(".accshift-1-17.tmp"), 9000),
+        write(account.join(".accshift-1-18.tmp"), 9000),
+        write(account.join("Saved/Config/.accshift-1-19.tmp"), 9000),
     ];
     let kept = [
         write(state.join(".accshift-4242-1.tmp"), 5),
@@ -559,9 +562,11 @@ fn only_old_temp_files_of_the_state_folders_are_deleted() {
         write(state.join(".accshift-4242.tmp"), 9000),
         write(state.join("portable-config.json"), 9000),
         write(user.join("notes.tmp"), 9000),
+        write(account.join(".accshift-1-20.tmp"), 5),
+        write(account.join("Saved/Config/session.ini"), 9000),
         write(root.join(".accshift-4242-2.tmp"), 9000),
     ];
-    assert_eq!(remove_stale_temp_files(&ctx), 2);
+    assert_eq!(remove_stale_temp_files(&ctx), 4);
     for path in gone {
         assert!(!path.exists(), "{}", path.display());
     }
