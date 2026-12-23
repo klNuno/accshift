@@ -145,20 +145,24 @@ impl DescriptorService {
         }
         self.clear_caches(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
-            .or_else(|error| match capture {
-                Capture::Latest => Err(error),
-                // Only the date of last use is lost. Told that the restore
-                // failed, the user would try again and swap the sessions back.
-                Capture::Previous => {
-                    log_platform_error(
-                        app,
-                        &format!("{}.restore_previous_session", self.descriptor.id),
-                        "Last use not recorded",
-                        error,
-                    );
-                    Ok(())
-                }
-            })
+            .or_else(|error| self.accept_undated(app, capture, error))
+    }
+
+    /// The last thing a switch writes is when the account was used. A restore
+    /// said to have failed on that would be tried again, which swaps the
+    /// sessions back.
+    fn accept_undated(
+        &self,
+        app: &dyn AppContext,
+        capture: Capture,
+        error: String,
+    ) -> Result<(), String> {
+        if capture == Capture::Latest {
+            return Err(error);
+        }
+        let source = format!("{}.restore_previous_session", self.descriptor.id);
+        log_platform_error(app, &source, "Last use not recorded", error);
+        Ok(())
     }
 
     /// Starts the launcher again after an operation closed it and then

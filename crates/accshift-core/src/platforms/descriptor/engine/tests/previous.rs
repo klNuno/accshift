@@ -1,7 +1,7 @@
 //! The launcher names nobody: a capture may replace the session of the account
 //! it is filed under with someone else's, so the one it replaces is kept.
 
-use super::super::snapshot::DECRYPTED;
+use super::super::snapshot::{session_items, DECRYPTED};
 use super::*;
 use crate::secrets::backend::entry_count;
 
@@ -11,7 +11,37 @@ const CARLA: &str = "cccc3333";
 fn setup(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
     let root = scratch(tag);
     let live = root.join("live");
-    (service(&live), TempCtx { root }, live)
+    let service = DescriptorService::new(
+        Descriptor::parse("test", &like_jagex(&live).to_string()).unwrap(),
+        DescriptorOrigin::Embedded,
+    );
+    (service, TempCtx { root }, live)
+}
+
+/// The fixture as Jagex declares it: a settings file marks a capture too, and
+/// it stays where it is when the player signs out.
+fn like_jagex(live: &Path) -> Value {
+    let mut json: Value = serde_json::from_str(&fixture(live)).unwrap();
+    let folder = live.display().to_string().replace('\\', "/");
+    for profile in json["os"].as_object_mut().unwrap().values_mut() {
+        let files = profile["state"]["files"].as_array_mut().unwrap();
+        files.push(serde_json::json!({
+            "live": format!("{folder}/{SETTINGS}"),
+            "snapshot": SETTINGS,
+            "snapshotMarker": true
+        }));
+        profile["close"]["beforeCapture"] = true.into();
+    }
+    json
+}
+
+const SETTINGS: &str = "settings.json";
+
+/// What signing out in the launcher leaves.
+fn sign_out(live: &Path) {
+    fs::remove_file(live.join("session.json")).unwrap();
+    fs::remove_dir_all(live.join("auth")).unwrap();
+    fs::write(live.join(SETTINGS), b"signed out").unwrap();
 }
 
 /// Adds an account the way the setup does: its session is live and captured.
@@ -26,10 +56,14 @@ fn add(service: &DescriptorService, ctx: &TempCtx, live: &Path, id: &str, sessio
 /// the next operation files his session under her name.
 fn overwritten(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
     let (service, ctx, live) = setup(tag);
-    add(&service, &ctx, &live, ANNA, "anna");
-    seed_live_session(&live, b"boris");
-    service.capture_current_account(&ctx).unwrap();
+    overwrite(&service, &ctx, &live);
     (service, ctx, live)
+}
+
+fn overwrite(service: &DescriptorService, ctx: &TempCtx, live: &Path) {
+    add(service, ctx, live, ANNA, "anna");
+    seed_live_session(live, b"boris");
+    service.capture_current_account(ctx).unwrap();
 }
 
 /// The session a folder holds, empty for none. Both of its files must agree.
@@ -138,18 +172,154 @@ fn a_capture_that_changes_nothing_keeps_the_previous_one() {
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
+// Regression: the settings file alone counted as a session, so signing out and
+// then in to another account pushed the kept session out.
 #[test]
 fn a_capture_without_a_session_never_takes_the_place_of_the_previous_one() {
     let _config = config_guard();
-    let (service, ctx, live) = overwritten("previous-empty");
-    // Signed out, captured as such, then signed in again.
-    let _ = fs::remove_dir_all(&live);
+    let (service, ctx, live) = setup("previous-empty");
     fs::create_dir_all(&live).unwrap();
+    fs::write(live.join(SETTINGS), b"signed in").unwrap();
+    add(&service, &ctx, &live, ANNA, "anna");
+
+    sign_out(&live);
     service.save_snapshot(&ctx, ANNA).unwrap();
-    assert_eq!(captures(&service, &ctx, ANNA), ["", "boris"]);
-    seed_live_session(&live, b"carla");
+    assert_eq!(captures(&service, &ctx, ANNA), ["", "anna"]);
+    seed_live_session(&live, b"boris");
     service.save_snapshot(&ctx, ANNA).unwrap();
-    assert_eq!(captures(&service, &ctx, ANNA), ["carla", "boris"]);
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+
+    // Two sessions are kept and only one can stay: not the one just left.
+    sign_out(&live);
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["", "anna"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_capture_without_a_session_is_not_a_previous_session() {
+    let _config = config_guard();
+    let (service, ctx, live) = setup("previous-not-one");
+    add(&service, &ctx, &live, ANNA, "anna");
+    sign_out(&live);
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert!(offers_previous(&service, &ctx, ANNA));
+
+    // What takes its place is the signed-out capture: nothing to go back to.
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "anna");
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", ""]);
+    assert!(!offers_previous(&service, &ctx, ANNA));
+    service.restore_previous(&ctx, ANNA).unwrap_err();
+    assert_eq!(live_session(&live), "anna");
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn only_what_a_sign_out_removes_proves_a_jagex_session() {
+    let (loaded, _) = crate::platforms::descriptor::load_embedded();
+    let jagex = loaded.iter().find(|d| d.id == "jagex").unwrap();
+    let state = &jagex.os.values().next().unwrap().state;
+    let names: Vec<_> = session_items(state)
+        .iter()
+        .map(|item| item.snapshot())
+        .collect();
+    assert_eq!(names, ["credman_blob.bin", "auth"]);
+}
+
+// Regression: any file that differed counted as another session.
+#[test]
+fn a_launcher_that_only_saves_its_settings_keeps_the_previous_session() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-settings");
+    fs::write(live.join(SETTINGS), b"window moved").unwrap();
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+    let latest = service.snapshot_root(&ctx, ANNA).unwrap().join(SETTINGS);
+    assert_eq!(read_decrypted_bytes(&latest).unwrap(), b"window moved");
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_switch_tried_again_once_the_launcher_is_closed_keeps_the_first_session() {
+    let _config = config_guard();
+    let (service, ctx, live) = setup("previous-retry");
+    add(&service, &ctx, &live, CARLA, "carla");
+    add(&service, &ctx, &live, ANNA, "anna");
+    seed_live_session(&live, b"boris");
+    *service.probes.stuck.lock().unwrap() = vec!["elevated".to_string()];
+    service.switch(&ctx, CARLA).unwrap_err();
+
+    // Closed by hand, the launcher writes its session once more.
+    seed_live_session(&live, b"boris, later");
+    service.probes.stuck.lock().unwrap().clear();
+    service.switch(&ctx, CARLA).unwrap();
+    assert_eq!(live_session(&live), "carla");
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris, later", "anna"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+// Regression: the launcher was looked for once the sessions were swapped. The
+// user read that the restore had failed, tried again, and swapped them back.
+#[test]
+fn a_launcher_that_cannot_be_found_stops_the_restore_before_it_writes() {
+    let _config = config_guard();
+    let (service, ctx, live) = with_a_launcher("previous-no-launcher");
+    seed_live_session(&live, b"boris, later");
+    let error = service.restore_previous(&ctx, ANNA).unwrap_err();
+    assert_eq!(live_session(&live), "boris, later");
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+    assert_eq!(error, "Could not locate Test Launcher executable");
+
+    // What is only stored needs no launcher.
+    add(&service, &ctx, &live, CARLA, "carla");
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_launcher_that_does_not_start_is_told_from_a_failed_restore() {
+    let _config = config_guard();
+    let (service, ctx, live) = with_a_launcher("previous-not-started");
+    let program = ctx.root.join("Demo.exe");
+    fs::write(&program, b"not a program").unwrap();
+    config_bridge::set_path_override(&ctx, "gog", &program.display().to_string()).unwrap();
+
+    let error = service.restore_previous(&ctx, ANNA).unwrap_err();
+    assert!(restored_without_launcher(&error), "{error}");
+    assert_eq!(live_session(&live), "anna");
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+/// [`overwritten`] on a launcher that accshift has to start.
+fn with_a_launcher(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
+    let root = scratch(tag);
+    let live = root.join("live");
+    let service = launching_service(&live, serde_json::json!({}));
+    let ctx = TempCtx { root };
+    overwrite(&service, &ctx, &live);
+    (service, ctx, live)
+}
+
+#[test]
+fn a_restore_that_cannot_date_the_account_is_not_a_failed_one() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-date");
+    let config = crate::storage::portable_config_path(&ctx).unwrap();
+    // Two items, the swap, the account recorded, then the end.
+    *service.probes.at_restore_step.lock().unwrap() = Some(Box::new(move |step| {
+        if step == 5 {
+            let _ = fs::remove_file(config.with_extension("bak"));
+            fs::write(&config, b"{").unwrap();
+        }
+    }));
+    service.restore_previous(&ctx, ANNA).unwrap();
+    config_bridge::touch_account(&ctx, "gog", ANNA, 2).unwrap_err();
+    assert_eq!(live_session(&live), "anna");
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
@@ -266,6 +436,28 @@ fn a_swap_of_stored_sessions_cut_halfway_loses_neither() {
         assert_eq!(folders(&service, &ctx), [ANNA, CARLA], "step {step}");
         let _ = fs::remove_dir_all(&ctx.root);
     }
+}
+
+// Regression: the account showed no session until the launcher was closed, and
+// the error of a switch sent the user to add it again.
+#[test]
+fn a_swap_cut_halfway_is_undone_while_the_launcher_runs() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-cut-running");
+    add(&service, &ctx, &live, CARLA, "carla");
+    cut_at(&service, &ctx, 0);
+    // Between its two renames.
+    let folder = service.snapshot_root(&ctx, ANNA).unwrap();
+    let aside = folder.with_file_name(format!("{ANNA}.accshift-restore-old"));
+    fs::rename(&folder, aside).unwrap();
+    *service.probes.open.lock().unwrap() = service.process_names().first().cloned();
+
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+    assert_eq!(live_session(&live), "carla");
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
+    assert_eq!(folders(&service, &ctx), [ANNA, CARLA]);
+    let _ = fs::remove_dir_all(&ctx.root);
 }
 
 fn cut_at(service: &DescriptorService, ctx: &TempCtx, step: usize) {
