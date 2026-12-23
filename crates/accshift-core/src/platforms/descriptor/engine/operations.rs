@@ -160,18 +160,12 @@ impl DescriptorService {
         let live = self.read_identity_detail(&runtime);
         let cfg = config::load_config(app);
         let mut known: HashSet<String> = self.discovered_ids(&runtime, &cfg).into_iter().collect();
-        // A hook reads the id off the session files cleared below, so a
-        // forgotten account that shows up again is one signed back in to.
-        let hooked = matches!(
-            runtime.profile.identity.source,
-            IdentitySource::NativeHook { .. }
-        );
+        // When the id goes with the session cleared below, an account that is
+        // not listed and shows up again is one signed back in to.
+        if !add_clears_identity(runtime.profile) {
+            known.extend(live.as_ref().map(|found| found.id.clone()));
+        }
         let blocked = self.blocked_ids(&cfg);
-        known.extend(
-            live.as_ref()
-                .map(|found| found.id.clone())
-                .filter(|id| !(hooked && blocked.contains(id))),
-        );
         known.extend(stored.iter().cloned());
 
         if runtime.profile.setup.adopt_signed_in {
@@ -328,15 +322,12 @@ impl DescriptorService {
 
         // The launcher's own marker first, then anything the platform leaves on
         // disk: some write the id where we can read it only after a restart.
-        // A hook reads the files this flow cleared, so an account listed with
-        // nothing to restore was signed in to since.
-        let hooked = matches!(
-            runtime.profile.identity.source,
-            IdentitySource::NativeHook { .. }
-        );
+        // When this flow cleared what the id is read from, an account listed
+        // with nothing to restore was signed in to since.
+        let cleared = add_clears_identity(runtime.profile);
         let found = self.read_identity_detail(&runtime).filter(|found| {
             !job.known_account_ids.contains(&found.id)
-                || hooked && !self.snapshot_has_content(app, &found.id)
+                || cleared && !self.snapshot_has_content(app, &found.id)
         });
         let new_identity = found.as_ref().map(|found| found.id.clone()).or_else(|| {
             self.discovered_ids(&runtime, &config::load_config(app))

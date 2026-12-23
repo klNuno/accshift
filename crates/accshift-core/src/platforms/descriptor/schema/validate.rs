@@ -274,6 +274,18 @@ impl OsProfile {
     }
 
     pub(super) fn validate_state(&self, source: &str, field: &str) -> Result<(), DescriptorError> {
+        // Left behind by a switch, the file would still name the account that
+        // left, and the next capture would go under it.
+        if let Some(path) = self.identity.source.session_file() {
+            if !self.state.files.iter().any(|item| item.live == *path) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{field}.identity.source.path"),
+                    "expected the `live` location of a `state.files` item: the id must follow the session",
+                ));
+            }
+        }
+
         for (index, item) in self.state.files.iter().enumerate() {
             let at = format!("{field}.state.files[{index}]");
             validate_spec_in_file_roots(
@@ -574,6 +586,32 @@ impl Identity {
                         source,
                         format!("{field}.source.prefix"),
                         "expected `prefix` or `nearWord`, found neither: without one, any id on the line would do",
+                    ));
+                }
+            }
+            IdentitySource::JsonFile { path, key } => {
+                validate_spec_in_file_roots(
+                    source,
+                    &format!("{field}.source.path"),
+                    path,
+                    roots,
+                    false,
+                )?;
+                validate_json_key(source, &format!("{field}.source.key"), key)?;
+            }
+            IdentitySource::IniFile { path, key, .. } => {
+                validate_spec_in_file_roots(
+                    source,
+                    &format!("{field}.source.path"),
+                    path,
+                    roots,
+                    false,
+                )?;
+                if key.trim().is_empty() {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.source.key"),
+                        "expected a key name, found an empty string",
                     ));
                 }
             }

@@ -348,6 +348,26 @@ fn reads_untracked_sessions(profile: &OsProfile) -> bool {
         && !matches!(profile.identity.source, IdentitySource::Synthetic)
 }
 
+/// Whether the id is read out of the session itself: a hook reads it there, and
+/// so do the sources that name a session file.
+fn session_names_itself(source: &IdentitySource) -> bool {
+    matches!(source, IdentitySource::NativeHook { .. }) || source.session_file().is_some()
+}
+
+/// Whether an add clears what the id is read from: one read after that comes
+/// from a new sign-in.
+fn add_clears_identity(profile: &OsProfile) -> bool {
+    let source = &profile.identity.source;
+    match source.session_file() {
+        Some(path) => profile
+            .state
+            .files
+            .iter()
+            .any(|item| item.clear_on_setup && item.live == *path),
+        None => session_names_itself(source),
+    }
+}
+
 /// How far back from an id a log line is searched for the word that says the
 /// id belongs to an account, rather than being any other identifier on the line.
 const NEAR_WORD_WINDOW: usize = 10;
@@ -377,12 +397,14 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
     }
     match &profile.identity.source {
         IdentitySource::LogTail { path, .. } => placeholders.extend(path.placeholders()),
+        // Its file is one of the state files, read above.
+        IdentitySource::JsonFile { .. } | IdentitySource::IniFile { .. } => {}
         IdentitySource::NativeHook { paths, .. } => {
             for path in paths.values() {
                 placeholders.extend(path.placeholders());
             }
         }
-        _ => {}
+        IdentitySource::Registry { .. } | IdentitySource::Synthetic => {}
     }
     for condition in profile
         .setup

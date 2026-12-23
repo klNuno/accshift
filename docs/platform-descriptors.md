@@ -131,7 +131,29 @@ unfiltered.
 | `registry`   | `root`, `key`, `value`.                                                                                             |
 | `synthetic`  | Nothing: the launcher exposes no id, so one is minted at capture.                                                   |
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
+| `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
+| `iniFile`    | `path`, `section`, `key`. Without `section`, the lines above the first one. Names match in any case.                |
 | `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord` and `epic`. |
+
+`jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
+`live` location of one of the `state.files`, written the same way. A file that a
+switch leaves behind would keep naming the account that left, and the next capture
+would go under it. Give that item `clearOnSetup`, so that an add never takes the
+account that was there for the new one:
+
+```json
+"identity": {
+  "source": {
+    "kind": "jsonFile",
+    "path": "${LOCALAPPDATA}/Acme/session.json",
+    "key": "user.id"
+  },
+  "format": { "charset": "digits", "maxLength": 20 },
+  "current": "identity"
+}
+```
+
+A value that does not fit `format` names nobody.
 
 `format` is `charset` (`digits`, `hex`, `alphanumeric`, `uuid`), `maxLength`,
 `minLength`, `lowercase` and an optional `invalidMessage`. Account ids are joined
@@ -148,9 +170,10 @@ signed in to another account from the launcher. That session is captured under i
 own id, and listed, before a switch or an add replaces it. An account the user
 forgot is remembered as such and is not captured again until they add it back.
 
-A hook says who is signed in to a session this profile can recognise. When
-`captureWhen` finds a session the hook cannot name, a switch or an add stops there
-and asks the user to sign out first, rather than replace it with no copy kept.
+`nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
+`current` set to `identity`, when `captureWhen` finds a session that does not say
+whose it is, a switch or an add stops there and asks the user to sign out first,
+rather than replace it with no copy kept.
 
 ### `state`: what is captured and restored
 
@@ -266,7 +289,7 @@ no descriptor to point into yet:
 ```
 Invalid platform descriptor acme.json: field `line 14 column 27` could not be
   read: unknown variant `file`, expected one of `registry`, `synthetic`,
-  `logTail`, `nativeHook`
+  `logTail`, `jsonFile`, `iniFile`, `nativeHook`
 ```
 
 There is no silent failure at run time: a field the engine does not understand is

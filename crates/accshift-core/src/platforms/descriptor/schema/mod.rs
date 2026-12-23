@@ -377,6 +377,22 @@ pub enum IdentitySource {
         #[serde(default)]
         near_word: String,
     },
+    /// The id is one value of a JSON file captured with the session.
+    JsonFile {
+        /// The `live` location of a `state.files` item, as it is written there.
+        path: PathSpec,
+        /// Member names joined by dots.
+        key: String,
+    },
+    /// The id is one value of an INI file captured with the session.
+    IniFile {
+        /// The `live` location of a `state.files` item, as it is written there.
+        path: PathSpec,
+        /// Empty for the keys above the first section.
+        #[serde(default)]
+        section: String,
+        key: String,
+    },
     /// Discovery needs code the descriptor cannot express. `name` picks one of
     /// the compiled hooks; `paths` supplies the locations it works on, so the
     /// hook stays inside the sandbox instead of building paths of its own.
@@ -385,6 +401,18 @@ pub enum IdentitySource {
         #[serde(default)]
         paths: BTreeMap<String, PathTemplate>,
     },
+}
+
+impl IdentitySource {
+    /// The session file the id is read from, for the sources that name one.
+    pub fn session_file(&self) -> Option<&PathSpec> {
+        match self {
+            IdentitySource::JsonFile { path, .. } | IdentitySource::IniFile { path, .. } => {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
 }
 
 fn default_tail_bytes() -> u64 {

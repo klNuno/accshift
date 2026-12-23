@@ -336,14 +336,14 @@ impl DescriptorService {
         Ok(())
     }
 
-    /// Stops on a session that is there and that a hook cannot name: whatever
+    /// Stops on a session that is there and does not say whose it is: whatever
     /// comes next would replace it with no copy kept.
     fn refuse_unnamed_session(&self, app: &dyn AppContext) -> Result<(), String> {
         let profile = self.profile()?;
-        let hooked = matches!(profile.identity.source, IdentitySource::NativeHook { .. })
+        let named_by_session = session_names_itself(&profile.identity.source)
             && profile.identity.current == CurrentSource::Identity;
         // Without a gate on the capture, nothing says there is a session.
-        if !hooked || profile.state.capture_when.is_empty() || self.live_in_doubt(app) {
+        if !named_by_session || profile.state.capture_when.is_empty() || self.live_in_doubt(app) {
             return Ok(());
         }
         Err(format!("{}{UNNAMED_SESSION}", self.descriptor.name))

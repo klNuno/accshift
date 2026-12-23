@@ -696,3 +696,45 @@ fn a_credential_root_names_one_windows_entry() {
     .unwrap_err();
     assert_eq!(error.field, "os.linux.roots.credentials[0]");
 }
+
+#[test]
+fn an_id_read_from_a_file_travels_with_the_session() {
+    let with_source = |source: serde_json::Value| {
+        with_windows(|v| v["os"]["windows"]["identity"]["source"] = source.clone())
+    };
+    let session = "${LOCALAPPDATA}/Demo/session.json";
+    for source in [
+        serde_json::json!({ "kind": "jsonFile", "path": session, "key": "user.id" }),
+        serde_json::json!({ "kind": "iniFile", "path": session, "section": "User", "key": "Id" }),
+        serde_json::json!({ "kind": "iniFile", "path": session, "key": "Id" }),
+    ] {
+        with_source(source).unwrap();
+    }
+    for (field, source) in [
+        (
+            "path",
+            serde_json::json!({ "kind": "jsonFile", "path": "${APPDATA}/Demo/session.json", "key": "id" }),
+        ),
+        // In the roots, and left behind by a switch.
+        (
+            "path",
+            serde_json::json!({ "kind": "jsonFile", "path": "${LOCALAPPDATA}/Demo/log.json", "key": "id" }),
+        ),
+        (
+            "key",
+            serde_json::json!({ "kind": "jsonFile", "path": session, "key": "user." }),
+        ),
+        (
+            "key",
+            serde_json::json!({ "kind": "iniFile", "path": session, "section": "User", "key": " " }),
+        ),
+    ] {
+        let error = with_source(source).unwrap_err();
+        assert_eq!(
+            error.field,
+            format!("os.windows.identity.source.{field}"),
+            "{}",
+            error.problem
+        );
+    }
+}
