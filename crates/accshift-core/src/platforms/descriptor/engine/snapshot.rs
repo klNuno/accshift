@@ -86,10 +86,11 @@ impl DescriptorService {
         let mut journal = RestoreJournal::new(
             &self.descriptor.id,
             account_id,
-            self.staging_paths(&runtime)?,
+            self.capture_target(app),
+            self.staging_paths(app, &runtime)?,
         );
         self.write_journal(app, &journal)?;
-        let applied = self.apply_restore(app, &runtime, &cache_dir, &mut journal);
+        let applied = self.apply_restore(app, &runtime, &cache_dir, account_id, &mut journal);
         self.close_restore(app, journal, applied)
     }
 
@@ -99,8 +100,14 @@ impl DescriptorService {
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         cache_dir: &Path,
+        account_id: &str,
         journal: &mut RestoreJournal,
     ) -> Result<(), String> {
+        if runtime.profile.identity.current == CurrentSource::Config {
+            // From here the live state may be a mix of two accounts, which
+            // must not be captured into either.
+            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
+        }
         let mut steps = Vec::new();
         self.stage_restore(runtime, cache_dir, &mut steps)?;
         journal.steps = steps.iter().map(Undo::of).collect::<Result<_, _>>()?;
@@ -109,9 +116,12 @@ impl DescriptorService {
             self.reach_restore_step(index);
             apply_restore_step(step, undo)?;
         }
+        self.reach_restore_step(steps.len());
+        self.record_live_account(app, Some(account_id))?;
+        self.reach_restore_step(steps.len() + 1);
         journal.done = true;
         self.write_journal(app, journal)?;
-        self.reach_restore_step(steps.len());
+        self.reach_restore_step(steps.len() + 2);
         Ok(())
     }
 
@@ -358,7 +368,9 @@ impl DescriptorService {
 }
 
 /// Encrypts one live item into `dest`. `false` when the machine has none.
+/// An empty session file or folder is none: encrypted, nothing would tell.
 fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Result<bool, String> {
+    let empty = |live: &Path| item.snapshot_marker() && !path_has_content(live, true);
     match item {
         StateItem::File(file) => {
             let live = runtime.spec_path(&file.live)?;
@@ -368,9 +380,7 @@ fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Resu
             snapshot_crypto::encrypted_copy_file(&live, dest)?;
         }
         StateItem::Value(value) => {
-/// An empty session file or folder is none: encrypted, nothing would tell.
             let Some(data) = reg::read(value.root, &value.key, &value.value) else {
-    let empty = |live: &Path| item.snapshot_marker() && !path_has_content(live, true);
                 return Ok(false);
             };
             snapshot_crypto::write_encrypted_bytes(dest, data.as_bytes())?;

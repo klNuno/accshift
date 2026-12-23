@@ -147,21 +147,11 @@ impl Undo {
     }
 
     /// The restore went through: the outgoing session's copy goes.
-    pub(super) fn forget_backup(&self) {
-        if let Undo::File {
-            backup: Some(backup),
-            ..
-        }
-        | Undo::Dir {
-            backup: Some(backup),
-            ..
-        } = self
-        {
-            let _ = remove(backup);
-        }
+    pub(super) fn forget_backup(&self) -> Result<(), String> {
+        self.backup().map_or(Ok(()), remove)
     }
 
-    fn backup(&self) -> Option<&Path> {
+    pub(super) fn backup(&self) -> Option<&Path> {
         match self {
             Undo::File { backup, .. } | Undo::Dir { backup, .. } => backup.as_deref(),
             Undo::Value { .. } => None,

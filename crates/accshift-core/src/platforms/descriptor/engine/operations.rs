@@ -76,12 +76,7 @@ impl DescriptorService {
 
         self.restore_snapshot(app, account_id)?;
         self.clear_caches(app);
-        config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())?;
-        if uses_config_marker {
-            config_bridge::set_current_account(app, &self.descriptor.id, account_id)?;
-        }
-        self.record_switch(app, account_id);
-        Ok(())
+        config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
     }
 
     /// Starts the launcher again after an operation closed it and then
@@ -198,12 +193,12 @@ impl DescriptorService {
         }
 
         let setup_id = format!("{}-setup-{}", self.descriptor.id, Uuid::new_v4());
-                closing: false,
         self.jobs.insert(
             setup_id.clone(),
             SetupJob {
                 known_account_ids: known,
                 started_at: now_unix_ms(),
+                closing: false,
             },
         )?;
 
@@ -472,13 +467,18 @@ impl DescriptorService {
                 Ok(resolved) => file_is_fresh(&resolved, *window_ms),
                 Err(_) => false,
             },
+        }
+    }
+
+    pub(super) fn forget(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
+        let account_id = self.validate_account_id(account_id)?;
         // The live session names the real id. Only the capture links it to an
         // opaque one, and the capture is about to go.
         let real_id = is_minted_id(&account_id)
             .then(|| self.captured_identity(app, &self.runtime(app).ok()?, &account_id))
             .flatten()
             .filter(|id| self.id_is_valid(id));
-        }
+        config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
         if let Some(real_id) = real_id {
             let listed = config_bridge::accounts(app, &self.descriptor.id)
                 .iter()
@@ -487,11 +487,6 @@ impl DescriptorService {
                 config_bridge::block_account(app, &self.descriptor.id, &real_id)?;
             }
         }
-    }
-
-    pub(super) fn forget(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
-        let account_id = self.validate_account_id(account_id)?;
-        config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
         if self.remembers_forgotten() {
             // The account is still on disk, so without this the next listing
             // or capture finds it again and forgetting appears not to work.

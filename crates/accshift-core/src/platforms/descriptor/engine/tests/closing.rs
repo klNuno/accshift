@@ -103,6 +103,27 @@ fn a_helper_that_stays_open_leaves_the_launcher_started_again() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_session_file_that_cannot_be_replaced_leaves_everything_as_it_was() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let _config = config_guard();
+    let root = scratch("held-session");
+    let live = root.join("live");
+    let (service, ctx, live) = two_accounts(&root, &fixture(&live));
+    // The capture still reads it.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(live.join("auth").join("nested").join("token.bin"))
+        .unwrap();
+    assert!(service.switch(&*ctx, "bbbb2222").is_err());
+    drop(held);
+    unchanged(&ctx, &live);
+    let _ = fs::remove_dir_all(&root);
+}
+
 // Regression: the setup ended on that error, so closing the launcher as asked
 // led nowhere and the next "add" wiped the session just signed in to.
 #[test]

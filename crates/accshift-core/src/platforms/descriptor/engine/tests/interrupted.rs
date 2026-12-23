@@ -30,6 +30,12 @@ fn service(live_root: &Path) -> DescriptorService {
     )
 }
 
+/// Where a restore of one step can be cut: before it, before its account is
+/// recorded, before it is marked done, before the copies go.
+const CUTS_OF_ONE_STEP: usize = 4;
+/// Every step of [`cut`] went through: only copies are left to delete.
+const DONE: usize = 5;
+
 fn sign_in(live: &Path, id: &str) {
     seed_live_session(live, id.as_bytes());
     reg::fake::set(RegistryHive::CurrentUser, TEST_KEY, "userId", id);
@@ -64,20 +70,22 @@ fn cut(root: &Path, step: usize) -> (DescriptorService, TempCtx, PathBuf) {
     sign_in(&live, "bbbb");
     service.save_snapshot(&ctx, "bbbb").unwrap();
     sign_in(&live, "aaaa");
+    cut_switch(&service, &ctx, "bbbb", step);
+    (service, ctx, live)
+}
+
+fn cut_switch(service: &DescriptorService, ctx: &dyn AppContext, target: &str, step: usize) {
     *service.probes.power_cut_at.lock().unwrap() = Some(step);
-    let dead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        service.switch(&ctx, "bbbb")
-    }));
+    let dead =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.switch(ctx, target)));
     assert!(dead.is_err(), "the power was not cut at step {step}");
     *service.probes.power_cut_at.lock().unwrap() = None;
-    (service, ctx, live)
 }
 
 #[test]
 fn the_next_switch_undoes_a_restore_cut_halfway_before_it_captures() {
     let _config = config_guard();
-    // The last one is after the third step, before the copies are deleted.
-    for step in 0..4 {
+    for step in 0..=DONE {
         let _registry = reg::fake::install();
         let root = scratch("cut-switch");
         let (service, ctx, live) = cut(&root, step);
@@ -98,7 +106,8 @@ fn the_next_switch_undoes_a_restore_cut_halfway_before_it_captures() {
 #[test]
 fn the_startup_pass_puts_the_outgoing_session_back() {
     let _config = config_guard();
-    for (step, owner) in [(0, "aaaa"), (1, "aaaa"), (2, "aaaa"), (3, "bbbb")] {
+    for step in 0..=DONE {
+        let owner = if step == DONE { "bbbb" } else { "aaaa" };
         let _registry = reg::fake::install();
         let root = scratch("cut-startup");
         let (service, ctx, live) = cut(&root, step);
@@ -159,5 +168,228 @@ fn a_capture_cut_between_its_two_renames_comes_back_at_startup() {
 
     service.settle_at_startup(&ctx).unwrap();
     assert!(service.has_snapshot(&ctx, "aaaa"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+// Regression: the launcher's log named the account signed in to after the
+// cut, so its good capture was replaced by the outgoing session.
+#[test]
+fn an_undone_switch_is_not_captured_as_the_account_the_log_names() {
+    let _config = config_guard();
+    for step in 0..CUTS_OF_ONE_STEP {
+        let root = scratch("cut-log");
+        let live = root.join("live");
+        let ctx = TempCtx { root: root.clone() };
+        let service = log_service(&live);
+        for (id, session) in [(UUID_TWO, "two"), (UUID_ONE, "one")] {
+            write_log(&live, id, Duration::ZERO);
+            fs::write(live.join("user.dat"), session).unwrap();
+            service.save_snapshot(&ctx, id).unwrap();
+            config_bridge::touch_account(&ctx, "ubisoft", id, 1).unwrap();
+        }
+        cut_switch(&service, &ctx, UUID_TWO, step);
+        append_log(
+            &live,
+            &format!("[00:01] AccountStartupUser.cpp - User: {UUID_TWO} logged in"),
+        );
+
+        service.settle_at_startup(&ctx).unwrap();
+        service.capture_current_account(&ctx).unwrap();
+        for (id, session) in [(UUID_ONE, "one"), (UUID_TWO, "two")] {
+            let stored = service.snapshot_root(&ctx, id).unwrap().join("user.dat");
+            assert_eq!(
+                String::from_utf8(read_decrypted_bytes(&stored).unwrap()).unwrap(),
+                session,
+                "cut at step {step}"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_session_nobody_could_name_is_not_captured_as_the_one_the_log_names() {
+    let _config = config_guard();
+    let root = scratch("cut-unnamed");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = log_service(&live);
+    write_log(&live, UUID_TWO, Duration::ZERO);
+    fs::write(live.join("user.dat"), "two").unwrap();
+    service.save_snapshot(&ctx, UUID_TWO).unwrap();
+    let log = live.join("logs").join("launcher_log.txt");
+    fs::write(&log, "UbisoftConnect.cpp - launcher starting\n").unwrap();
+    fs::write(live.join("user.dat"), "unnamed").unwrap();
+    cut_switch(&service, &ctx, UUID_TWO, 1);
+    let signed_in = format!("[00:01] AccountStartupUser.cpp - User: {UUID_TWO} logged in");
+    append_log(&live, &signed_in);
+
+    service.settle_at_startup(&ctx).unwrap();
+    service.capture_current_account(&ctx).unwrap();
+    let stored = service.snapshot_root(&ctx, UUID_TWO).unwrap();
+    assert_eq!(
+        read_decrypted_bytes(&stored.join("user.dat")).unwrap(),
+        b"two"
+    );
+    append_log(&live, &signed_in);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_TWO));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A platform tracked through the config, cut while switching from the first
+/// account to the second.
+fn marker_after_a_cut(
+    platform: &str,
+    service: &DescriptorService,
+    ctx: &TempCtx,
+    [outgoing, incoming]: [&str; 2],
+    step: usize,
+) -> Option<String> {
+    for id in [outgoing, incoming] {
+        config_bridge::touch_account(ctx, platform, id, 1).unwrap();
+    }
+    config_bridge::set_current_account(ctx, platform, outgoing).unwrap();
+    cut_switch(service, ctx, incoming, step);
+    service.settle_at_startup(ctx).unwrap();
+    config_bridge::current_account(ctx, platform)
+}
+
+#[test]
+fn a_cut_switch_names_the_account_the_session_store_holds() {
+    let _config = config_guard();
+    const TARGET: &str = "111111111111111111";
+    for step in 0..CUTS_OF_ONE_STEP {
+        let root = scratch("cut-hook");
+        let live = root.join("live");
+        let ctx = TempCtx { root: root.clone() };
+        let service = hook_service(&live);
+        for id in [TARGET, SNOWFLAKE] {
+            seed_store(&live, id, None);
+            service.save_snapshot(&ctx, id).unwrap();
+        }
+        let marker = marker_after_a_cut("discord", &service, &ctx, [SNOWFLAKE, TARGET], step);
+        assert_eq!(marker, service.read_identity(&ctx), "cut at step {step}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_cut_switch_still_captures_a_session_that_names_nobody() {
+    let _config = config_guard();
+    // A file and a folder.
+    for step in 0..CUTS_OF_ONE_STEP + 1 {
+        let root = scratch("cut-synthetic");
+        let live = root.join("live");
+        let ctx = TempCtx { root: root.clone() };
+        let service = super::service(&live);
+        for id in ["bbbb2222", "aaaa1111"] {
+            seed_live_session(&live, id.as_bytes());
+            service.save_snapshot(&ctx, id).unwrap();
+        }
+        let marker = marker_after_a_cut("gog", &service, &ctx, ["aaaa1111", "bbbb2222"], step);
+        let owner = fs::read_to_string(live.join("session.json")).unwrap();
+        assert_eq!(marker, Some(owner.clone()), "cut at step {step}");
+
+        // The launcher refreshes that session, then the next capture takes it.
+        seed_live_session(&live, b"refreshed");
+        service.capture_current_account(&ctx).unwrap();
+        let stored = service
+            .snapshot_root(&ctx, &owner)
+            .unwrap()
+            .join("session.json");
+        assert_eq!(read_decrypted_bytes(&stored).unwrap(), b"refreshed");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_forgotten_account_does_not_come_back_with_the_session_put_back() {
+    let _config = config_guard();
+    let root = scratch("cut-forget");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = super::service(&live);
+    for id in ["bbbb2222", "aaaa1111"] {
+        seed_live_session(&live, id.as_bytes());
+        service.save_snapshot(&ctx, id).unwrap();
+        config_bridge::touch_account(&ctx, "gog", id, 1).unwrap();
+    }
+    config_bridge::set_current_account(&ctx, "gog", "aaaa1111").unwrap();
+    cut_switch(&service, &ctx, "bbbb2222", 1);
+    service.forget(&ctx, "aaaa1111").unwrap();
+
+    service.switch(&ctx, "bbbb2222").unwrap();
+    assert_eq!(config_bridge::accounts(&ctx, "gog").len(), 1);
+    assert!(!service.has_snapshot(&ctx, "aaaa1111"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+// Regression: the journal went with its only trace of a decrypted copy that
+// an antivirus was holding.
+#[test]
+fn a_copy_that_cannot_be_deleted_yet_is_deleted_later() {
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("cut-held-copy");
+    let (service, ctx, live) = cut(&root, DONE);
+    let journal = service.journal_path(&ctx).unwrap();
+    let copy = live.join("session.json.accshift-restore-old");
+
+    let held = hold(&copy);
+    service.settle_at_startup(&ctx).unwrap();
+    assert!(journal.exists(), "nothing knows the copy is still there");
+    // A whole switch in between does not lose it.
+    service.switch(&ctx, "aaaa").unwrap();
+    assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"]);
+    assert!(copy.exists() && journal.exists());
+    drop(held);
+
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(leftovers(&live), Vec::<String>::new());
+    assert!(!journal.exists());
+    assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_journal_that_cannot_be_deleted_fails_nothing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("cut-held-journal");
+    let (service, ctx, live) = cut(&root, DONE);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(service.journal_path(&ctx).unwrap())
+        .unwrap();
+    let settled = service.settle_at_startup(&ctx);
+    assert!(settled.is_ok(), "{settled:?}");
+    assert_eq!(leftovers(&live), Vec::<String>::new());
+    drop(held);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_item_2_0_3_left_aside_in_a_capture_comes_back_at_startup() {
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("cut-old-capture");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service(&live);
+    sign_in(&live, "aaaa");
+    service.save_snapshot(&ctx, "aaaa").unwrap();
+    let folder = service.snapshot_root(&ctx, "aaaa").unwrap();
+    fs::rename(
+        folder.join("auth"),
+        folder.join("auth.accshift-capture-old"),
+    )
+    .unwrap();
+
+    service.settle_at_startup(&ctx).unwrap();
+    assert!(folder.join("auth").is_dir());
     let _ = fs::remove_dir_all(&root);
 }
