@@ -12,6 +12,9 @@ use serde_json::Value;
 
 impl RealBackend {
     pub(super) fn note_failure(&self, platform: &str, operation: &str, error: &PlatformError) {
+        if asks_about_a_game(error) {
+            return;
+        }
         let diagnostic = crate::backend::SupportDiagnostic::new(platform, operation, error.kind);
         *self.diagnostic.lock().unwrap_or_else(|e| e.into_inner()) = Some(diagnostic);
     }
@@ -69,17 +72,33 @@ pub(super) fn switch_account(
     if let Err(error) = &result {
         backend.note_failure(platform_id, "switch", error);
     }
-    let error_code = result
-        .as_ref()
-        .err()
-        .map(|e| telemetry::error_code_for_kind(e.kind).to_string());
-    backend.telemetry.track(Event::PlatformSwitch {
+    if let Some(event) = switch_event(platform_id, duration_ms, &result) {
+        backend.telemetry.track(event);
+    }
+    result.map_err(BackendError::from)
+}
+
+/// A refusal over a running game: the app asks the user, nothing failed.
+pub(super) fn asks_about_a_game(error: &PlatformError) -> bool {
+    platforms::steam::running_game_name(&error.message).is_some()
+}
+
+/// The event of a switch that ended; none when it only asks about a game.
+fn switch_event(
+    platform_id: &str,
+    duration_ms: u64,
+    result: &Result<(), PlatformError>,
+) -> Option<Event> {
+    let error = result.as_ref().err();
+    if error.is_some_and(asks_about_a_game) {
+        return None;
+    }
+    Some(Event::PlatformSwitch {
         platform: platform_id.to_string(),
         duration_ms,
-        success: result.is_ok(),
-        error_code,
-    });
-    result.map_err(BackendError::from)
+        success: error.is_none(),
+        error_code: error.map(|e| telemetry::error_code_for_kind(e.kind).to_string()),
+    })
 }
 
 /// Backs `Backend::platform_forget_account`.
@@ -200,4 +219,36 @@ pub(super) fn dry_run(
     let plan = require_service(platform_id)?.dry_run(backend.ctx.clone(), account_id)?;
     serde_json::from_value(plan)
         .map_err(|e| BackendError::new(format!("Unreadable dry run plan: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Backend;
+    use accshift_core::error::AppError;
+
+    fn refusal() -> PlatformError {
+        AppError::SteamGameRunning("Portal 2".into()).into()
+    }
+
+    // Regression: the refusal behind the question counted as a failed switch.
+    #[test]
+    fn a_question_about_a_running_game_is_no_failure() {
+        assert!(switch_event("steam", 1, &Err(refusal())).is_none());
+        let backend = RealBackend::new().unwrap();
+        let _ = backend.track_operation::<()>("bulk_edit", Some("steam"), Err(refusal()));
+        assert!(backend.support_diagnostic().is_none());
+
+        let failure = || PlatformError::other("Steam is gone");
+        assert!(matches!(
+            switch_event("steam", 1, &Err(failure())),
+            Some(Event::PlatformSwitch { success: false, .. })
+        ));
+        assert!(matches!(
+            switch_event("steam", 1, &Ok(())),
+            Some(Event::PlatformSwitch { success: true, .. })
+        ));
+        let _ = backend.track_operation::<()>("bulk_edit", Some("steam"), Err(failure()));
+        assert!(backend.support_diagnostic().is_some());
+    }
 }

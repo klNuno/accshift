@@ -12,6 +12,7 @@
 //! after the window. Before that, and for ever on a backend without an
 //! endpoint, every event is dropped.
 
+use super::platform::asks_about_a_game;
 use super::RealBackend;
 use crate::error::{BackendError, BackendResult};
 use crate::types::{SettingsSnapshot, TelemetryUiState};
@@ -199,14 +200,16 @@ impl RealBackend {
 
     /// Records a command's result: a failed one
     /// records `operation_failed` with its typed error family, then goes back
-    /// unchanged. A success records nothing.
+    /// unchanged. A success records nothing, a refusal over a running game
+    /// neither.
     pub(super) fn track_operation<T>(
         &self,
         operation: &str,
         platform_id: Option<&str>,
         result: Result<T, PlatformError>,
     ) -> BackendResult<T> {
-        if let Err(error) = &result {
+        let failure = result.as_ref().err();
+        if let Some(error) = failure.filter(|error| !asks_about_a_game(error)) {
             self.note_failure(platform_id.unwrap_or_default(), operation, error);
             self.telemetry.track(Event::OperationFailed {
                 operation: operation.to_string(),
