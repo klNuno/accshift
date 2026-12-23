@@ -9,18 +9,20 @@ Worker name did not.
 Open source so anyone can verify what happens to data sent by the app.
 
 Analytics are stored in [PostHog](https://posthog.com) EU Cloud. This Worker is
-the privacy layer in front of it: it stores nothing itself, strips the client IP
-before anything leaves Cloudflare, and holds the API key that makes deletion and
-export possible.
+the privacy layer in front of it: it has no storage of its own, strips the client
+IP before anything leaves Cloudflare, and holds the API key that makes deletion
+and export possible.
 
 ## What the Worker does
 
 - `POST /track` accepts Mode A or Mode B event batches and forwards them to
   PostHog; their identifier behavior is detailed below
 - `POST /consent` records one aggregate onboarding-choice event carrying no
-  installation identifier
+  installation identifier. The app calls it for the basic and enhanced choices
+  only
 - `POST /forget` deletes the PostHog person tied to an `install_id` and queues
-  deletion of their events (Mode B, GDPR art. 17)
+  deletion of their events (Mode B, GDPR art. 17). `deleted` in the answer says
+  whether there was a person to delete
 - `POST /export` returns the PostHog events tied to an `install_id`
   (Mode B, GDPR art. 20)
 
@@ -96,9 +98,10 @@ The app could POST to PostHog itself. It does not, for four reasons:
   machine, when it parses and sits within 24 hours of the Worker's clock.
   Otherwise they fall back to arrival time. A batch covers up to five minutes,
   so stamping it all at arrival used to flatten that window onto one point and
-  lose the ordering inside it.
-- Onboarding choices store no identifier at all. Even a refusal is recorded
-  against a single shared aggregate id, never one tied to an installation.
+  lose the ordering inside it. The Mode A `ping` is the exception, see above.
+- Onboarding choices store no identifier at all: they land on a single shared
+  aggregate id, never one tied to an installation. The app does not send a
+  refusal. The endpoint still accepts one, because older versions sent it.
 - Anti-abuse rate limiting masks IPs (/24 v4, /48 v6) in alert emails.
 - Cloudflare processes telemetry in transit. PostHog Inc. stores it, in the EU
   region. Resend receives operational alert emails only, including a masked IP
@@ -198,10 +201,11 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... npx wrangler deploy
 A successful run prints `Deployed accshift-telemetry triggers` followed by the
 custom domain, which is the line proving the zone permission resolved.
 
-Deploying by hand stays available for a fork or an emergency:
+Deploying by hand stays available for a fork or an emergency (`run` matters:
+`pnpm deploy` alone is a pnpm command of its own):
 
 ```bash
-pnpm deploy
+pnpm run deploy
 ```
 
 Whichever route it takes, verify the deploy landed rather than trusting a green
@@ -252,10 +256,10 @@ rather than the production one, since `wrangler dev` writes real events.
   the PostHog project billing limit.
 - A 200 from PostHog's ingestion endpoint means the batch was accepted, not
   that every event in it was valid. Ingestion errors are not visible here.
-- A `/track` batch is rejected with 502 when PostHog is unreachable. The client
-  drops its in-memory buffer on error and does not retry, so those events are
-  lost rather than queued. This is deliberate: nothing about telemetry is worth
-  persisting to a user's disk.
+- A `/track` batch is rejected with 502 when PostHog is unreachable. The app
+  keeps up to 200 events in memory and retries, waiting longer after each
+  failure, up to an hour. What is still unsent when it closes is lost. This is
+  deliberate: nothing about telemetry is worth persisting to a user's disk.
 
 ## Licence
 
