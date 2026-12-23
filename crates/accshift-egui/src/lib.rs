@@ -716,6 +716,9 @@ mod tests {
             use accshift_app::storage::CLIENT_STORE_SETTINGS;
             use std::time::Duration;
 
+            // A signal test running beside this one shortens the wait.
+            #[cfg(unix)]
+            let _signal = crate::window::signal::test_lock(libc::SIGTERM);
             let dir = scratch("close-during-switch");
             let (mut shell, backend) = shell_with_an_unsaved_setting(&dir);
             let (held, wait) = std::sync::mpsc::channel();
@@ -754,6 +757,9 @@ mod tests {
             // moved window gave up after 5 s and came back where it was.
             use std::time::Duration;
 
+            // A signal test running beside this one shortens the wait.
+            #[cfg(unix)]
+            let _signal = crate::window::signal::test_lock(libc::SIGTERM);
             let dir = scratch("close-geometry");
             let mut shell = shell(&dir, None);
             let (held, wait) = std::sync::mpsc::channel();

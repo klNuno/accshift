@@ -3,14 +3,17 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// The keys [`save_window_geometry`] writes in the config file.
-pub(crate) const WINDOW_KEYS: [&str; 5] = [
-    "window_width",
-    "window_height",
-    "window_x",
-    "window_y",
-    "window_scale",
-];
+/// `config` without what [`save_window_geometry`] writes.
+pub(crate) fn without_window(config: AppConfig) -> AppConfig {
+    AppConfig {
+        window_width: None,
+        window_height: None,
+        window_x: None,
+        window_y: None,
+        window_scale: None,
+        ..config
+    }
+}
 
 /// Turn a physical-pixel measurement into the logical pixels this config
 /// stores. Same arithmetic as `dpi::PhysicalSize::to_logical`, kept here so the

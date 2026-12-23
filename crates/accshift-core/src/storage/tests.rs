@@ -520,6 +520,34 @@ fn a_window_move_is_no_outside_change() {
 }
 
 #[test]
+fn the_first_window_move_is_no_outside_change() {
+    // Regression: the save that creates the files, or that puts a file
+    // edited by hand in this app's order, read as another program's.
+    let _io = crate::config::config_io_test_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ctx = TestCtx {
+        root: unique_test_root("window-move-first"),
+    };
+    let before = config_fingerprints(&ctx);
+    move_window(&ctx, 40.0);
+    assert!(portable_config_path(&ctx).unwrap().exists());
+    assert_eq!(config_fingerprints(&ctx), before);
+
+    let path = local_config_path(&ctx).unwrap();
+    fs::write(
+        &path,
+        r#"{ "window_x": 1.0, "epic": {}, "steam": { "path_override": "D:/Steam" } }"#,
+    )
+    .unwrap();
+    let edited = config_fingerprints(&ctx);
+    assert_ne!(edited, before);
+    move_window(&ctx, 90.0);
+    assert_eq!(config_fingerprints(&ctx), edited);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
 fn an_outside_change_between_two_window_moves_still_shows() {
     let _io = crate::config::config_io_test_mutex()
         .lock()
