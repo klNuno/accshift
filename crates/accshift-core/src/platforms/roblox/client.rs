@@ -47,17 +47,26 @@ pub(super) fn read_cookie_from_registry() -> Result<Option<String>, String> {
     Ok(value.as_deref().and_then(unwrap_registry_cookie))
 }
 
-/// Before switching away from the active account, capture any cookie rotation
-/// that Roblox Studio performed in HKCU. Studio refreshes `.ROBLOSECURITY`
-/// in place; if we ignore it and later overwrite the registry with our stored
-/// (now stale) cookie, the user gets logged out. Windows-only; no-op elsewhere.
+/// Before a switch overwrites the live HKCU cookie, save it to the account it
+/// belongs to. Studio refreshes `.ROBLOSECURITY` in place, so the live cookie
+/// can be newer than every stored one; losing it logs its account out.
+/// Windows-only; no-op elsewhere.
+///
+/// The owner is the account Roblox says the cookie signs in. `last_used_at`
+/// cannot tell: adding an account sets it without writing the registry. A
+/// cookie Roblox does not confirm, or of an account not saved here, changes
+/// nothing. `read_live` and `validate` are injected so tests touch neither the
+/// registry nor the network.
+///
 /// Returns `true` only when the store was actually rewritten, so the caller can
 /// skip re-reading it when nothing changed.
 pub(super) fn persist_rotated_cookie(
     app_handle: &dyn AppContext,
-    account: &RobloxAccountConfig,
+    accounts: &[RobloxAccountConfig],
+    read_live: impl FnOnce() -> Result<Option<String>, String>,
+    validate: impl FnOnce(&str) -> Result<AuthenticatedUserResponse, String>,
 ) -> bool {
-    let live = match read_cookie_from_registry() {
+    let live = match read_live() {
         Ok(Some(cookie)) => cookie,
         Ok(None) => return false,
         Err(e) => {
@@ -71,35 +80,27 @@ pub(super) fn persist_rotated_cookie(
         }
     };
 
-    let stored = match crate::os::decrypt_secret(&account.cookie_encrypted) {
-        Ok(c) => c,
-        Err(e) => {
-            log_platform_error(
-                app_handle,
-                "roblox.switch_account",
-                "Could not decrypt stored cookie for rotation check",
-                format!("{e}"),
-            );
-            return false;
-        }
-    };
-
-    if live.trim() == stored.trim() {
+    let already_saved = accounts
+        .iter()
+        .filter(|a| !a.cookie_encrypted.is_empty())
+        .any(|a| match crate::os::decrypt_secret(&a.cookie_encrypted) {
+            Ok(stored) => stored.trim() == live.trim(),
+            Err(e) => {
+                log_platform_error(
+                    app_handle,
+                    "roblox.switch_account",
+                    "Could not decrypt stored cookie for rotation check",
+                    format!("{e}"),
+                );
+                false
+            }
+        });
+    if already_saved {
         return false;
     }
 
-    // The active-account guess in switch_account (max last_used_at) is only a
-    // hint: adding a cookie via add_account_by_cookie bumps last_used_at
-    // without ever writing the registry, so the live registry cookie can
-    // belong to a DIFFERENT account than the one guessed here. Overwriting
-    // this account's stored cookie with a cookie that is not its own would
-    // permanently destroy its real session and alias it to another account's
-    // credentials. Before persisting, confirm the live cookie actually
-    // authenticates as this same user; on any mismatch or doubt, leave the
-    // stored cookie untouched (fail closed).
-    match validate_cookie_blocking(&live) {
-        Ok(user) if user.id.to_string() == account.user_id => {}
-        Ok(_) => return false,
+    let owner_id = match validate(&live) {
+        Ok(user) => user.id.to_string(),
         Err(e) => {
             log_platform_error(
                 app_handle,
@@ -109,6 +110,9 @@ pub(super) fn persist_rotated_cookie(
             );
             return false;
         }
+    };
+    if !accounts.iter().any(|a| a.user_id == owner_id) {
+        return false;
     }
 
     let encrypted = match crate::os::encrypt_secret(&live) {
@@ -130,7 +134,7 @@ pub(super) fn persist_rotated_cookie(
     // rotation re-encrypts to a fresh UUID, leaving the previous entry orphaned
     // otherwise (finding K8). forget_account already does the same.
     let old_token;
-    if let Some(a) = accounts.iter_mut().find(|a| a.user_id == account.user_id) {
+    if let Some(a) = accounts.iter_mut().find(|a| a.user_id == owner_id) {
         old_token = std::mem::replace(&mut a.cookie_encrypted, encrypted);
     } else {
         return false;
@@ -151,7 +155,7 @@ pub(super) fn persist_rotated_cookie(
     // dangling keyring entry must not fail the rotation.
     let new_token = accounts
         .iter()
-        .find(|a| a.user_id == account.user_id)
+        .find(|a| a.user_id == owner_id)
         .map(|a| a.cookie_encrypted.as_str())
         .unwrap_or("");
     if !old_token.is_empty() && old_token != new_token {
@@ -169,7 +173,7 @@ pub(super) fn persist_rotated_cookie(
         app_handle,
         "roblox.switch_account",
         "Persisted rotated Roblox cookie from registry",
-        format!("userId={}", crate::platforms::redact_id(&account.user_id)),
+        format!("userId={}", crate::platforms::redact_id(&owner_id)),
     );
 
     true
