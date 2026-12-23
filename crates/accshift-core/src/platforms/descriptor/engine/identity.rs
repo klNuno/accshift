@@ -442,7 +442,7 @@ impl DescriptorService {
 
     /// The id a native hook reads in the account's capture. The hook wants
     /// files, so the store it reads is decrypted for the time of the read.
-    fn captured_identity(
+    pub(super) fn captured_identity(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,

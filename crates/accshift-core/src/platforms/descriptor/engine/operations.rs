@@ -472,6 +472,20 @@ impl DescriptorService {
                 Ok(resolved) => file_is_fresh(&resolved, *window_ms),
                 Err(_) => false,
             },
+        // The live session names the real id. Only the capture links it to an
+        // opaque one, and the capture is about to go.
+        let real_id = is_minted_id(&account_id)
+            .then(|| self.captured_identity(app, &self.runtime(app).ok()?, &account_id))
+            .flatten()
+            .filter(|id| self.id_is_valid(id));
+        }
+        if let Some(real_id) = real_id {
+            let listed = config_bridge::accounts(app, &self.descriptor.id)
+                .iter()
+                .any(|account| self.normalise_id(&account.account_id) == real_id);
+            if self.remembers_forgotten() && !listed {
+                config_bridge::block_account(app, &self.descriptor.id, &real_id)?;
+            }
         }
     }
 
