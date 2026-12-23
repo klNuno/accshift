@@ -122,6 +122,7 @@ impl PendingSetupAccount {
             display_name: self.display_name.resolve(locale),
             username: self.username.resolve(locale),
             last_login_at_sec: None,
+            previous_session: false,
         }
     }
 }
@@ -582,9 +583,22 @@ impl PlatformAddFlow {
     }
 }
 
+/// What a setup says while the launcher has yet to close. It ends by itself
+/// once it did.
+fn close_launcher_text(entry: &AddFlowEntry) -> Option<Text> {
+    crate::platforms::generic::still_running_text(
+        "platform.setupCloseLauncher",
+        entry.status.error_message.as_deref()?,
+    )
+    .filter(|_| entry.status.state() == AddFlowState::WaitingForLogin)
+}
+
 /// The one line the card shows while nothing is detected.
 fn pending_username(entry: &AddFlowEntry) -> Text {
-    if entry.status.error_message.as_deref() == Some(accshift_core::platforms::RECONNECT_UNVERIFIED)
+    if let Some(text) = close_launcher_text(entry) {
+        text
+    } else if entry.status.error_message.as_deref()
+        == Some(accshift_core::platforms::RECONNECT_UNVERIFIED)
     {
         Text::key("session.reconnectRefused")
     } else if entry.status.state() == AddFlowState::Busy {
@@ -788,6 +802,11 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
             ]
         }
         ("roblox", _) => vec![roblox_quick_login(display, &mut actions)],
+        _ if close_launcher_text(flow).is_some() => close_launcher_text(flow)
+            .map(|text| section_text(text, true))
+            .into_iter()
+            .chain(detected)
+            .collect(),
         (_, AddFlowState::WaitingForClient) => vec![section_text(
             Text::key(setup_key(platform, SetupKey::WaitingForClient)),
             true,

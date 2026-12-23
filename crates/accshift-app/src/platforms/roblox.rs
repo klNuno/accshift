@@ -38,6 +38,7 @@ pub fn to_roblox_account(raw: &Value) -> PlatformAccount {
         .to_string(),
         username: username.to_string(),
         last_login_at_sec: unix_ms_to_seconds(raw.get("lastLoginAt").and_then(Value::as_f64)),
+        previous_session: false,
     }
 }
 

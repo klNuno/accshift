@@ -138,13 +138,24 @@ for launchers that keep no readable marker). `discovery` widens the account list
 with places accounts leave a trace, so accounts added outside accshift still show
 up.
 
+With `config` and any source but `synthetic`, accshift can tell that the user
+signed in to another account from the launcher. That session is captured under its
+own id, and listed, before a switch or an add replaces it. An account the user
+forgot is remembered as such and is not captured again until they add it back.
+
+With `synthetic`, nothing says whose session is live, and a session signed in from
+the launcher is captured under the account accshift last put in place. The capture
+it replaces is therefore kept, once, inside the account's snapshot, and the account's
+menu offers to bring it back. An identical capture replaces nothing.
+
 ### `state`: what is captured and restored
 
 `files`, `directories` and `registryValues` each pair a `live` location with a
 `snapshot` name inside the account's encrypted snapshot directory. The flags that
 matter:
 
-- `snapshotMarker`: its presence in a snapshot means the account has one.
+- `snapshotMarker`: an account can be switched to only when at least one of its
+  markers holds something. An empty file or folder does not count.
 - `clearOnSetup`: deleted when a setup flow clears the live session.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
   truncated in place on Windows.
@@ -154,6 +165,13 @@ matter:
   Set it to false where a missing source means the launcher has not written it
   back yet rather than the account signing out, or the capture throws away the
   only copy the user has.
+
+A capture replaces the account's whole snapshot or nothing: when one item cannot
+be read, the earlier snapshot stays as it was. A restore is undone when one of its
+steps fails, and at the next start or the next operation when accshift itself was
+stopped halfway. If the launcher wrote any item of the state in between, nothing is
+undone: the live session stays as it is, no account is shown as signed in, and no
+snapshot already stored is replaced by it.
 
 `caches` are wiped after the incoming session is in place and never captured, and
 `captureWhen` guards the capture itself: a session the user signed out of by hand
@@ -165,9 +183,11 @@ exists wins, and the first listed is used when none do.
 
 ### `close` and `launch`
 
-`close.processes` are shut down before any file is touched, with `timeoutMs` per
-process and `settleMs` afterwards so exit-time flushes land. `beforeCapture`
-moves the shutdown ahead of the capture, for clients that only write their
+`close.processes` are shut down before any file is touched, with `timeoutMs` for
+all of them and `settleMs` afterwards so exit-time flushes land. List the launcher
+itself first. When one of them stays open, the operation stops there and changes
+nothing. Only the current user's session counts: another user's launcher and the
+Windows services are left alone. `beforeCapture` moves the shutdown ahead of the capture, for clients that only write their
 session out when they exit.
 
 `launch.args` are passed to the binary, optionally only when the resolved binary
@@ -197,7 +217,9 @@ ${installDir}/config/user.cfg
 ```
 
 A template with an unclosed `${`, an empty or oddly spelled placeholder name, or
-a `..` segment is refused at load time.
+a `..` segment is refused at load time. So is, in a Windows profile, a segment
+ending with a dot or a space, or holding a `:` after the drive letter: Windows
+reads those as another name.
 
 ## Validation
 

@@ -427,6 +427,42 @@ fn descriptor_platform_from_start_to_success_asks_for_a_label() {
 }
 
 #[test]
+fn a_launcher_left_open_is_named_and_the_poll_goes_on() {
+    let mut rig = Rig::new("epic");
+    rig.begin(
+        "epic",
+        setup_json("setup-9", "waiting_for_client", "", "", ""),
+    );
+    rig.backend.push(
+        "platform_get_setup_status",
+        Ok(setup_json(
+            "setup-9",
+            "waiting_for_login",
+            "",
+            "",
+            "Epic Games is still running and could not be closed (EpicGamesLauncher.exe). Close it, then try again.",
+        )),
+    );
+    rig.tick(1500);
+    let asked = Text::with(
+        "platform.setupCloseLauncher",
+        [
+            ("launcher", "Epic Games"),
+            ("process", "EpicGamesLauncher.exe"),
+        ],
+    );
+    let content = rig
+        .flow
+        .setup_extension_content("setup-9", Locale::default())
+        .unwrap();
+    assert_eq!(content.sections[0].text, Some(asked.clone()));
+    assert!(content.sections[0].loading);
+    let pending = rig.flow.pending_setup_account(&rig.view()).unwrap();
+    assert_eq!(pending.username, asked);
+    assert!(rig.flow.next_deadline().is_some());
+}
+
+#[test]
 fn descriptor_platform_cancel_from_another_tab() {
     let mut rig = Rig::new("gog");
     rig.begin("gog", setup_json("gog-2", "waiting_for_client", "", "", ""));
@@ -569,6 +605,7 @@ fn roblox_reconnect_refuses_another_account_without_clearing_either_mark() {
             display_name: "Sample".into(),
             username: "user".into(),
             last_login_at_sec: None,
+            previous_session: false,
         },
         &accshift_app::platforms::adapter::MenuContext {
             current_account_id: None,

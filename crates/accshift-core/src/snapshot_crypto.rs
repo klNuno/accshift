@@ -12,6 +12,7 @@
 
 use crate::secrets;
 use crate::AppContext;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,15 +108,75 @@ pub fn delete_encrypted_file_secret(path: &Path) {
 const CAPTURE_TMP_SUFFIX: &str = ".accshift-capture-tmp";
 const CAPTURE_OLD_SUFFIX: &str = ".accshift-capture-old";
 
+/// Folder of an account's capture that holds the capture it replaced.
+pub const PREVIOUS_CAPTURE_DIR: &str = ".accshift-previous";
+
 fn capture_sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     path.with_file_name(name)
 }
 
-fn discard_file(path: &Path) {
-    delete_encrypted_file_secret(path);
-    let _ = fs::remove_file(path);
+/// Copy one snapshot item, a file or a tree, under secrets of its own: on Linux
+/// and macOS a snapshot file is a keyring pointer, and two files sharing one
+/// would both die with the first deleted. An item that no longer decrypts is
+/// copied as it is. A missing `source` is a no-op.
+pub fn duplicate_snapshot(source: &Path, dest: &Path) -> Result<(), String> {
+    if source.is_dir() {
+        fs::create_dir_all(dest)
+            .map_err(|e| format!("Could not create directory {}: {e}", dest.display()))?;
+        let entries = fs::read_dir(source)
+            .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+            duplicate_snapshot(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if !source.exists() {
+        return Ok(());
+    }
+    match read_decrypted_bytes(source) {
+        Ok(data) => write_encrypted_bytes(dest, &data),
+        Err(_) => {
+            let raw = fs::read(source)
+                .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+            crate::storage::write_bytes_atomic(dest, &raw)
+        }
+    }
+}
+
+/// Whether two snapshot items, files or trees, decrypt to the same content.
+/// `false` when either cannot be read.
+pub fn same_content(left: &Path, right: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (files_under(left), files_under(right)) else {
+        return false;
+    };
+    left.keys().eq(right.keys())
+        && left.values().zip(right.values()).all(|(left, right)| {
+            read_decrypted_bytes(left)
+                .is_ok_and(|data| read_decrypted_bytes(right).is_ok_and(|other| other == data))
+        })
+}
+
+/// Every file of a snapshot item, by its path inside it.
+fn files_under(item: &Path) -> std::io::Result<BTreeMap<PathBuf, PathBuf>> {
+    fn walk(path: &Path, name: &Path, out: &mut BTreeMap<PathBuf, PathBuf>) -> std::io::Result<()> {
+        if !path.is_dir() {
+            out.insert(name.to_path_buf(), path.to_path_buf());
+            return Ok(());
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            walk(&entry.path(), &name.join(entry.file_name()), out)?;
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    if item.exists() {
+        walk(item, Path::new(""), &mut out)?;
+    }
+    Ok(out)
 }
 
 fn discard_dir(dir: &Path) {
@@ -138,72 +199,55 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Replace `dest` with an encrypted copy of the file `source`.
-///
-/// The copy is staged next to `dest` and renamed over it, so a source that
-/// cannot be read (a launcher still holding it open), a full disk or a keyring
-/// that refuses the secret leaves the previous capture as it was, still
-/// decryptable. The previous capture's secret is freed only once the new file
-/// is in place.
-pub fn replace_encrypted_file(source: &Path, dest: &Path) -> Result<(), String> {
-    replace_file_with(dest, |staged| encrypted_copy_file(source, staged))
-}
-
-/// [`replace_encrypted_file`] for bytes that are not a file (a registry value).
-pub fn replace_encrypted_bytes(dest: &Path, data: &[u8]) -> Result<(), String> {
-    replace_file_with(dest, |staged| write_encrypted_bytes(staged, data))
-}
-
-fn replace_file_with(
-    dest: &Path,
-    stage: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    let staged = capture_sibling(dest, CAPTURE_TMP_SUFFIX);
-    discard_file(&staged);
-    if let Err(error) = stage(&staged) {
-        discard_file(&staged);
-        return Err(error);
-    }
-    let previous = fs::read(dest).ok();
-    if let Err(error) = rename_with_retry(&staged, dest) {
-        discard_file(&staged);
-        return Err(format!("Could not replace {}: {error}", dest.display()));
-    }
-    if let Some(previous) = previous.filter(|data| data.starts_with(ENCRYPTED_HEADER)) {
-        let _ = secrets::delete_bytes(&previous[ENCRYPTED_HEADER.len()..]);
+/// Ends a swap stopped between its two renames. Without a `dest`, the
+/// directory set aside is the only capture left: put it back.
+fn settle_swap(dest: &Path, aside: &Path) -> Result<(), String> {
+    if dest.exists() {
+        discard_dir(aside);
+    } else if aside.exists() {
+        rename_with_retry(aside, dest)
+            .map_err(|e| format!("Could not put back the snapshot {}: {e}", dest.display()))?;
     }
     Ok(())
 }
 
-/// Replace the directory `dest` with an encrypted copy of the tree `source`.
-///
-/// Same guarantee as [`replace_encrypted_file`]: the tree is copied into a
-/// sibling first, and the previous capture is moved aside, then dropped, only
-/// once the whole copy succeeded. A missing `source` leaves no `dest`.
-pub fn replace_encrypted_dir(
-    source: &Path,
-    dest: &Path,
-    options: DirCopyOptions,
-) -> Result<(), String> {
-    replace_dir_with(dest, |staged| encrypted_copy_dir(source, staged, options))
+/// Settle every capture directly under `root` that [`replace_dir_with`] did
+/// not live to finish.
+pub fn settle_interrupted_captures(root: &Path) -> Result<(), String> {
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let entries =
+        fs::read_dir(root).map_err(|e| format!("Could not read {}: {e}", root.display()))?;
+    let mut settled = Ok(());
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(account) = name.strip_suffix(CAPTURE_OLD_SUFFIX) {
+            settled = settled.and(settle_swap(&root.join(account), &path));
+        } else if name.ends_with(CAPTURE_TMP_SUFFIX) {
+            discard_dir(&path);
+        }
+    }
+    settled
 }
 
-fn replace_dir_with(
+/// Replace the capture directory `dest` with whatever `stage` writes in the
+/// directory it is handed.
+///
+/// A capture is staged next to `dest`, and the previous one is moved aside,
+/// then dropped, only once the whole of it succeeded. A source that cannot be
+/// read (a launcher still holding it open), a full disk or a keyring that
+/// refuses a secret leaves the previous capture as it was, still decryptable,
+/// and leaves nothing at all when there was none. Staging nothing leaves no
+/// `dest`.
+pub fn replace_dir_with(
     dest: &Path,
     stage: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let staged = capture_sibling(dest, CAPTURE_TMP_SUFFIX);
     let aside = capture_sibling(dest, CAPTURE_OLD_SUFFIX);
     discard_dir(&staged);
-    if aside.exists() {
-        // A swap stopped between its two renames. Without a `dest`, the
-        // directory set aside is the only capture left: put it back.
-        if dest.exists() {
-            discard_dir(&aside);
-        } else {
-            let _ = rename_with_retry(&aside, dest);
-        }
-    }
+    settle_swap(dest, &aside)?;
 
     if let Err(error) = stage(&staged) {
         discard_dir(&staged);

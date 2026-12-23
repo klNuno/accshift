@@ -5,49 +5,114 @@ use super::state_item::StateItem;
 use super::*;
 use crate::platforms::descriptor::schema::{DirItem, FileItem};
 
+/// Where a test cuts a restore that has decrypted everything and has not said
+/// so in its journal yet.
+pub(super) const DECRYPTED: usize = usize::MAX;
+
 impl DescriptorService {
+    /// Copies the live session into the account's snapshot, all of it or none:
+    /// a capture that fails leaves the previous one whole, and nothing at all
+    /// when the account had none.
+    ///
+    /// Without an id to read, the session may be someone else's: the player
+    /// can sign in to another account in the launcher. The capture it replaces
+    /// is then kept as the account's previous one, unless nothing changed.
     pub(super) fn save_snapshot(
         &self,
         app: &dyn AppContext,
         account_id: &str,
     ) -> Result<(), String> {
+        self.capture(app, account_id, true)
+    }
+
+    /// [`Self::save_snapshot`] just before the previous capture comes back: it
+    /// stays the previous one.
+    pub(super) fn refresh_snapshot(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
+        self.capture(app, account_id, false)
+    }
+
+    fn capture(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+        replaces_previous: bool,
+    ) -> Result<(), String> {
         let runtime = self.runtime(app)?;
         let cache_dir = self.snapshot_root(app, account_id)?;
-        fs::create_dir_all(&cache_dir)
-            .map_err(|e| format!("Could not create auth cache dir: {e}"))?;
-
-        for item in StateItem::all(&runtime.profile.state) {
-            let dest = cache_dir.join(item.snapshot());
-            match item {
-                StateItem::File(file) => {
-                    capture_file(&runtime.spec_path(&file.live)?, file, &dest)?
+        snapshot_crypto::replace_dir_with(&cache_dir, |staged| {
+            fs::create_dir_all(staged)
+                .map_err(|e| format!("Could not create auth cache dir: {e}"))?;
+            for item in StateItem::all(&runtime.profile.state) {
+                let dest = staged.join(item.snapshot());
+                if !capture_item(&runtime, item, &dest)?
+                    && !item.clear_snapshot_when_source_missing()
+                {
+                    // The launcher has not written this one yet. Dropping the
+                    // earlier copy would restore as a signed-out session.
+                    snapshot_crypto::duplicate_snapshot(&cache_dir.join(item.snapshot()), &dest)?;
                 }
-                StateItem::Value(value) => self.capture_value(app, value, &dest),
-                StateItem::Dir(dir) => capture_dir(&runtime.spec_path(&dir.live)?, dir, &dest)?,
             }
-        }
-
+            if !keeps_previous(runtime.profile) {
+                return Ok(());
+            }
+            let kept = staged.join(PREVIOUS_CAPTURE_DIR);
+            let changed = || {
+                StateItem::all(&runtime.profile.state).any(|item| {
+                    let name = item.snapshot();
+                    !snapshot_crypto::same_content(&cache_dir.join(name), &staged.join(name))
+                })
+            };
+            if replaces_previous && self.is_restorable(&cache_dir) && changed() {
+                for item in StateItem::all(&runtime.profile.state) {
+                    let name = item.snapshot();
+                    snapshot_crypto::duplicate_snapshot(&cache_dir.join(name), &kept.join(name))?;
+                }
+                return Ok(());
+            }
+            snapshot_crypto::duplicate_snapshot(&cache_dir.join(PREVIOUS_CAPTURE_DIR), &kept)
+        })?;
+        self.end_doubt(app);
         Ok(())
     }
 
-    /// Captures a registry value. A failure is logged, not returned: the
-    /// session files still carry the account, and failing the whole switch
-    /// over one value would strand the user worse than the missing value does.
-    fn capture_value(&self, app: &dyn AppContext, item: &RegistryItem, dest: &Path) {
-        match reg::read(item.root, &item.key, &item.value) {
-            Some(value) => {
-                if let Err(e) = snapshot_crypto::replace_encrypted_bytes(dest, value.as_bytes()) {
-                    log_platform_error(
-                        app,
-                        &format!("{}.save_snapshot", self.descriptor.id),
-                        "Could not encrypt registry value for snapshot",
-                        e,
-                    );
-                }
-            }
-            None if item.clear_snapshot_when_source_missing => drop_stale_snapshot(dest),
-            None => {}
+    /// Whether a capture holds something to put back.
+    ///
+    /// A folder holding none of what the descriptor marks as proof of a
+    /// session restores nothing: the launcher would come back on the account
+    /// that was already there.
+    fn is_restorable(&self, capture: &Path) -> bool {
+        if self.declares_snapshot_marker() {
+            self.markers_have_content(capture)
+        } else {
+            capture.exists()
         }
+    }
+
+    /// Whether the account still has the capture its latest one replaced.
+    pub(super) fn has_previous_in(&self, snapshots: Option<&Path>, account_id: &str) -> bool {
+        self.profile().is_ok_and(keeps_previous)
+            && snapshots.is_some_and(|dir| {
+                self.is_restorable(&dir.join(account_id).join(PREVIOUS_CAPTURE_DIR))
+            })
+    }
+
+    /// The account's folder, or an error when it holds no previous capture.
+    pub(super) fn require_previous(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<PathBuf, String> {
+        let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
+        if self.has_previous_in(Some(&snapshots), account_id) {
+            return Ok(snapshots.join(account_id));
+        }
+        Err(format!(
+            "No previous session is kept for account {account_id}."
+        ))
     }
 
     /// The account's snapshot directory, or the error naming the way out when
@@ -59,7 +124,7 @@ impl DescriptorService {
         account_id: &str,
     ) -> Result<PathBuf, String> {
         let cache_dir = self.snapshot_root(app, account_id)?;
-        if cache_dir.exists() {
+        if self.is_restorable(&cache_dir) {
             return Ok(cache_dir);
         }
         let hint = runtime.profile.setup.missing_snapshot_hint.trim();
@@ -77,8 +142,9 @@ impl DescriptorService {
     /// Several files, folders and registry values are one credential set, so
     /// the restore runs in two phases. Everything is decrypted first, files
     /// and folders next to their live location and registry values into
-    /// memory. Only then is the live state swapped, each step journaled, and
-    /// a failed step undoes the ones before it.
+    /// memory. Only then is the live state swapped, and a failed step undoes
+    /// the ones before it. How to undo them is on disk before the first one,
+    /// for a process that dies halfway: see [`Self::undo_interrupted_restore`].
     ///
     /// An item the snapshot does not hold is one the capture dropped because
     /// the account had none. When the descriptor clears it at capture, the
@@ -90,34 +156,116 @@ impl DescriptorService {
     ) -> Result<(), String> {
         let runtime = self.runtime(app)?;
         let cache_dir = self.require_snapshot(app, &runtime, account_id)?;
+        self.run_restore(app, &runtime, account_id, Some(&cache_dir), None)
+    }
 
+    /// Makes the account's previous capture its latest one, and the other way
+    /// round. When the account is the one signed in, that capture also takes
+    /// the place of the live session, in the same restore: both happen or
+    /// neither does.
+    pub(super) fn restore_previous_snapshot(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+        signed_in: bool,
+    ) -> Result<(), String> {
+        let runtime = self.runtime(app)?;
+        let cache_dir = self.require_previous(app, account_id)?;
+        let previous = cache_dir.join(PREVIOUS_CAPTURE_DIR);
+        let source = signed_in.then_some(previous.as_path());
+        self.run_restore(app, &runtime, account_id, source, Some(&cache_dir))
+    }
+
+    /// Puts the capture `source` in place of the live session, and swaps the
+    /// two captures of the account folder `swapped`.
+    fn run_restore(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+        source: Option<&Path>,
+        swapped: Option<&Path>,
+    ) -> Result<(), String> {
+        let mut staging = self.staging_paths(app, runtime)?;
+        staging.extend(swapped.map(staging_path));
+        // A swap alone leaves the live session to the launcher, which may run.
+        let places = match source {
+            Some(_) => StateItem::all(&runtime.profile.state)
+                .map(|item| Place::of(item, runtime))
+                .collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+        let mut journal = RestoreJournal::new(
+            &self.descriptor.id,
+            account_id,
+            self.capture_target(app),
+            self.live_in_doubt(app),
+            staging,
+            places,
+        );
+        self.write_journal(app, &journal)?;
+        let applied = self.apply_restore(app, runtime, account_id, source, swapped, &mut journal);
+        self.close_restore(app, journal, applied)
+    }
+
+    /// Both phases. `journal` always says how to take back what was done.
+    fn apply_restore(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+        source: Option<&Path>,
+        swapped: Option<&Path>,
+        journal: &mut RestoreJournal,
+    ) -> Result<(), String> {
+        if source.is_some() && runtime.profile.identity.current == CurrentSource::Config {
+            // From here the live state may be a mix of two accounts, which
+            // must not be captured into either.
+            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
+        }
         let mut steps = Vec::new();
-        if let Err(error) = self.stage_restore(&runtime, &cache_dir, &mut steps) {
-            discard_staging(&steps);
-            return Err(error);
+        if let Some(source) = source {
+            self.stage_restore(runtime, source, &mut steps)?;
         }
-
-        let mut journal = Vec::new();
-        for step in &steps {
-            if let Err(error) = apply_restore_step(step, &mut journal) {
-                let mut message = error;
-                for failure in roll_back(journal) {
-                    message.push_str("; could not undo: ");
-                    message.push_str(&failure);
-                }
-                discard_staging(&steps);
-                return Err(message);
-            }
+        if let Some(cache_dir) = swapped {
+            steps.push(stage_swap(cache_dir)?);
         }
-        for undo in journal {
-            undo.forget_backup();
+        self.reach_restore_step(DECRYPTED);
+        journal.steps = steps.iter().map(Undo::of).collect::<Result<_, _>>()?;
+        for place in &mut journal.places {
+            steps.iter().try_for_each(|step| place.know_after(step))?;
         }
+        self.write_journal(app, journal)?;
+        for (index, (step, undo)) in steps.iter().zip(&journal.steps).enumerate() {
+            self.reach_restore_step(index);
+            apply_restore_step(step, undo)?;
+        }
+        self.reach_restore_step(steps.len());
+        if source.is_some() {
+            self.record_live_account(app, Some(account_id))?;
+        }
+        self.reach_restore_step(steps.len() + 1);
+        let in_doubt = std::mem::take(&mut journal.in_doubt);
+        self.mark_done(app, journal)
+            .inspect_err(|_| journal.in_doubt = in_doubt)?;
+        self.reach_restore_step(steps.len() + 2);
         Ok(())
     }
 
+    /// Where a test cuts the power.
+    fn reach_restore_step(&self, _step: usize) {
+        #[cfg(test)]
+        {
+            if let Some(hook) = self.probes.at_restore_step.lock().unwrap().as_ref() {
+                hook(_step);
+            }
+            let cut_at = *self.probes.power_cut_at.lock().unwrap();
+            assert_ne!(cut_at, Some(_step), "power cut");
+        }
+    }
+
     /// The first phase of a restore: decrypts everything, touches nothing
-    /// live. Each staged item is pushed as soon as it exists, so a failure
-    /// halfway can still clean up what came before it.
+    /// live.
     pub(super) fn stage_restore(
         &self,
         runtime: &Runtime<'_>,
@@ -162,43 +310,35 @@ impl DescriptorService {
     /// Whether this account has anything worth restoring.
     #[cfg(all(test, windows))]
     pub(super) fn has_snapshot(&self, app: &dyn AppContext, account_id: &str) -> bool {
-        self.snapshot_markers(app, account_id)
-            .iter()
-            .any(|path| path.exists())
+        self.snapshot_has_content(app, account_id)
     }
 
     /// Whether this account has anything worth restoring, under the
     /// platform's snapshots folder resolved once by the caller.
     pub(super) fn has_snapshot_in(&self, snapshots: Option<&Path>, account_id: &str) -> bool {
-        snapshots.is_some_and(|dir| {
-            self.markers_under(&dir.join(account_id))
-                .iter()
-                .any(|path| path.exists())
-        })
+        snapshots.is_some_and(|dir| self.markers_have_content(&dir.join(account_id)))
     }
 
-    /// Stricter check, for the moment right after a capture: a marker that
-    /// exists but is empty means the launcher was closed before it wrote the
-    /// session, and restoring it later would land on the login screen.
     pub(super) fn snapshot_has_content(&self, app: &dyn AppContext, account_id: &str) -> bool {
-        self.snapshot_markers(app, account_id)
+        self.snapshot_root(app, account_id)
+            .is_ok_and(|cache_dir| self.markers_have_content(&cache_dir))
+    }
+
+    /// True when one of the declared markers holds something. A marker that
+    /// exists but is empty means the launcher was closed before it wrote the
+    /// session, and restoring it would land on the login screen.
+    fn markers_have_content(&self, cache_dir: &Path) -> bool {
+        self.markers_under(cache_dir)
             .iter()
             .any(|path| path_has_content(path, true))
     }
 
-    /// Whether anything in the descriptor can answer the two questions above.
+    /// Whether anything in the descriptor can answer the questions above.
     /// A descriptor declaring no marker never claims to hold a snapshot.
     pub(super) fn declares_snapshot_marker(&self) -> bool {
         self.profile()
             .map(|profile| StateItem::all(&profile.state).any(StateItem::snapshot_marker))
             .unwrap_or(false)
-    }
-
-    pub(super) fn snapshot_markers(&self, app: &dyn AppContext, account_id: &str) -> Vec<PathBuf> {
-        match self.snapshot_root(app, account_id) {
-            Ok(cache_dir) => self.markers_under(&cache_dir),
-            Err(_) => Vec::new(),
-        }
     }
 
     pub(super) fn markers_under(&self, cache_dir: &Path) -> Vec<PathBuf> {
@@ -236,63 +376,80 @@ impl DescriptorService {
         Ok(())
     }
 
-    /// Frees the keyring entries the snapshot files point at, then removes the
-    /// account's snapshot directory.
+    /// Frees the keyring entries of every capture of the account, then removes
+    /// them: the latest, the previous one, and the copies an operation cut
+    /// halfway left beside its folder.
     pub(super) fn delete_snapshot(&self, app: &dyn AppContext, account_id: &str) {
-        let Ok(profile) = self.profile() else {
-            return;
-        };
         let Ok(cache_dir) = self.snapshot_root(app, account_id) else {
             return;
         };
-        for item in StateItem::all(&profile.state) {
-            let snapshot = cache_dir.join(item.snapshot());
-            match item {
-                StateItem::Dir(_) => free_dir_secrets(&snapshot),
-                StateItem::File(_) | StateItem::Value(_) => delete_encrypted_file_secret(&snapshot),
-            }
+        let copy_prefix = format!("{account_id}.accshift-");
+        let copies = cache_dir
+            .parent()
+            .and_then(|snapshots| fs::read_dir(snapshots).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&copy_prefix)
+            })
+            .map(|entry| entry.path());
+        for dir in copies.chain([cache_dir.clone()]) {
+            free_dir_secrets(&dir);
+            let _ = fs::remove_dir_all(&dir);
         }
-        let _ = fs::remove_dir_all(&cache_dir);
     }
 
     /// Records usage of the signed-in account and refreshes its snapshot
-    /// before the live session is replaced.
+    /// before the live session is replaced. An account the launcher names and
+    /// nobody tracks is added on the way.
     ///
     /// Returns `Err` when an account IS signed in but could not be captured,
     /// so the caller aborts before killing the launcher: proceeding would
     /// strand that account signed out with no backup.
     pub(super) fn capture_current_account(&self, app: &dyn AppContext) -> Result<(), String> {
-        let Some(current_id) = self.current_account_id(app) else {
-            return Ok(());
-        };
         if !self.capture_worth_running(app) {
             // Nothing live to capture: keeping the snapshot taken while the
             // account was signed in beats replacing it with an empty one.
             return Ok(());
         }
-        let Some(target) = self.capture_target(app, current_id) else {
+        let Some(target) = self.capture_target(app) else {
             return Ok(());
         };
         // Identity sources still name a forgotten account. Touching it would
         // put the row back and lift the block, then the snapshot write would
         // store the session the user just asked to drop.
-        if self.capture_blocked(app, &target) {
+        let cfg = config::load_config(app);
+        if self.blocked_ids(&cfg).contains(&target) {
             return Ok(());
         }
-        let _ = config_bridge::touch_account(app, &self.descriptor.id, &target, now_unix_ms());
-        self.save_snapshot(app, &target)
-    }
-
-    /// True when `account_id` is on the forget blocklist. A capture is a
-    /// refresh, not a way back in for an account the user removed. An
-    /// account that was never added is still adopted: skipping it would let
-    /// the switch replace its live session with no copy kept anywhere.
-    fn capture_blocked(&self, app: &dyn AppContext, account_id: &str) -> bool {
-        let cfg = config::load_config(app);
-        let id = self.normalise_id(account_id);
-        config_bridge::blocklist_in(&cfg, &self.descriptor.id)
+        self.save_snapshot(app, &target)?;
+        let tracked = config_bridge::accounts_in(&cfg, &self.descriptor.id)
             .iter()
-            .any(|stored| self.normalise_id(stored) == id)
+            .any(|account| self.normalise_id(&account.account_id) == target);
+        if !tracked && self.declares_snapshot_marker() && !self.snapshot_has_content(app, &target) {
+            // No session was there to keep: a row would restore nothing.
+            self.delete_snapshot(app, &target);
+            return Ok(());
+        }
+        let touched =
+            config_bridge::touch_account(app, &self.descriptor.id, &target, now_unix_ms());
+        if !tracked {
+            // Nothing would lead back to the capture without a row.
+            touched?;
+            let found = self
+                .runtime(app)
+                .ok()
+                .and_then(|runtime| self.read_identity_detail(&runtime))
+                .filter(|found| found.id == target);
+            if let Some(found) = found {
+                self.seed_label(app, &found);
+            }
+        }
+        Ok(())
     }
 
     /// Which account's snapshot the live session goes into, `None` to skip
@@ -302,47 +459,45 @@ impl DescriptorService {
     /// last put in place. When the launcher can also say who is signed in and
     /// names someone else, the user switched inside the launcher: capturing
     /// under the marker would overwrite that account's snapshot with another
-    /// account's session. The session goes to the account it belongs to when
-    /// that one is tracked, and nowhere otherwise.
-    pub(super) fn capture_target(&self, app: &dyn AppContext, marker: String) -> Option<String> {
-        let Ok(runtime) = self.runtime(app) else {
-            return Some(marker);
-        };
+    /// account's session. The session goes to the account it belongs to,
+    /// tracked or not: whatever comes next replaces it.
+    pub(super) fn capture_target(&self, app: &dyn AppContext) -> Option<String> {
+        let runtime = self.runtime(app).ok()?;
         let cfg = config::load_config(app);
-        let identity = &runtime.profile.identity;
-        if identity.current != CurrentSource::Config
-            || matches!(identity.source, IdentitySource::Synthetic)
-        {
-            return Some(marker);
+        let marker = self.current_from(&runtime, &cfg);
+        if !reads_untracked_sessions(runtime.profile) {
+            // A switch cut halfway may leave a session nobody vouches for. The
+            // launcher may still name it, which is enough for an account that
+            // has no capture to lose.
+            return marker.filter(|_| !self.live_in_doubt(app)).or_else(|| {
+                self.read_identity_in(&runtime)
+                    .filter(|id| self.require_snapshot(app, &runtime, id).is_err())
+            });
         }
         let Some(live) = self.live_identity(&runtime, &cfg) else {
-            return Some(marker);
+            return marker;
         };
-        if live == marker {
-            return Some(marker);
+        if marker.as_ref() == Some(&live) {
+            return marker;
         }
-        let source = format!("{}.capture", self.descriptor.id);
-        let details = format!("marker={}; live={}", redact_id(&marker), redact_id(&live));
-        let tracked = config_bridge::accounts_in(&cfg, &self.descriptor.id)
-            .iter()
-            .any(|account| self.normalise_id(&account.account_id) == live);
-        if tracked {
-            log_platform_info(
-                app,
-                &source,
-                "Live session belongs to another tracked account, captured there",
-                details,
-            );
-            Some(live)
-        } else {
-            log_platform_info(
-                app,
-                &source,
-                "Live session belongs to an untracked account, capture skipped",
-                details,
-            );
-            None
+        let tracked = self.tracked_account(app, &runtime, &cfg, &live);
+        if tracked.is_some() && (marker.is_none() || marker == tracked) {
+            // Nobody recorded: a restore that failed may have left a mix of
+            // two accounts, which must not replace a good capture.
+            return marker;
         }
+        log_platform_info(
+            app,
+            &format!("{}.capture", self.descriptor.id),
+            "Live session belongs to another account, captured there",
+            format!(
+                "marker={}; live={}; tracked={}",
+                redact_id(marker.as_deref().unwrap_or_default()),
+                redact_id(&live),
+                tracked.is_some()
+            ),
+        );
+        Some(tracked.unwrap_or(live))
     }
 
     /// Whether the descriptor's own gate on capturing is satisfied.
@@ -359,44 +514,63 @@ impl DescriptorService {
     }
 }
 
-/// Drops a snapshot whose live source is gone, so a later restore cannot
-/// resurrect another account's state. Its secret is freed with the file,
-/// never before deciding to drop it: a kept snapshot whose key is gone can no
-/// longer be decrypted.
-fn drop_stale_snapshot(dest: &Path) {
-    delete_encrypted_file_secret(dest);
-    let _ = fs::remove_file(dest);
+/// Builds an account's folder with its two captures the other way round, next
+/// to the current one.
+///
+/// The files are copied as they are. On Linux and macOS both folders then
+/// point at the same keyring entries, so whichever goes in the end goes
+/// without freeing any.
+fn stage_swap(cache_dir: &Path) -> Result<RestoreStep, String> {
+    let staging = staging_path(cache_dir);
+    remove(&staging)?;
+    let copy = crate::fs_utils::copy_dir_recursive;
+    copy(&cache_dir.join(PREVIOUS_CAPTURE_DIR), &staging, &[])?;
+    copy(
+        cache_dir,
+        &staging.join(PREVIOUS_CAPTURE_DIR),
+        &[PREVIOUS_CAPTURE_DIR],
+    )?;
+    Ok(RestoreStep::Dir {
+        staging,
+        live: cache_dir.to_path_buf(),
+    })
 }
 
-fn capture_file(live: &Path, item: &FileItem, dest: &Path) -> Result<(), String> {
-    if live.is_file() {
-        snapshot_crypto::replace_encrypted_file(live, dest)?;
-    } else if item.clear_snapshot_when_source_missing {
-        drop_stale_snapshot(dest);
+/// Encrypts one live item into `dest`. `false` when the machine has none.
+/// An empty session file or folder is none: encrypted, nothing would tell.
+fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Result<bool, String> {
+    let empty = |live: &Path| item.snapshot_marker() && !path_has_content(live, true);
+    match item {
+        StateItem::File(file) => {
+            let live = runtime.spec_path(&file.live)?;
+            if !live.is_file() || empty(&live) {
+                return Ok(false);
+            }
+            snapshot_crypto::encrypted_copy_file(&live, dest)?;
+        }
+        StateItem::Value(value) => {
+            let Some(data) = reg::read(value.root, &value.key, &value.value) else {
+                return Ok(false);
+            };
+            snapshot_crypto::write_encrypted_bytes(dest, data.as_bytes())?;
+        }
+        StateItem::Dir(dir) => {
+            let live = runtime.spec_path(&dir.live)?;
+            if !live.is_dir() || empty(&live) {
+                return Ok(false);
+            }
+            let ignored: Vec<&str> = dir.ignored_names.iter().map(String::as_str).collect();
+            snapshot_crypto::encrypted_copy_dir(
+                &live,
+                dest,
+                DirCopyOptions {
+                    ignored_names: &ignored,
+                    follow_symlinks: dir.follow_symlinks,
+                },
+            )?;
+        }
     }
-    Ok(())
-}
-
-fn capture_dir(live: &Path, item: &DirItem, dest: &Path) -> Result<(), String> {
-    if !live.is_dir() && !item.clear_snapshot_when_source_missing {
-        // The launcher has not written this directory yet. Copying nothing
-        // over the previous capture would leave the account with an empty
-        // snapshot, which restores as a signed-out session.
-        return Ok(());
-    }
-    // The previous capture is replaced only once the whole tree is copied: a
-    // file the launcher still holds open fails the capture and leaves the
-    // account's last good snapshot in place. Its keyring entries (Linux,
-    // macOS) are freed with it.
-    let ignored: Vec<&str> = item.ignored_names.iter().map(String::as_str).collect();
-    snapshot_crypto::replace_encrypted_dir(
-        live,
-        dest,
-        DirCopyOptions {
-            ignored_names: &ignored,
-            follow_symlinks: item.follow_symlinks,
-        },
-    )
+    Ok(true)
 }
 
 /// Decrypts a snapshot file next to its live location. A snapshot the

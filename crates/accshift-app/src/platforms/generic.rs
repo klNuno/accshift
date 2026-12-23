@@ -9,6 +9,7 @@
 use super::PlatformAccount;
 use crate::i18n::TranslationValue;
 use crate::menu::platform::CopyItemConfig;
+use crate::text::Text;
 use crate::time::unix_ms_to_seconds;
 use serde_json::Value;
 
@@ -191,6 +192,7 @@ pub fn default_to_account(raw: &Value) -> PlatformAccount {
         display_name: if label.is_empty() { id } else { label }.to_string(),
         username: id.to_string(),
         last_login_at_sec: unix_ms_to_seconds(number_field(raw, "lastUsedAt")),
+        previous_session: raw.get("previousSession").and_then(Value::as_bool) == Some(true),
     }
 }
 
@@ -221,6 +223,7 @@ pub fn to_battle_net_account(raw: &Value) -> PlatformAccount {
         display_name,
         username: String::new(),
         last_login_at_sec: unix_ms_to_seconds(number_field(raw, "lastLoginAt")),
+        previous_session: false,
     }
 }
 
@@ -251,5 +254,46 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
         display_name,
         username: String::new(),
         last_login_at_sec: unix_ms_to_seconds(number_field(raw, "lastUsedAt")),
+        previous_session: false,
+    }
+}
+
+/// The toast for an operation that stopped because the launcher stayed open.
+pub fn still_running_toast(message: &str) -> Option<Text> {
+    still_running_text("toast.launcherStillRunning", message)
+}
+
+/// `key` with the launcher and the processes the error names, `None` for any
+/// other error.
+pub fn still_running_text(key: &'static str, message: &str) -> Option<Text> {
+    let (launcher, process) =
+        accshift_core::platforms::descriptor::launcher_still_running(message)?;
+    Some(Text::with(
+        key,
+        [
+            ("launcher", launcher.to_string()),
+            ("process", process.to_string()),
+        ],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launcher_that_stayed_open_is_named_in_the_toast() {
+        let toast = still_running_toast(
+            "GOG Galaxy is still running and could not be closed (GalaxyClient.exe). Close it, then try again.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with(
+                "toast.launcherStillRunning",
+                [("launcher", "GOG Galaxy"), ("process", "GalaxyClient.exe")],
+            )
+        );
+        assert!(still_running_toast("Could not locate GOG Galaxy executable").is_none());
     }
 }

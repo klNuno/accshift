@@ -99,7 +99,7 @@ impl PathTemplate {
             }
         }
 
-        Ok(())
+        validate::validate_segments(source, field, &self.0)
     }
 }
 

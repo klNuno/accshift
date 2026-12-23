@@ -179,8 +179,16 @@ impl AppModel {
         let platform = match &task {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
-            | PlatformTask::SteamRunGame { .. } => Some("Steam"),
-            PlatformTask::RiotRunGame { .. } => Some("Riot Games"),
+            | PlatformTask::SteamRunGame { .. } => Some("Steam".to_string()),
+            PlatformTask::RiotRunGame { .. } => Some("Riot Games".to_string()),
+            PlatformTask::RestorePreviousSession {
+                signed_in: true, ..
+            } => Some(
+                b.accounts
+                    .registry
+                    .definition(&b.nav.active_tab)
+                    .map_or_else(|| b.nav.active_tab.clone(), |def| def.name.clone()),
+            ),
             _ => None,
         };
         if platform.is_some()

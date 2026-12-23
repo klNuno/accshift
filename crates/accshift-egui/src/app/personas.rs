@@ -420,9 +420,11 @@ impl AppModel {
         if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
             return true;
         }
-        if let Some(platform) = switching_platform(b)
-            .or_else(|| self.menu_switch.as_ref().map(|(platform, _)| *platform))
-        {
+        if let Some(platform) = switching_platform(b).or_else(|| {
+            self.menu_switch
+                .as_ref()
+                .map(|(platform, _)| platform.as_str())
+        }) {
             self.toasts.push(
                 Toast::new(
                     Text::with("personas.switchBusy", [("platform", platform)]),

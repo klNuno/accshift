@@ -148,6 +148,13 @@ pub enum PlatformTask {
         account_id: String,
         toast: Text,
     },
+    /// Swap the account's session with the one it replaced, toast, reload.
+    /// A switch when the account is the one signed in.
+    RestorePreviousSession {
+        account_id: String,
+        display_name: String,
+        signed_in: bool,
+    },
     /// Set the account label, then a reload (rename).
     SetAccountLabel {
         platform_id: String,

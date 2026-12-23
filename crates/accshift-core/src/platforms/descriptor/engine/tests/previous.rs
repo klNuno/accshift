@@ -1,0 +1,322 @@
+//! The launcher names nobody: a capture may replace the session of the account
+//! it is filed under with someone else's, so the one it replaces is kept.
+
+use super::super::snapshot::DECRYPTED;
+use super::*;
+use crate::secrets::backend::entry_count;
+
+const ANNA: &str = "aaaa1111";
+const CARLA: &str = "cccc3333";
+
+fn setup(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
+    let root = scratch(tag);
+    let live = root.join("live");
+    (service(&live), TempCtx { root }, live)
+}
+
+/// Adds an account the way the setup does: its session is live and captured.
+fn add(service: &DescriptorService, ctx: &TempCtx, live: &Path, id: &str, session: &str) {
+    seed_live_session(live, session.as_bytes());
+    service.save_snapshot(ctx, id).unwrap();
+    config_bridge::touch_account(ctx, "gog", id, 1).unwrap();
+    config_bridge::set_current_account(ctx, "gog", id).unwrap();
+}
+
+/// Anna is in place, then someone signs in as Boris in the launcher itself and
+/// the next operation files his session under her name.
+fn overwritten(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
+    let (service, ctx, live) = setup(tag);
+    add(&service, &ctx, &live, ANNA, "anna");
+    seed_live_session(&live, b"boris");
+    service.capture_current_account(&ctx).unwrap();
+    (service, ctx, live)
+}
+
+/// The session a folder holds, empty for none. Both of its files must agree.
+fn session_in(dir: &Path, read: impl Fn(&Path) -> Result<Vec<u8>, String>) -> String {
+    let file = read(&dir.join("session.json")).unwrap_or_default();
+    let token = read(&dir.join("auth").join("nested").join("token.bin")).unwrap_or_default();
+    assert_eq!(file, token, "{} mixes two sessions", dir.display());
+    String::from_utf8(file).unwrap()
+}
+
+fn live_session(live: &Path) -> String {
+    session_in(live, |path| fs::read(path).map_err(|e| e.to_string()))
+}
+
+/// The account's latest capture and the one before it.
+fn captures(service: &DescriptorService, ctx: &TempCtx, id: &str) -> [String; 2] {
+    let latest = service.snapshot_root(ctx, id).unwrap();
+    [latest.clone(), latest.join(PREVIOUS_CAPTURE_DIR)]
+        .map(|dir| session_in(&dir, read_decrypted_bytes))
+}
+
+fn offers_previous(service: &DescriptorService, ctx: &TempCtx, id: &str) -> bool {
+    let accounts = service.read_accounts(ctx).unwrap();
+    accounts
+        .iter()
+        .find(|account| account.account_id == id)
+        .unwrap()
+        .previous_session
+}
+
+/// Names in the platform's snapshots folder.
+fn folders(service: &DescriptorService, ctx: &TempCtx) -> Vec<String> {
+    let root = service.snapshot_root(ctx, ANNA).unwrap();
+    let mut names: Vec<String> = fs::read_dir(root.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_session_signed_in_inside_the_launcher_does_not_erase_the_one_it_replaces() {
+    let _config = config_guard();
+    let (service, ctx, _) = overwritten("previous-kept");
+    assert_eq!(
+        captures(&service, &ctx, ANNA),
+        ["boris", "anna"],
+        "the session put in place by the last switch is gone"
+    );
+    assert!(offers_previous(&service, &ctx, ANNA));
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn restoring_the_account_signed_in_restarts_on_its_previous_session() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-live");
+    // The launcher ran since: what it holds now is what must come back.
+    seed_live_session(&live, b"boris, later");
+
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "anna");
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris, later"]);
+    assert_eq!(count(&service.probes.launches), 1);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
+
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "boris, later");
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris, later", "anna"]);
+    assert_eq!(folders(&service, &ctx), [ANNA]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn restoring_another_account_only_swaps_what_is_stored() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-stored");
+    add(&service, &ctx, &live, CARLA, "carla");
+
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
+    assert_eq!(live_session(&live), "carla");
+    assert_eq!(captures(&service, &ctx, CARLA), ["carla", ""]);
+    assert_eq!(count(&service.probes.launches), 0);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
+
+    service.switch(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "anna");
+    service.restore_previous(&ctx, CARLA).unwrap_err();
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_capture_that_changes_nothing_keeps_the_previous_one() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-identical");
+    service.capture_current_account(&ctx).unwrap();
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+
+    seed_live_session(&live, b"carla");
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["carla", "boris"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_capture_without_a_session_never_takes_the_place_of_the_previous_one() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-empty");
+    // Signed out, captured as such, then signed in again.
+    let _ = fs::remove_dir_all(&live);
+    fs::create_dir_all(&live).unwrap();
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["", "boris"]);
+    seed_live_session(&live, b"carla");
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["carla", "boris"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn both_captures_own_their_secrets_and_forgetting_frees_them_all() {
+    let _config = config_guard();
+    let before = entry_count();
+    let (service, ctx, live) = overwritten("previous-secrets");
+    assert_eq!(entry_count(), before + 4, "two files in each capture");
+
+    // Neither another capture nor a restore leaves one behind.
+    seed_live_session(&live, b"carla");
+    service.capture_current_account(&ctx).unwrap();
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(entry_count(), before + 4);
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "carla"]);
+
+    // One more copy, as a restore cut halfway leaves it.
+    let folder = service.snapshot_root(&ctx, ANNA).unwrap();
+    let copy = folder.with_file_name(format!("{ANNA}.accshift-restore-old"));
+    snapshot_crypto::duplicate_snapshot(&folder, &copy).unwrap();
+    service.forget(&ctx, ANNA).unwrap();
+    assert_eq!(entry_count(), before);
+    assert_eq!(folders(&service, &ctx), Vec::<String>::new());
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_restore_of_the_previous_session_cut_halfway_loses_neither() {
+    let _config = config_guard();
+    // Decrypted, the session file, the session folder, the swap, all of them
+    // written, the account recorded, then the end.
+    for step in [DECRYPTED, 0, 1, 2, 3, 4, 5] {
+        let (service, ctx, live) = overwritten("previous-cut");
+        let before = entry_count();
+        cut_at(&service, &ctx, step);
+
+        service.settle_at_startup(&ctx).unwrap();
+        let [now, other] = if step == 5 {
+            ["anna", "boris"]
+        } else {
+            ["boris", "anna"]
+        };
+        assert_eq!(live_session(&live), now, "step {step}");
+        assert_eq!(captures(&service, &ctx, ANNA), [now, other], "step {step}");
+        assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
+        assert_eq!(folders(&service, &ctx), [ANNA], "step {step}");
+        assert_eq!(entry_count(), before, "step {step}");
+        let _ = fs::remove_dir_all(&ctx.root);
+    }
+}
+
+#[test]
+fn a_restore_cut_halfway_can_be_asked_again() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-again");
+    cut_at(&service, &ctx, 1);
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "anna");
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+/// Someone signs in to the launcher after the cut: the live session is theirs,
+/// but the two captures are still the account's.
+#[test]
+fn a_launcher_used_after_the_cut_costs_neither_capture() {
+    let _config = config_guard();
+    for (step, between_renames) in [(1, false), (2, false), (2, true), (3, false)] {
+        let (service, ctx, live) = overwritten("previous-used");
+        let before = entry_count();
+        cut_at(&service, &ctx, step);
+        let folder = service.snapshot_root(&ctx, ANNA).unwrap();
+        if between_renames {
+            let aside = folder.with_file_name(format!("{ANNA}.accshift-restore-old"));
+            fs::rename(&folder, aside).unwrap();
+        }
+        seed_live_session(&live, b"carla");
+
+        service.settle_at_startup(&ctx).unwrap();
+        assert_eq!(live_session(&live), "carla", "step {step}");
+        assert_eq!(
+            captures(&service, &ctx, ANNA),
+            ["boris", "anna"],
+            "step {step}"
+        );
+        assert_eq!(service.current_account_id(&ctx), None, "step {step}");
+        assert_eq!(folders(&service, &ctx), [ANNA], "step {step}");
+        assert_eq!(entry_count(), before, "step {step}");
+        let _ = fs::remove_dir_all(&ctx.root);
+    }
+}
+
+#[test]
+fn a_swap_of_stored_sessions_cut_halfway_loses_neither() {
+    let _config = config_guard();
+    for step in [DECRYPTED, 0, 1, 2, 3] {
+        let (service, ctx, live) = overwritten("previous-cut-stored");
+        add(&service, &ctx, &live, CARLA, "carla");
+        cut_at(&service, &ctx, step);
+        // The launcher was never closed: it goes on, as the same account.
+        assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
+        seed_live_session(&live, b"carla, later");
+
+        service.settle_at_startup(&ctx).unwrap();
+        let expected = if step == 3 {
+            ["anna", "boris"]
+        } else {
+            ["boris", "anna"]
+        };
+        assert_eq!(live_session(&live), "carla, later", "step {step}");
+        assert_eq!(captures(&service, &ctx, ANNA), expected, "step {step}");
+        assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
+        assert_eq!(folders(&service, &ctx), [ANNA, CARLA], "step {step}");
+        let _ = fs::remove_dir_all(&ctx.root);
+    }
+}
+
+fn cut_at(service: &DescriptorService, ctx: &TempCtx, step: usize) {
+    *service.probes.power_cut_at.lock().unwrap() = Some(step);
+    let dead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        service.restore_previous(ctx, ANNA)
+    }));
+    assert!(dead.is_err(), "the power was not cut at step {step}");
+    service.probes.power_cut_at.clear_poison();
+    *service.probes.power_cut_at.lock().unwrap() = None;
+}
+
+#[test]
+fn an_account_captured_by_an_earlier_version_has_no_previous_session() {
+    let _config = config_guard();
+    let (service, ctx, live) = setup("previous-2-0-3");
+    // The folder as 2.0.3 writes it: the declared items and nothing else.
+    let folder = service.snapshot_root(&ctx, ANNA).unwrap();
+    for item in ["session.json", "auth/nested/token.bin"] {
+        snapshot_crypto::write_encrypted_bytes(&folder.join(item), b"anna").unwrap();
+    }
+    config_bridge::touch_account(&ctx, "gog", ANNA, 1).unwrap();
+    config_bridge::set_current_account(&ctx, "gog", ANNA).unwrap();
+    assert!(!offers_previous(&service, &ctx, ANNA));
+    let error = service.restore_previous(&ctx, ANNA).unwrap_err();
+    assert!(error.starts_with("No previous session"), "{error}");
+    assert_eq!(count(&service.probes.launches), 0);
+
+    seed_live_session(&live, b"anna");
+    service.switch(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "anna");
+    assert!(!offers_previous(&service, &ctx, ANNA));
+    seed_live_session(&live, b"boris");
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn a_launcher_that_names_its_account_keeps_a_single_capture() {
+    let _config = config_guard();
+    let root = scratch("previous-named");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = log_service(&live);
+    seed_live_session(&live, b"anna");
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    seed_live_session(&live, b"anna, later");
+    service.save_snapshot(&ctx, ANNA).unwrap();
+    let folder = service.snapshot_root(&ctx, ANNA).unwrap();
+    assert!(!folder.join(PREVIOUS_CAPTURE_DIR).exists());
+    assert!(!service.has_previous_in(folder.parent(), ANNA));
+    let _ = fs::remove_dir_all(&root);
+}

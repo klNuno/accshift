@@ -35,6 +35,7 @@ fn account(id: &str) -> PlatformAccount {
         display_name: id.to_string(),
         username: id.to_string(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 

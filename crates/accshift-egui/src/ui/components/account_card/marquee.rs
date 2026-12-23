@@ -147,6 +147,7 @@ mod tests {
                 display_name: "test".into(),
                 username: String::new(),
                 last_login_at_sec: None,
+                previous_session: false,
             },
             name: "A name that fits only on the wider card".into(),
             username: String::new(),

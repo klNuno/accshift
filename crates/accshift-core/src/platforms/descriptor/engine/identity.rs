@@ -139,6 +139,7 @@ impl DescriptorService {
             .rev()
             .filter(|line| line.contains(line_contains.as_str()))
             .find_map(|line| self.extract_id(line, prefix, near_word, width))
+            .map(|id| self.normalise_id(&id))
     }
 
     /// Identity lines that begin at or after `offset`.
@@ -270,12 +271,17 @@ impl DescriptorService {
         ids
     }
 
+    /// Whether forgetting an account has to be remembered: it is still on
+    /// disk for discovery, or its live session names it and would be adopted
+    /// by the next switch.
+    pub(super) fn remembers_forgotten(&self) -> bool {
+        self.profile().is_ok_and(|profile| {
+            profile.identity.blocklist_on_forget || reads_untracked_sessions(profile)
+        })
+    }
+
     pub(super) fn blocked_ids(&self, cfg: &AppConfig) -> HashSet<String> {
-        if !self
-            .profile()
-            .map(|profile| profile.identity.blocklist_on_forget)
-            .unwrap_or(false)
-        {
+        if !self.remembers_forgotten() {
             return HashSet::new();
         }
         config_bridge::blocklist_in(cfg, &self.descriptor.id)
@@ -288,6 +294,7 @@ impl DescriptorService {
     pub(super) fn current_account_id(&self, app: &dyn AppContext) -> Option<String> {
         let runtime = self.runtime(app).ok()?;
         self.current_from(&runtime, &config::load_config(app))
+            .filter(|_| !self.live_in_doubt(app))
     }
 
     pub(super) fn current_from(&self, runtime: &Runtime<'_>, cfg: &AppConfig) -> Option<String> {
@@ -319,10 +326,9 @@ impl DescriptorService {
         let Some(record) = config_bridge::last_switch_in(cfg, &self.descriptor.id) else {
             return self.read_identity_in(runtime);
         };
-        let recorded = self.normalise_id(&record.account_id);
-        if !self.id_is_valid(&recorded) {
-            return self.read_identity_in(runtime);
-        }
+        // Nobody, when a switch was undone and the account before it unknown.
+        let recorded =
+            Some(self.normalise_id(&record.account_id)).filter(|id| self.id_is_valid(id));
         let Some(log_len) = record.log_len else {
             let read = self.read_identity_in(runtime);
             let written = runtime
@@ -334,17 +340,17 @@ impl DescriptorService {
                 .map(|since| since.as_millis() as u64);
             return match written {
                 Some(written) if written > record.at => read,
-                _ => Some(recorded),
+                _ => recorded,
             };
         };
         let Some(resolved) = runtime.path(path).ok() else {
-            return Some(recorded);
+            return recorded;
         };
         let Some(len) = fs::metadata(&resolved).ok().map(|meta| meta.len()) else {
-            return Some(recorded);
+            return recorded;
         };
         if len == log_len {
-            return Some(recorded);
+            return recorded;
         }
         // A shorter file, or one that no longer carries the bytes the switch
         // saw before its offset, is a rewrite: the new sign-in line may sit
@@ -354,42 +360,38 @@ impl DescriptorService {
                 .log_mark
                 .is_some_and(|mark| log_mark(&resolved, log_len) != Some(mark));
         if rewritten {
-            return self.read_identity_from_log(runtime).or(Some(recorded));
+            return self.read_identity_from_log(runtime).or(recorded);
         }
         self.read_identity_past(runtime, &resolved, log_len, *tail_bytes)
-            .or(Some(recorded))
+            .or(recorded)
     }
 
     /// Remembers the account a switch put in place, for [`Self::live_identity`].
     /// Only a log lags behind a switch, so no other platform records one.
-    pub(super) fn record_switch(&self, app: &dyn AppContext, account_id: &str) {
+    pub(super) fn record_switch(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
         let logged = self
             .profile()
             .map(|profile| matches!(profile.identity.source, IdentitySource::LogTail { .. }))
             .unwrap_or(false);
         if !logged {
-            return;
+            return Ok(());
         }
-        // Not fatal: without the record the log is trusted, as it always was.
         let (log_len, log_mark) = match self.log_position_now(app) {
             Some((len, mark)) => (Some(len), mark),
             None => (None, None),
         };
-        if let Err(error) = config_bridge::set_last_switch(
+        config_bridge::set_last_switch(
             app,
             &self.descriptor.id,
             account_id,
             now_unix_ms(),
             log_len,
             log_mark,
-        ) {
-            log_platform_error(
-                app,
-                &format!("{}.switch_account", self.descriptor.id),
-                "Could not record the switch",
-                error,
-            );
-        }
+        )
     }
 
     /// Length of the identity log right now, with the fingerprint of the
@@ -411,6 +413,69 @@ impl DescriptorService {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((0, None)),
             Err(_) => None,
         }
+    }
+
+    /// The listed account the live id belongs to: the one stored under it, or
+    /// one stored under an id we minted, before the engine could read any,
+    /// whose capture names the same id.
+    pub(super) fn tracked_account(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        cfg: &AppConfig,
+        live: &str,
+    ) -> Option<String> {
+        let stored: Vec<String> = config_bridge::accounts_in(cfg, &self.descriptor.id)
+            .iter()
+            .map(|account| self.normalise_id(&account.account_id))
+            .collect();
+        if stored.iter().any(|id| id == live) {
+            return Some(live.to_string());
+        }
+        stored.into_iter().find(|id| {
+            is_minted_id(id) && self.captured_identity(app, runtime, id).as_deref() == Some(live)
+        })
+    }
+
+    /// The id a native hook reads in the account's capture. The hook wants
+    /// files, so the store it reads is decrypted for the time of the read.
+    pub(super) fn captured_identity(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+    ) -> Option<String> {
+        let IdentitySource::NativeHook { name, paths } = &runtime.profile.identity.source else {
+            return None;
+        };
+        let hook = hooks::hook(name)?;
+        let cache_dir = self.snapshot_root(app, account_id).ok()?;
+        let scratch = cache_dir.with_file_name(IDENTITY_SCRATCH_DIR);
+        let _ = fs::remove_dir_all(&scratch);
+        let mut resolved = BTreeMap::new();
+        for (key, template) in paths {
+            let Some(item) = runtime
+                .profile
+                .state
+                .directories
+                .iter()
+                .find(|item| item.live.candidates().contains(template))
+            else {
+                continue;
+            };
+            let copy = scratch.join(&item.snapshot);
+            let copied = snapshot_crypto::decrypted_copy_dir(
+                &cache_dir.join(&item.snapshot),
+                &copy,
+                DirCopyOptions::default(),
+            );
+            if copied.is_ok() {
+                resolved.insert(key.clone(), copy);
+            }
+        }
+        let found = hook.identity(&HookContext::new(resolved));
+        let _ = fs::remove_dir_all(&scratch);
+        found.map(|found| self.normalise_id(&found.id))
     }
 
     pub(super) fn snapshot_root(

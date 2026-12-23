@@ -14,7 +14,7 @@
 //! sessions, the Riot profile cache, the CS2 bridge rows) lives behind a
 //! mutex inside the adapter.
 
-use super::generic::GenericConfig;
+use super::generic::{self, GenericConfig};
 use super::riot::{self, RiotProfile, RiotProfileCache, RiotSessions};
 use super::roblox::{self, RobloxSessions};
 use super::session_marks::{self, SessionMarks, SessionState};
@@ -77,6 +77,37 @@ pub struct MenuContext<'a> {
     pub stores: &'a ClientStores,
     /// The UI offers the input dialog (rename).
     pub input_dialog: bool,
+}
+
+/// The way out when an account opens someone else's session: the launcher does
+/// not say who is signed in, so a switch may have saved it there.
+fn restore_previous_action(
+    account: &PlatformAccount,
+    display: &str,
+    current_account_id: Option<&str>,
+) -> MenuAction {
+    use crate::menu::{ConfirmRequest, MenuCommand};
+    let signed_in = current_account_id == Some(account.id.as_str());
+    let message = if signed_in {
+        "platform.restorePreviousNow"
+    } else {
+        "platform.restorePreviousLater"
+    };
+    MenuAction::item(
+        format!("platform.restorePrevious.{}", account.id),
+        Some("platform.primary"),
+        Text::key("platform.restorePrevious"),
+        MenuCommand::Confirm(Box::new(ConfirmRequest {
+            title: Text::with("platform.restorePreviousTitle", [("display", display)]),
+            message: Text::key(message),
+            confirm_label: Some(Text::key("platform.restorePreviousConfirm")),
+            on_confirm: PlatformTask::RestorePreviousSession {
+                account_id: account.id.clone(),
+                display_name: display.to_string(),
+                signed_in,
+            },
+        })),
+    )
 }
 
 /// One platform's behaviour and session state.
@@ -466,13 +497,18 @@ impl PlatformAdapter {
                     &config.key("forgotAccount"),
                 );
                 forget.toast_params = config.forget_toast_params(&display);
-                build_platform_context_menu(
+                let restore = account
+                    .previous_session
+                    .then(|| restore_previous_action(account, &display, ctx.current_account_id));
+                let mut actions = build_platform_context_menu(
                     &self.id,
                     account,
                     &config.copy_items(account),
                     &forget,
                     Some(display),
-                )
+                );
+                actions.extend(restore);
+                actions
             }
         };
         if let Some(action) = self.reconnect_action(account) {
@@ -767,6 +803,25 @@ impl PlatformAdapter {
                 });
                 Ok(())
             }
+            PlatformTask::RestorePreviousSession {
+                account_id,
+                display_name,
+                ..
+            } => {
+                if let Err(error) = self.api(backend).restore_previous_session(account_id) {
+                    let Some(toast) = generic::still_running_toast(&error.message) else {
+                        return Err(error);
+                    };
+                    outcome.push(TaskEffect::Toast(toast));
+                    return Ok(());
+                }
+                outcome.push(TaskEffect::Toast(Text::with(
+                    "platform.previousRestored",
+                    [("display", display_name.as_str())],
+                )));
+                outcome.push(TaskEffect::RefreshAccounts);
+                Ok(())
+            }
             PlatformTask::SetAccountLabel {
                 account_id, label, ..
             } => {
@@ -976,7 +1031,7 @@ impl PlatformAdapter {
             AdapterKind::Steam => steam::switch_error_toast(message),
             AdapterKind::Roblox => roblox::switch_error_toast(message),
             AdapterKind::Riot => riot::switch_error_toast(message),
-            _ => None,
+            AdapterKind::Generic(_) => generic::still_running_toast(message),
         }
     }
 
@@ -993,6 +1048,7 @@ impl PlatformAdapter {
     pub fn add_error_toast(&self, message: &str) -> Option<Text> {
         match self.kind {
             AdapterKind::Riot => riot::add_error_toast(message),
+            AdapterKind::Generic(_) => generic::still_running_toast(message),
             _ => None,
         }
     }

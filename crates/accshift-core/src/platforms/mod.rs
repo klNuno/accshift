@@ -208,6 +208,16 @@ pub trait PlatformService: Send + Sync {
         params: Value,
     ) -> Result<(), PlatformError>;
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError>;
+    /// Swaps the account's captured session with the one it replaced, for a
+    /// platform that keeps both (`previousSession` in [`Self::get_accounts`]).
+    /// The launcher restarts on it when the account is the one signed in.
+    fn restore_previous_session(
+        &self,
+        _app: AppCtx,
+        _account_id: &str,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::other("No previous session is kept"))
+    }
 
     // Setup flow
     fn begin_setup(&self, app: AppCtx, params: Value) -> Result<SetupStatus, PlatformError>;
