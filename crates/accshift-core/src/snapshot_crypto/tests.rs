@@ -17,42 +17,35 @@ fn decrypted(path: &Path) -> Option<Vec<u8>> {
     read_decrypted_bytes(path).ok()
 }
 
-#[test]
-fn a_failed_file_capture_keeps_the_previous_capture_decryptable() {
-    let dir = scratch_dir("replace-file-fail");
-    let live = dir.join("live.dat");
-    let dest = dir.join("snap").join("token.dat");
-    fs::write(&live, b"first session").unwrap();
-    replace_encrypted_file(&live, &dest).unwrap();
-    let entries = crate::secrets::backend::entry_count();
-
-    // The launcher still holds the file: the read fails.
-    let error = replace_encrypted_file(&dir.join("missing.dat"), &dest).unwrap_err();
-
-    assert!(error.contains("Could not read"), "{error}");
-    assert_eq!(decrypted(&dest).as_deref(), Some(&b"first session"[..]));
-    assert_eq!(crate::secrets::backend::entry_count(), entries);
-    assert!(!capture_sibling(&dest, CAPTURE_TMP_SUFFIX).exists());
-    let _ = fs::remove_dir_all(&dir);
+fn replace_encrypted_dir(
+    source: &Path,
+    dest: &Path,
+    options: DirCopyOptions,
+) -> Result<(), String> {
+    replace_dir_with(dest, |staged| encrypted_copy_dir(source, staged, options))
 }
 
 #[test]
-fn a_file_recapture_frees_the_previous_secret_after_the_swap() {
-    let dir = scratch_dir("replace-file-ok");
-    let live = dir.join("live.dat");
-    let dest = dir.join("token.dat");
-    let before = crate::secrets::backend::entry_count();
-    fs::write(&live, b"first session").unwrap();
-    replace_encrypted_file(&live, &dest).unwrap();
-    fs::write(&live, b"second session").unwrap();
-    replace_encrypted_file(&live, &dest).unwrap();
+fn a_duplicated_snapshot_outlives_the_one_it_was_copied_from() {
+    let dir = scratch_dir("duplicate");
+    let first = dir.join("first");
+    write_encrypted_bytes(&first.join("nested").join("a.dat"), b"alpha").unwrap();
+    fs::write(first.join("legacy.dat"), b"plain").unwrap();
+    let second = dir.join("second");
 
-    assert_eq!(decrypted(&dest).as_deref(), Some(&b"second session"[..]));
-    assert_eq!(crate::secrets::backend::entry_count(), before + 1);
+    duplicate_snapshot(&first, &second).unwrap();
+    duplicate_snapshot(&dir.join("missing"), &second.join("missing")).unwrap();
+    discard_dir(&first);
 
-    replace_encrypted_bytes(&dest, b"a registry value").unwrap();
-    assert_eq!(decrypted(&dest).as_deref(), Some(&b"a registry value"[..]));
-    assert_eq!(crate::secrets::backend::entry_count(), before + 1);
+    assert_eq!(
+        decrypted(&second.join("nested").join("a.dat")).as_deref(),
+        Some(&b"alpha"[..])
+    );
+    assert_eq!(
+        decrypted(&second.join("legacy.dat")).as_deref(),
+        Some(&b"plain"[..])
+    );
+    assert!(!second.join("missing").exists());
     let _ = fs::remove_dir_all(&dir);
 }
 

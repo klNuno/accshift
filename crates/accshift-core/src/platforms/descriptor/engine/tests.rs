@@ -3,6 +3,8 @@ use super::super::schema::RegistryHive;
 use super::*;
 use std::sync::Arc;
 
+mod captures;
+
 struct TempCtx {
     root: PathBuf,
 }

@@ -113,9 +113,31 @@ fn capture_sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn discard_file(path: &Path) {
-    delete_encrypted_file_secret(path);
-    let _ = fs::remove_file(path);
+/// Copy one snapshot item, a file or a tree, under secrets of its own: on Linux
+/// and macOS a snapshot file is a keyring pointer, and two files sharing one
+/// would both die with the first deleted. An item that no longer decrypts is
+/// copied as it is. A missing `source` is a no-op.
+pub fn duplicate_snapshot(source: &Path, dest: &Path) -> Result<(), String> {
+    if source.is_dir() {
+        let entries = fs::read_dir(source)
+            .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+            duplicate_snapshot(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if !source.exists() {
+        return Ok(());
+    }
+    match read_decrypted_bytes(source) {
+        Ok(data) => write_encrypted_bytes(dest, &data),
+        Err(_) => {
+            let raw = fs::read(source)
+                .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
+            crate::storage::write_bytes_atomic(dest, &raw)
+        }
+    }
 }
 
 fn discard_dir(dir: &Path) {
@@ -138,57 +160,16 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Replace `dest` with an encrypted copy of the file `source`.
+/// Replace the capture directory `dest` with whatever `stage` writes in the
+/// directory it is handed.
 ///
-/// The copy is staged next to `dest` and renamed over it, so a source that
-/// cannot be read (a launcher still holding it open), a full disk or a keyring
-/// that refuses the secret leaves the previous capture as it was, still
-/// decryptable. The previous capture's secret is freed only once the new file
-/// is in place.
-pub fn replace_encrypted_file(source: &Path, dest: &Path) -> Result<(), String> {
-    replace_file_with(dest, |staged| encrypted_copy_file(source, staged))
-}
-
-/// [`replace_encrypted_file`] for bytes that are not a file (a registry value).
-pub fn replace_encrypted_bytes(dest: &Path, data: &[u8]) -> Result<(), String> {
-    replace_file_with(dest, |staged| write_encrypted_bytes(staged, data))
-}
-
-fn replace_file_with(
-    dest: &Path,
-    stage: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    let staged = capture_sibling(dest, CAPTURE_TMP_SUFFIX);
-    discard_file(&staged);
-    if let Err(error) = stage(&staged) {
-        discard_file(&staged);
-        return Err(error);
-    }
-    let previous = fs::read(dest).ok();
-    if let Err(error) = rename_with_retry(&staged, dest) {
-        discard_file(&staged);
-        return Err(format!("Could not replace {}: {error}", dest.display()));
-    }
-    if let Some(previous) = previous.filter(|data| data.starts_with(ENCRYPTED_HEADER)) {
-        let _ = secrets::delete_bytes(&previous[ENCRYPTED_HEADER.len()..]);
-    }
-    Ok(())
-}
-
-/// Replace the directory `dest` with an encrypted copy of the tree `source`.
-///
-/// Same guarantee as [`replace_encrypted_file`]: the tree is copied into a
-/// sibling first, and the previous capture is moved aside, then dropped, only
-/// once the whole copy succeeded. A missing `source` leaves no `dest`.
-pub fn replace_encrypted_dir(
-    source: &Path,
-    dest: &Path,
-    options: DirCopyOptions,
-) -> Result<(), String> {
-    replace_dir_with(dest, |staged| encrypted_copy_dir(source, staged, options))
-}
-
-fn replace_dir_with(
+/// A capture is staged next to `dest`, and the previous one is moved aside,
+/// then dropped, only once the whole of it succeeded. A source that cannot be
+/// read (a launcher still holding it open), a full disk or a keyring that
+/// refuses a secret leaves the previous capture as it was, still decryptable,
+/// and leaves nothing at all when there was none. Staging nothing leaves no
+/// `dest`.
+pub fn replace_dir_with(
     dest: &Path,
     stage: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {

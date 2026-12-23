@@ -6,6 +6,9 @@ use super::*;
 use crate::platforms::descriptor::schema::{DirItem, FileItem};
 
 impl DescriptorService {
+    /// Copies the live session into the account's snapshot, all of it or none:
+    /// a capture that fails leaves the previous one whole, and nothing at all
+    /// when the account had none.
     pub(super) fn save_snapshot(
         &self,
         app: &dyn AppContext,
@@ -13,41 +16,21 @@ impl DescriptorService {
     ) -> Result<(), String> {
         let runtime = self.runtime(app)?;
         let cache_dir = self.snapshot_root(app, account_id)?;
-        fs::create_dir_all(&cache_dir)
-            .map_err(|e| format!("Could not create auth cache dir: {e}"))?;
-
-        for item in StateItem::all(&runtime.profile.state) {
-            let dest = cache_dir.join(item.snapshot());
-            match item {
-                StateItem::File(file) => {
-                    capture_file(&runtime.spec_path(&file.live)?, file, &dest)?
-                }
-                StateItem::Value(value) => self.capture_value(app, value, &dest),
-                StateItem::Dir(dir) => capture_dir(&runtime.spec_path(&dir.live)?, dir, &dest)?,
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Captures a registry value. A failure is logged, not returned: the
-    /// session files still carry the account, and failing the whole switch
-    /// over one value would strand the user worse than the missing value does.
-    fn capture_value(&self, app: &dyn AppContext, item: &RegistryItem, dest: &Path) {
-        match reg::read(item.root, &item.key, &item.value) {
-            Some(value) => {
-                if let Err(e) = snapshot_crypto::replace_encrypted_bytes(dest, value.as_bytes()) {
-                    log_platform_error(
-                        app,
-                        &format!("{}.save_snapshot", self.descriptor.id),
-                        "Could not encrypt registry value for snapshot",
-                        e,
-                    );
+        snapshot_crypto::replace_dir_with(&cache_dir, |staged| {
+            fs::create_dir_all(staged)
+                .map_err(|e| format!("Could not create auth cache dir: {e}"))?;
+            for item in StateItem::all(&runtime.profile.state) {
+                let dest = staged.join(item.snapshot());
+                if !capture_item(&runtime, item, &dest)?
+                    && !item.clear_snapshot_when_source_missing()
+                {
+                    // The launcher has not written this one yet. Dropping the
+                    // earlier copy would restore as a signed-out session.
+                    snapshot_crypto::duplicate_snapshot(&cache_dir.join(item.snapshot()), &dest)?;
                 }
             }
-            None if item.clear_snapshot_when_source_missing => drop_stale_snapshot(dest),
-            None => {}
-        }
+            Ok(())
+        })
     }
 
     /// The account's snapshot directory, or the error naming the way out when
@@ -59,7 +42,15 @@ impl DescriptorService {
         account_id: &str,
     ) -> Result<PathBuf, String> {
         let cache_dir = self.snapshot_root(app, account_id)?;
-        if cache_dir.exists() {
+        // A folder holding none of what the descriptor marks as proof of a
+        // session restores nothing: the launcher would come back on the
+        // account that was already there.
+        let restorable = if self.declares_snapshot_marker() {
+            self.markers_have_content(&cache_dir)
+        } else {
+            cache_dir.exists()
+        };
+        if restorable {
             return Ok(cache_dir);
         }
         let hint = runtime.profile.setup.missing_snapshot_hint.trim();
@@ -162,43 +153,35 @@ impl DescriptorService {
     /// Whether this account has anything worth restoring.
     #[cfg(all(test, windows))]
     pub(super) fn has_snapshot(&self, app: &dyn AppContext, account_id: &str) -> bool {
-        self.snapshot_markers(app, account_id)
-            .iter()
-            .any(|path| path.exists())
+        self.snapshot_has_content(app, account_id)
     }
 
     /// Whether this account has anything worth restoring, under the
     /// platform's snapshots folder resolved once by the caller.
     pub(super) fn has_snapshot_in(&self, snapshots: Option<&Path>, account_id: &str) -> bool {
-        snapshots.is_some_and(|dir| {
-            self.markers_under(&dir.join(account_id))
-                .iter()
-                .any(|path| path.exists())
-        })
+        snapshots.is_some_and(|dir| self.markers_have_content(&dir.join(account_id)))
     }
 
-    /// Stricter check, for the moment right after a capture: a marker that
-    /// exists but is empty means the launcher was closed before it wrote the
-    /// session, and restoring it later would land on the login screen.
     pub(super) fn snapshot_has_content(&self, app: &dyn AppContext, account_id: &str) -> bool {
-        self.snapshot_markers(app, account_id)
+        self.snapshot_root(app, account_id)
+            .is_ok_and(|cache_dir| self.markers_have_content(&cache_dir))
+    }
+
+    /// True when one of the declared markers holds something. A marker that
+    /// exists but is empty means the launcher was closed before it wrote the
+    /// session, and restoring it would land on the login screen.
+    fn markers_have_content(&self, cache_dir: &Path) -> bool {
+        self.markers_under(cache_dir)
             .iter()
             .any(|path| path_has_content(path, true))
     }
 
-    /// Whether anything in the descriptor can answer the two questions above.
+    /// Whether anything in the descriptor can answer the questions above.
     /// A descriptor declaring no marker never claims to hold a snapshot.
     pub(super) fn declares_snapshot_marker(&self) -> bool {
         self.profile()
             .map(|profile| StateItem::all(&profile.state).any(StateItem::snapshot_marker))
             .unwrap_or(false)
-    }
-
-    pub(super) fn snapshot_markers(&self, app: &dyn AppContext, account_id: &str) -> Vec<PathBuf> {
-        match self.snapshot_root(app, account_id) {
-            Ok(cache_dir) => self.markers_under(&cache_dir),
-            Err(_) => Vec::new(),
-        }
     }
 
     pub(super) fn markers_under(&self, cache_dir: &Path) -> Vec<PathBuf> {
@@ -359,44 +342,39 @@ impl DescriptorService {
     }
 }
 
-/// Drops a snapshot whose live source is gone, so a later restore cannot
-/// resurrect another account's state. Its secret is freed with the file,
-/// never before deciding to drop it: a kept snapshot whose key is gone can no
-/// longer be decrypted.
-fn drop_stale_snapshot(dest: &Path) {
-    delete_encrypted_file_secret(dest);
-    let _ = fs::remove_file(dest);
-}
-
-fn capture_file(live: &Path, item: &FileItem, dest: &Path) -> Result<(), String> {
-    if live.is_file() {
-        snapshot_crypto::replace_encrypted_file(live, dest)?;
-    } else if item.clear_snapshot_when_source_missing {
-        drop_stale_snapshot(dest);
+/// Encrypts one live item into `dest`. `false` when the machine has none.
+fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Result<bool, String> {
+    match item {
+        StateItem::File(file) => {
+            let live = runtime.spec_path(&file.live)?;
+            if !live.is_file() {
+                return Ok(false);
+            }
+            snapshot_crypto::encrypted_copy_file(&live, dest)?;
+        }
+        StateItem::Value(value) => {
+            let Some(data) = reg::read(value.root, &value.key, &value.value) else {
+                return Ok(false);
+            };
+            snapshot_crypto::write_encrypted_bytes(dest, data.as_bytes())?;
+        }
+        StateItem::Dir(dir) => {
+            let live = runtime.spec_path(&dir.live)?;
+            if !live.is_dir() {
+                return Ok(false);
+            }
+            let ignored: Vec<&str> = dir.ignored_names.iter().map(String::as_str).collect();
+            snapshot_crypto::encrypted_copy_dir(
+                &live,
+                dest,
+                DirCopyOptions {
+                    ignored_names: &ignored,
+                    follow_symlinks: dir.follow_symlinks,
+                },
+            )?;
+        }
     }
-    Ok(())
-}
-
-fn capture_dir(live: &Path, item: &DirItem, dest: &Path) -> Result<(), String> {
-    if !live.is_dir() && !item.clear_snapshot_when_source_missing {
-        // The launcher has not written this directory yet. Copying nothing
-        // over the previous capture would leave the account with an empty
-        // snapshot, which restores as a signed-out session.
-        return Ok(());
-    }
-    // The previous capture is replaced only once the whole tree is copied: a
-    // file the launcher still holds open fails the capture and leaves the
-    // account's last good snapshot in place. Its keyring entries (Linux,
-    // macOS) are freed with it.
-    let ignored: Vec<&str> = item.ignored_names.iter().map(String::as_str).collect();
-    snapshot_crypto::replace_encrypted_dir(
-        live,
-        dest,
-        DirCopyOptions {
-            ignored_names: &ignored,
-            follow_symlinks: item.follow_symlinks,
-        },
-    )
+    Ok(true)
 }
 
 /// Decrypts a snapshot file next to its live location. A snapshot the
