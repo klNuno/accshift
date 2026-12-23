@@ -147,11 +147,15 @@ pub(super) fn run_overlay_pass(
     // The events are in the points of the zoom factor in force when they
     // arrived, not yet the one this pass applies.
     let input_zoom = crate::zoom::input_frame(ctx);
+    let known = overlay_ctx.input(|i| i.modifiers);
     let (focused, viewports, events) = ctx.input(|i| {
         // The window's modifiers first: the overlay only sees the events of
-        // the frames it runs, and they may have changed in between.
-        let modifiers = egui::Event::ModifiersChanged(i.modifiers);
-        let events = std::iter::once(modifiers)
+        // the frames it runs, and they may have changed in between. Only
+        // when they did: egui draws again after any event, for ever.
+        let modifiers =
+            (i.modifiers != known).then_some(egui::Event::ModifiersChanged(i.modifiers));
+        let events = modifiers
+            .into_iter()
             .chain(crate::zoom::scale_events(&i.events, input_zoom))
             .collect();
         (

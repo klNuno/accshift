@@ -57,9 +57,13 @@ impl AppModel {
             b.secure.handle_settings_closed(now);
         }
         b.secure_in_settings = in_settings;
-        let (minimized, focused) = ctx.input(|i| {
+        let (minimized, page_visible, focused) = ctx.input(|i| {
             let vp = i.viewport();
-            (vp.minimized.unwrap_or(false), vp.focused.unwrap_or(true))
+            (
+                vp.minimized.unwrap_or(false),
+                vp.visible() != Some(false),
+                vp.focused.unwrap_or(true),
+            )
         });
         let selection = !in_settings && b.accounts.registry.adapter(&b.nav.active_tab).is_some();
         let inputs = SecureInputs {
@@ -68,7 +72,7 @@ impl AppModel {
             window: WindowView {
                 foreground: focused,
                 minimized,
-                page_visible: !minimized,
+                page_visible,
             },
             app_version: APP_VERSION,
         };

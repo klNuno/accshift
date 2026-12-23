@@ -139,6 +139,10 @@ impl AppModel {
             return;
         };
         let (_, effects) = self.onboarding.tick(&self.jobs, now, &tab);
+        if let Some(wait) = self.onboarding.next_step_in(now) {
+            // Nothing on the screen may be moving meanwhile.
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
         self.apply_effects(ctx, effects);
     }
 

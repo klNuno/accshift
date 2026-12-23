@@ -40,7 +40,7 @@ impl Runner {
         let Some(live) = &mut self.live else { return };
 
         egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
-        // Nothing else says a window is in the tray: it is not minimized.
+        // In the tray: egui knows no hidden window, only a covered one.
         live.info.occluded = Some(live.in_tray());
         let mut raw = live.state.take_egui_input(&live.window);
         raw.viewports.insert(ViewportId::ROOT, live.info.clone());
