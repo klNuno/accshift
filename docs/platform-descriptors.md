@@ -162,7 +162,7 @@ unfiltered.
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
 | `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
 | `iniFile`    | `path`, `section`, `key`. Without `section`, the lines above the first one. Names match in any case.                |
-| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord`, `epic`. |
+| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord`, `epic`, `ea` and `rockstar`. |
 
 `jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
 `live` location of one of the `state.files`, written the same way. For `jsonFile` it
@@ -214,7 +214,7 @@ Set `beforeCapture` too, so a switch refused because the launcher stays open
 captures nothing.
 
 A hook may read an id that the launcher writes beside the session, once it has started
-on the account. A switch or an add then remembers the account
+on the account, as `ea-user-files` does. A switch or an add then remembers the account
 it put in place. That account stays the answer while the session is the very same file.
 Once the launcher has replaced it, only an id written after the switch counts, and until
 there is one nobody is named.
