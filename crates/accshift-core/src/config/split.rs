@@ -24,6 +24,7 @@ pub(super) fn portable_config(config: &AppConfig) -> AppConfig {
     }
     portable.telemetry.install_id.clear();
     portable.telemetry.pending_forget_install_ids.clear();
+    portable.telemetry.forget_not_found_at.clear();
     portable.telemetry.anonymous_id.clear();
     portable.window_width = None;
     portable.window_height = None;
@@ -137,6 +138,7 @@ pub(super) fn local_config(config: &AppConfig) -> AppConfig {
     local.telemetry.install_id = config.telemetry.install_id.clone();
     local.telemetry.pending_forget_install_ids =
         config.telemetry.pending_forget_install_ids.clone();
+    local.telemetry.forget_not_found_at = config.telemetry.forget_not_found_at.clone();
     local.telemetry.anonymous_id = config.telemetry.anonymous_id.clone();
     // mode_a_enabled / mode_b_enabled / onboarding_completed live in the portable
     // file. Reset the defaults here so they do not pollute the later merge step.
@@ -198,6 +200,8 @@ pub(super) fn merge_split_configs(portable: AppConfig, mut local: AppConfig) -> 
         &mut merged.telemetry.pending_forget_install_ids,
         local.telemetry.pending_forget_install_ids,
     );
+    // The portable file never carries these either.
+    merged.telemetry.forget_not_found_at = local.telemetry.forget_not_found_at;
     overwrite_if_set(
         &mut merged.telemetry.anonymous_id,
         local.telemetry.anonymous_id,

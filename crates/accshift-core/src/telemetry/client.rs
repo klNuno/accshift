@@ -3,7 +3,7 @@ use super::events::{
     UI_LANGUAGES,
 };
 use super::time::to_rfc3339_utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::time::{Duration, SystemTime};
 
@@ -319,13 +319,30 @@ pub fn record_consent_choice(
     Ok(())
 }
 
+/// What `/forget` did with an install_id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgetOutcome {
+    /// The server found the profile and scheduled its deletion.
+    Deleted,
+    /// The server knows nobody by this id, so it deleted nothing. Not final:
+    /// PostHog creates the profile some time after it accepts a first batch.
+    NotFound,
+}
+
+/// The `/forget` answer. Only an explicit `deleted: true` is a deletion.
+#[derive(Deserialize)]
+struct ForgetAnswer {
+    #[serde(default)]
+    deleted: bool,
+}
+
 /// Calls `/forget` to delete data associated with an install_id.
 pub fn forget(
     client: &reqwest::blocking::Client,
     base_url: &str,
     user_agent: &str,
     install_id: &str,
-) -> Result<(), String> {
+) -> Result<ForgetOutcome, String> {
     let url = format!("{base_url}/forget");
     let res = client
         .post(&url)
@@ -338,7 +355,12 @@ pub fn forget(
     if !res.status().is_success() {
         return Err(format!("status: {}", res.status()));
     }
-    Ok(())
+    let answer: ForgetAnswer = res.json().map_err(|e| format!("parse: {e}"))?;
+    Ok(if answer.deleted {
+        ForgetOutcome::Deleted
+    } else {
+        ForgetOutcome::NotFound
+    })
 }
 
 /// Calls `/export` to retrieve raw JSON data for an install_id.
@@ -368,6 +390,7 @@ mod tests {
     use super::*;
 
     use super::super::events::UpdateStage;
+    use std::collections::BTreeSet;
     use std::time::UNIX_EPOCH;
 
     fn ctx_with_locale(locale: Option<&str>) -> TelemetryContext {
@@ -582,6 +605,48 @@ mod tests {
         assert_eq!(v["pin_enabled"], false);
         // A user-named custom theme has no field to travel in.
         assert!(v.get("theme").is_none());
+    }
+
+    #[test]
+    fn the_public_page_lists_every_setting_that_is_sent() {
+        let page = include_str!("../../../../docs/analytics.md");
+        let (_, after) = page
+            .split_once("`settings_snapshot` reports")
+            .expect("docs/analytics.md no longer introduces the settings list");
+        // The first list after it: `- `key`, `key`: what they say`.
+        let documented: BTreeSet<&str> = after
+            .lines()
+            .skip_while(|line| !line.starts_with("- "))
+            .take_while(|line| !line.trim().is_empty())
+            .filter(|line| line.starts_with("- "))
+            .filter_map(|line| line.split_once(':'))
+            .flat_map(|(keys, _)| keys.split('`').skip(1).step_by(2))
+            .collect();
+
+        let ctx = ctx_with_locale(Some("fr-FR"));
+        let common = event_to_json(&Event::Ping { dropped_events: 0 }, &ctx, at(0));
+        let snapshot = event_to_json(
+            &Event::SettingsSnapshot {
+                ui_language: "en".into(),
+                enabled_platforms: vec![],
+                personas_enabled: true,
+                pin_enabled: true,
+                cli_enabled: true,
+                deep_links_enabled: true,
+                streamer_mode: "auto".into(),
+                animations: "system".into(),
+            },
+            &ctx,
+            at(0),
+        );
+        let sent: BTreeSet<&str> = snapshot
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|key| common.get(*key).is_none())
+            .collect();
+        assert_eq!(documented, sent);
     }
 
     #[test]

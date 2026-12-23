@@ -20,6 +20,7 @@ mod pump;
 mod real_unreadable;
 mod saves;
 mod shortcuts;
+mod telemetry;
 mod updates;
 mod zoom;
 
