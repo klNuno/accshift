@@ -514,6 +514,7 @@
   "roblox.sessionExpired": "Clic derecho · Reconectar",
   "roblox.sessionExpiredTooltip": "Haz clic derecho y elige Reconectar para obtener un código de Roblox.",
   "roblox.sessionExpiredSwitchError": "Haz clic derecho en la cuenta y elige Reconectar.",
+  "roblox.liveSessionUnchecked": "Roblox no responde. Nada cambió, vuelve a probar.",
   "session.expired": "Clic derecho · Reconectar",
   "session.reconnectLabel": "Volver a entrar",
   "session.passwordLabel": "Pide contraseña",

@@ -355,3 +355,18 @@ fn account_menu_rename_copy_and_appearance() {
         build_account_context_menu(&account, &bnet, &ctx, &AppearanceInput::default(), None);
     assert_ne!(entries[0].id(), Some("platform.rename.g1"));
 }
+
+#[test]
+fn a_roblox_switch_stopped_over_an_unsaved_session_says_nothing_changed() {
+    let adapter = PlatformAdapter::shipped("roblox").unwrap();
+    let toast = adapter
+        .switch_error_toast(accshift_core::platforms::ROBLOX_LIVE_SESSION_UNCHECKED)
+        .expect("a dedicated toast");
+    assert_eq!(toast, Text::key("roblox.liveSessionUnchecked"));
+    for locale in accshift_app::i18n::LOCALES {
+        let text = toast.resolve(locale);
+        assert_ne!(text, "roblox.liveSessionUnchecked", "{}", locale.code());
+        // A toast is one line.
+        assert!(text.chars().count() <= 50, "{}: {text}", locale.code());
+    }
+}

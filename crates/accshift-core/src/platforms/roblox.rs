@@ -102,7 +102,7 @@ pub fn switch_account(app_handle: &dyn AppContext, user_id: &str) -> Result<(), 
         &accounts,
         read_cookie_from_registry,
         validate_cookie_blocking,
-    );
+    )?;
 
     // Re-read after the possible rotation persist so we decrypt the freshest
     // stored cookie for the account we are switching to. Nothing was rewritten

@@ -514,6 +514,7 @@
   "roblox.sessionExpired": "ПКМ · Войти снова",
   "roblox.sessionExpiredTooltip": "Нажмите правой кнопкой и выберите «Войти снова», чтобы получить код Roblox.",
   "roblox.sessionExpiredSwitchError": "В меню аккаунта выберите «Войти снова».",
+  "roblox.liveSessionUnchecked": "Roblox не отвечает. Ничего не изменено, повторите.",
   "session.expired": "ПКМ · Войти снова",
   "session.reconnectLabel": "Войти снова",
   "session.passwordLabel": "Всегда с паролем",

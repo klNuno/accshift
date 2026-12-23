@@ -514,6 +514,7 @@
   "roblox.sessionExpired": "Right-click · Reconnect",
   "roblox.sessionExpiredTooltip": "Right-click and choose Reconnect for a Roblox code.",
   "roblox.sessionExpiredSwitchError": "Right-click the account and choose Reconnect.",
+  "roblox.liveSessionUnchecked": "Roblox did not answer. Nothing changed, try again.",
   "session.expired": "Right-click · Reconnect",
   "session.reconnectLabel": "Sign in again",
   "session.passwordLabel": "Password each time",

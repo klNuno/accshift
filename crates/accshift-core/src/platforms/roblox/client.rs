@@ -59,16 +59,18 @@ pub(super) fn read_cookie_from_registry() -> Result<Option<String>, String> {
 /// registry nor the network.
 ///
 /// Returns `true` only when the store was actually rewritten, so the caller can
-/// skip re-reading it when nothing changed.
+/// skip re-reading it when nothing changed. A cookie saved nowhere that Roblox
+/// could not be asked about is an error: the switch would overwrite the only
+/// copy of a session that may still work.
 pub(super) fn persist_rotated_cookie(
     app_handle: &dyn AppContext,
     accounts: &[RobloxAccountConfig],
     read_live: impl FnOnce() -> Result<Option<String>, String>,
-    validate: impl FnOnce(&str) -> Result<AuthenticatedUserResponse, String>,
-) -> bool {
+    validate: impl FnOnce(&str) -> Result<AuthenticatedUserResponse, CookieCheckError>,
+) -> Result<bool, String> {
     let live = match read_live() {
         Ok(Some(cookie)) => cookie,
-        Ok(None) => return false,
+        Ok(None) => return Ok(false),
         Err(e) => {
             log_platform_error(
                 app_handle,
@@ -76,7 +78,7 @@ pub(super) fn persist_rotated_cookie(
                 "Could not read live Roblox cookie from registry",
                 &e,
             );
-            return false;
+            return Ok(false);
         }
     };
 
@@ -96,7 +98,7 @@ pub(super) fn persist_rotated_cookie(
             }
         });
     if already_saved {
-        return false;
+        return Ok(false);
     }
 
     let owner_id = match validate(&live) {
@@ -105,14 +107,17 @@ pub(super) fn persist_rotated_cookie(
             log_platform_error(
                 app_handle,
                 "roblox.switch_account",
-                "Could not verify live cookie ownership before rotation; skipping",
-                &e,
+                "Could not verify live cookie ownership before rotation",
+                &e.message,
             );
-            return false;
+            if e.passing {
+                return Err(crate::platforms::ROBLOX_LIVE_SESSION_UNCHECKED.into());
+            }
+            return Ok(false);
         }
     };
     if !accounts.iter().any(|a| a.user_id == owner_id) {
-        return false;
+        return Ok(false);
     }
 
     let encrypted = match crate::os::encrypt_secret(&live) {
@@ -124,7 +129,7 @@ pub(super) fn persist_rotated_cookie(
                 "Could not re-encrypt rotated cookie",
                 format!("{e}"),
             );
-            return false;
+            return Ok(false);
         }
     };
 
@@ -137,7 +142,7 @@ pub(super) fn persist_rotated_cookie(
     if let Some(a) = accounts.iter_mut().find(|a| a.user_id == owner_id) {
         old_token = std::mem::replace(&mut a.cookie_encrypted, encrypted);
     } else {
-        return false;
+        return Ok(false);
     }
 
     if let Err(e) = save_account_configs(app_handle, &accounts) {
@@ -147,7 +152,7 @@ pub(super) fn persist_rotated_cookie(
             "Could not persist rotated cookie",
             &e,
         );
-        return false;
+        return Ok(false);
     }
 
     // New token is persisted; drop the stale keyring entry. Guard on a
@@ -176,7 +181,7 @@ pub(super) fn persist_rotated_cookie(
         format!("userId={}", crate::platforms::redact_id(&owner_id)),
     );
 
-    true
+    Ok(true)
 }
 
 pub(super) fn kill_roblox_player() {

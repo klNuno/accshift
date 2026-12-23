@@ -514,6 +514,7 @@
   "roblox.sessionExpired": "右键 · 重新登录",
   "roblox.sessionExpiredTooltip": "右键点击账号并选择“重新登录”以获取 Roblox 验证码。",
   "roblox.sessionExpiredSwitchError": "右键点击账号并选择“重新登录”。",
+  "roblox.liveSessionUnchecked": "Roblox 没有响应。未做任何更改，请重试。",
   "session.expired": "右键 · 重新登录",
   "session.reconnectLabel": "需重新登录",
   "session.passwordLabel": "每次需输入密码",

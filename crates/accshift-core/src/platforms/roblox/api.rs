@@ -107,29 +107,68 @@ pub(super) fn post_with_csrf(url: &str, body: &str) -> Result<reqwest::blocking:
     post_with_csrf_and_headers(url, body, &[])
 }
 
-pub(super) fn validate_cookie_blocking(cookie: &str) -> Result<AuthenticatedUserResponse, String> {
+/// Why Roblox did not name the account of a cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CookieCheckError {
+    /// The question never got its answer (network, rate limit, server error):
+    /// the cookie may be a good one.
+    pub(super) passing: bool,
+    pub(super) message: String,
+}
+
+impl CookieCheckError {
+    fn passing(message: String) -> Self {
+        Self {
+            passing: true,
+            message,
+        }
+    }
+
+    pub(super) fn from_status(status: reqwest::StatusCode) -> Self {
+        Self {
+            passing: status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error(),
+            message: format!("Cookie validation failed (HTTP {status})"),
+        }
+    }
+}
+
+impl From<String> for CookieCheckError {
+    fn from(message: String) -> Self {
+        Self {
+            passing: false,
+            message,
+        }
+    }
+}
+
+impl From<CookieCheckError> for String {
+    fn from(error: CookieCheckError) -> Self {
+        error.message
+    }
+}
+
+pub(super) fn validate_cookie_blocking(
+    cookie: &str,
+) -> Result<AuthenticatedUserResponse, CookieCheckError> {
     let response = blocking_client()?
         .get("https://users.roblox.com/v1/users/authenticated")
         .header("Cookie", format!(".ROBLOSECURITY={cookie}"))
         .send()
-        .map_err(|e| format!("Cookie validation request failed: {e}"))?;
+        .map_err(|e| CookieCheckError::passing(format!("Cookie validation request failed: {e}")))?;
 
     if !response.status().is_success() {
-        return Err(format!(
-            "Cookie validation failed (HTTP {})",
-            response.status()
-        ));
+        return Err(CookieCheckError::from_status(response.status()));
     }
 
     let bytes = response
         .bytes()
-        .map_err(|e| format!("Could not read user response: {e}"))?;
+        .map_err(|e| CookieCheckError::passing(format!("Could not read user response: {e}")))?;
     if bytes.len() as u64 > ROBLOX_AUTH_RESPONSE_MAX_BYTES {
-        return Err("Roblox user response is too large".into());
+        return Err("Roblox user response is too large".to_string().into());
     }
 
     serde_json::from_slice::<AuthenticatedUserResponse>(&bytes)
-        .map_err(|e| format!("Could not parse user response: {e}"))
+        .map_err(|e| format!("Could not parse user response: {e}").into())
 }
 
 /// Ask Roblox whether a cookie is still a valid session. `Some(true)` alive,

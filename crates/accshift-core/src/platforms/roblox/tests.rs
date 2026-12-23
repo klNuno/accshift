@@ -109,19 +109,28 @@ impl Store {
     /// Runs the save before a switch with `live` in the registry, which
     /// Roblox says belongs to `owner` (`None`: it refuses the cookie).
     fn persist(&self, live: &str, owner: Option<u64>) -> bool {
+        let refused = CookieCheckError::from_status(reqwest::StatusCode::UNAUTHORIZED);
+        self.persist_checked(live, owner.ok_or(refused)).unwrap()
+    }
+
+    /// [`Self::persist`] with Roblox's whole answer: the owner, or why it did
+    /// not name one.
+    fn persist_checked(
+        &self,
+        live: &str,
+        answer: Result<u64, CookieCheckError>,
+    ) -> Result<bool, String> {
         persist_rotated_cookie(
             &self.0,
             &load_account_configs(&self.0),
             || Ok(Some(live.to_string())),
             |cookie| {
                 assert_eq!(cookie, live);
-                owner
-                    .map(|id| AuthenticatedUserResponse {
-                        id,
-                        name: format!("user-{id}"),
-                        display_name: format!("User {id}"),
-                    })
-                    .ok_or_else(|| "Cookie validation failed (HTTP 401)".to_string())
+                answer.map(|id| AuthenticatedUserResponse {
+                    id,
+                    name: format!("user-{id}"),
+                    display_name: format!("User {id}"),
+                })
             },
         )
     }
@@ -192,5 +201,52 @@ fn a_live_cookie_already_saved_is_not_sent_to_roblox() {
         |_| panic!("asked Roblox about a cookie that is already saved"),
     );
 
-    assert!(!rewritten);
+    assert_eq!(rewritten, Ok(false));
+}
+
+/// Why Roblox did not name a cookie's account, per HTTP status.
+fn check_failed(status: u16) -> CookieCheckError {
+    CookieCheckError::from_status(reqwest::StatusCode::from_u16(status).unwrap())
+}
+
+#[test]
+fn a_live_cookie_nobody_could_check_stops_the_switch() {
+    let store = Store::new(
+        "unchecked",
+        &[("11", "old-11", 1_000), ("22", "cookie-22", 2_000)],
+    );
+    let offline = CookieCheckError {
+        passing: true,
+        message: "Cookie validation request failed: offline".into(),
+    };
+
+    for error in [
+        offline,
+        check_failed(429),
+        check_failed(500),
+        check_failed(503),
+    ] {
+        assert_eq!(
+            store.persist_checked("new-11", Err(error.clone())),
+            Err(crate::platforms::ROBLOX_LIVE_SESSION_UNCHECKED.to_string()),
+            "{}: the switch overwrites the only copy of the session",
+            error.message
+        );
+        assert_eq!(store.cookie("11"), "old-11");
+        assert_eq!(store.cookie("22"), "cookie-22");
+    }
+}
+
+#[test]
+fn a_live_cookie_roblox_rejects_does_not_stop_the_switch() {
+    let store = Store::new("rejected", &[("11", "old-11", 1_000)]);
+
+    for status in [401, 403] {
+        assert_eq!(
+            store.persist_checked("dead-11", Err(check_failed(status))),
+            Ok(false),
+            "HTTP {status}"
+        );
+        assert_eq!(store.cookie("11"), "old-11");
+    }
 }
