@@ -171,6 +171,8 @@ fn an_unknown_platform_is_refused_by_every_platform_command() {
         real.platform_switch_account("nope", "x", &json!({}))
             .unwrap_err(),
         real.platform_forget_account("nope", "x").unwrap_err(),
+        real.platform_restore_previous_session("nope", "x")
+            .unwrap_err(),
         real.platform_begin_setup("nope", &json!({})).unwrap_err(),
         real.platform_get_setup_status("nope", "s").unwrap_err(),
         real.platform_cancel_setup("nope", "s").unwrap_err(),
@@ -518,6 +520,10 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
         .unwrap_err();
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     assert!(error.is_pin_locked());
+    let error = real
+        .platform_restore_previous_session("steam", "alpha")
+        .unwrap_err();
+    assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     let error = real
         .steam_switch_account_and_launch_game("alpha", "730", false, "", "")
         .unwrap_err();

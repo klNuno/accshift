@@ -100,6 +100,7 @@ pub fn to_riot_account(profile: &RiotProfile) -> PlatformAccount {
         },
         username: secondary_label(profile),
         last_login_at_sec: unix_ms_to_seconds(profile.last_used_at.or(profile.last_captured_at)),
+        previous_session: false,
     }
 }
 

@@ -112,6 +112,16 @@ impl Backend for MockBackend {
             json!({ "platformId": platform_id, "accountId": account_id }),
         )
     }
+    fn platform_restore_previous_session(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+    ) -> BackendResult<()> {
+        self.call(
+            "platform_restore_previous_session",
+            json!({ "platformId": platform_id, "accountId": account_id }),
+        )
+    }
     fn platform_begin_setup(
         &self,
         platform_id: &str,

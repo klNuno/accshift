@@ -122,6 +122,13 @@ pub trait Backend: Send + Sync {
         params: &Value,
     ) -> BackendResult<()>;
     fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()>;
+    /// Swaps the account's saved session with the one it replaced. A switch
+    /// when the account is the one signed in, so the PIN guards it the same.
+    fn platform_restore_previous_session(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+    ) -> BackendResult<()>;
     fn platform_begin_setup(&self, platform_id: &str, params: &Value)
         -> BackendResult<SetupStatus>;
     fn platform_get_setup_status(

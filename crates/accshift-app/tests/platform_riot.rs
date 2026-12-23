@@ -27,6 +27,7 @@ fn account(id: &str) -> PlatformAccount {
         display_name: format!("name-{id}"),
         username: String::new(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 

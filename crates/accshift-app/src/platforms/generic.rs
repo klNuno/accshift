@@ -192,6 +192,7 @@ pub fn default_to_account(raw: &Value) -> PlatformAccount {
         display_name: if label.is_empty() { id } else { label }.to_string(),
         username: id.to_string(),
         last_login_at_sec: unix_ms_to_seconds(number_field(raw, "lastUsedAt")),
+        previous_session: raw.get("previousSession").and_then(Value::as_bool) == Some(true),
     }
 }
 
@@ -222,6 +223,7 @@ pub fn to_battle_net_account(raw: &Value) -> PlatformAccount {
         display_name,
         username: String::new(),
         last_login_at_sec: unix_ms_to_seconds(number_field(raw, "lastLoginAt")),
+        previous_session: false,
     }
 }
 
@@ -252,6 +254,7 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
         display_name,
         username: String::new(),
         last_login_at_sec: unix_ms_to_seconds(number_field(raw, "lastUsedAt")),
+        previous_session: false,
     }
 }
 

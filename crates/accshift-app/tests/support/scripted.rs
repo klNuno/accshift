@@ -1,7 +1,7 @@
 //! A Backend for tests: every call is logged, a scripted answer (queued per
 //! command) wins, anything else goes to the wrapped MockBackend.
 //!
-//! Generated from the Backend trait of src/backend.rs (73 methods);
+//! Generated from the Backend trait of src/backend.rs (74 methods);
 //! regenerate when the trait changes.
 #![allow(dead_code, clippy::all)]
 
@@ -229,6 +229,21 @@ impl Backend for Scripted {
             return answer;
         }
         self.inner.platform_forget_account(platform_id, account_id)
+    }
+    fn platform_restore_previous_session(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+    ) -> BackendResult<()> {
+        self.record(
+            "platform_restore_previous_session",
+            format!("{:?}", (&platform_id, &account_id)),
+        );
+        if let Some(answer) = self.next("platform_restore_previous_session") {
+            return answer;
+        }
+        self.inner
+            .platform_restore_previous_session(platform_id, account_id)
     }
     fn platform_begin_setup(
         &self,

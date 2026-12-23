@@ -301,7 +301,7 @@ pub struct AppModel {
     /// Menu tasks and account renames on the job pool.
     task_jobs: Vec<Pending<TaskOutcome>>,
     /// A menu switch owns the same launchers as a grid or persona switch.
-    menu_switch: Option<(&'static str, Pending<TaskOutcome>)>,
+    menu_switch: Option<(String, Pending<TaskOutcome>)>,
     rename_jobs: Vec<Pending<BackendResult<()>>>,
     /// The mount number of the open input and confirm dialogs: a dialog
     /// that opens mounts fresh (animations, focus).

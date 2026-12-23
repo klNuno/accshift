@@ -190,6 +190,11 @@ impl<'a> PlatformApi<'a> {
             .platform_forget_account(self.platform_id, account_id)
     }
 
+    pub fn restore_previous_session(&self, account_id: &str) -> BackendResult<()> {
+        self.backend
+            .platform_restore_previous_session(self.platform_id, account_id)
+    }
+
     pub fn set_account_label(&self, account_id: &str, label: &str) -> BackendResult<()> {
         self.backend
             .platform_set_account_label(self.platform_id, account_id, label)

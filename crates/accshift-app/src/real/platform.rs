@@ -93,6 +93,22 @@ pub(super) fn forget_account(
     backend.track_operation("account_forget", Some(platform_id), result)
 }
 
+/// Backs `Backend::platform_restore_previous_session`: the PIN check and the
+/// restore under the operation lock. It may switch, so a failure is recorded
+/// as `platform_switch`.
+pub(super) fn restore_previous_session(
+    backend: &RealBackend,
+    platform_id: &str,
+    account_id: &str,
+) -> BackendResult<()> {
+    let service = require_service(platform_id)?;
+    let result = locked(&backend.ctx, |c| {
+        backend.pin.ensure_unlocked(&*c)?;
+        service.restore_previous_session(c, account_id)
+    });
+    backend.track_operation("platform_switch", Some(platform_id), result)
+}
+
 /// Backs `Backend::platform_begin_setup`: under the operation
 /// lock, its failures recorded as `account_add`.
 pub(super) fn begin_setup(

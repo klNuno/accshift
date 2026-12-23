@@ -40,6 +40,7 @@ pub fn to_steam_account(raw: &Value) -> PlatformAccount {
         display_name: text("persona_name"),
         username: text("account_name"),
         last_login_at_sec: raw.get("last_login_at").and_then(Value::as_f64),
+        previous_session: false,
     }
 }
 

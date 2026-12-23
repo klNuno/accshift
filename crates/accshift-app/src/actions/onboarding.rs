@@ -38,6 +38,7 @@ pub fn mock_accounts() -> Vec<MockAccount> {
                     display_name: String::new(),
                     username: format!("account_{number}"),
                     last_login_at_sec: None,
+                    previous_session: false,
                 },
                 display_name: Text::with(
                     "onboarding.features.mockAccount",
