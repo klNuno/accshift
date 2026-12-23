@@ -133,6 +133,8 @@ fn every_event() -> Vec<Event> {
 
 /// The machines a launch reports: the shapes `platform_info` answers.
 fn every_context() -> Vec<TelemetryContext> {
+    let posix = |value: &str| platform_info::posix_locale_from(|_| Some(value.to_string()));
+    let (fedora, debian) = (posix("fr_FR.UTF-8"), posix("de_DE@euro"));
     [
         ("windows", "x86_64", "Windows 11 Pro 26200", Some("fr-FR")),
         ("windows", "aarch64", "Windows 10 Home 19045", None),
@@ -142,13 +144,13 @@ fn every_context() -> Vec<TelemetryContext> {
             "linux",
             "x86_64",
             "Fedora Linux 41 (Workstation Edition)",
-            Some("fr_FR"),
+            fedora.as_deref(),
         ),
         (
             "linux",
             "aarch64",
             "Debian GNU/Linux 12 (bookworm)",
-            Some("de_DE@euro"),
+            debian.as_deref(),
         ),
     ]
     .into_iter()

@@ -19,10 +19,7 @@ const contract = JSON.parse(
 
 // What the Worker leaves out today, known and harmless. One it takes again
 // fails the test until its line goes.
-const KNOWN = [
-  // A Linux locale with a modifier: the event is stored without a locale.
-  'app_launched: property locale is dropped ("de_DE@euro")',
-];
+const KNOWN = [];
 // A Mode A ping leaves without them on purpose: they would link the days of
 // one installation.
 const PING_A_WITHOUT = new Set(["os_version", "locale"]);
