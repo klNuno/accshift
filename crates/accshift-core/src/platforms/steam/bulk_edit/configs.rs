@@ -49,22 +49,26 @@ fn preference(path: &Path) -> bool {
 /// Folders games keep their settings in, whatever the files are called.
 const SETTINGS_FOLDERS: [&str; 4] = ["cfg", "config", "settings", "preferences"];
 
-/// How the name of a save starts.
-const SAVE_PREFIXES: [&str; 4] = ["save", "slot", "autosave", "quicksave"];
-
-/// The extensions of a save, also under another one (`game.sav.bak`).
-const SAVE_EXTENSIONS: [&str; 4] = ["sav", "save", "savegame", "sl2"];
+/// The extensions of a save that do not say so, also under another one
+/// (`game.sav.bak`).
+const SAVE_EXTENSIONS: [&str; 2] = ["sav", "sl2"];
 
 /// What [`copy_one`] takes, by path from the game's folder: every
-/// [`preference`], and any other file under a settings folder that nothing
-/// in its path calls a save. Never the index Steam Cloud keeps of the folder.
+/// [`preference`], and any other file under a settings folder. Never what a
+/// file or folder name of the path calls a save, nor the index Steam Cloud
+/// keeps of the folder.
 fn setting(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
     let name = name.to_ascii_lowercase();
-    if name == "remotecache.vdf"
-        || SAVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+    let says_save = path.iter().any(|part| {
+        let part = part.to_string_lossy().to_ascii_lowercase();
+        part.contains("save")
+    });
+    if says_save
+        || name == "remotecache.vdf"
+        || name.starts_with("slot")
         || name
             .split('.')
             .skip(1)
@@ -72,19 +76,14 @@ fn setting(path: &Path) -> bool {
     {
         return false;
     }
-    let says_save = path.iter().any(|part| {
-        let part = part.to_string_lossy().to_ascii_lowercase();
-        part.contains("save")
-    });
     preference(path)
-        || !says_save
-            && path.parent().is_some_and(|folders| {
-                folders.iter().any(|folder| {
-                    SETTINGS_FOLDERS
-                        .iter()
-                        .any(|name| folder.eq_ignore_ascii_case(name))
-                })
+        || path.parent().is_some_and(|folders| {
+            folders.iter().any(|folder| {
+                SETTINGS_FOLDERS
+                    .iter()
+                    .any(|name| folder.eq_ignore_ascii_case(name))
             })
+        })
 }
 
 // A directory junction can redirect several recipients to the same folder.
@@ -355,6 +354,8 @@ mod tests {
             "remote/Config/QuickSave/level1.json",
             "remote/config/gamesave.dat",
             "remote/settings/world_save.json",
+            "remote/autosave/config.cfg",
+            "remote/cfg/world_save.cfg",
         ] {
             assert!(!setting(Path::new(path)), "{path}");
         }
