@@ -106,10 +106,19 @@ impl Backend for MockBackend {
             ));
         })
     }
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: bool,
+    ) -> BackendResult<()> {
         self.call(
             "platform_forget_account",
-            json!({ "platformId": platform_id, "accountId": account_id }),
+            json!({
+                "platformId": platform_id,
+                "accountId": account_id,
+                "closeGame": close_game,
+            }),
         )
     }
     fn platform_begin_setup(
@@ -321,8 +330,11 @@ impl Backend for MockBackend {
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()> {
         self.call("steam_open_userdata", json!({ "steamId": steam_id }))
     }
-    fn steam_clear_browser_cache(&self) -> BackendResult<()> {
-        self.call("steam_clear_browser_cache", json!({}))
+    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()> {
+        self.call(
+            "steam_clear_browser_cache",
+            json!({ "closeGame": close_game }),
+        )
     }
     /// Steam runs while the scenario has an account signed in.
     fn steam_is_running(&self) -> BackendResult<bool> {

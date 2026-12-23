@@ -1,5 +1,5 @@
-//! The question a running Steam game asks before a switch closes it. The
-//! first try stopped nothing: a yes starts the same switch again.
+//! The question a running Steam game asks before anything closes it. The
+//! first try stopped nothing: a yes starts the same thing again.
 
 use std::time::Instant;
 
@@ -23,6 +23,7 @@ pub(super) enum Held {
     Persona(Persona),
     /// The edit as it was refused.
     BulkEdit(BulkEditRequest),
+    AddAccount,
 }
 
 impl Held {
@@ -30,7 +31,7 @@ impl Held {
     fn in_place(&self, b: &Booted) -> bool {
         match self {
             Held::Persona(_) => true,
-            Held::Account(_) | Held::Task(_) => b.nav.active_tab == "steam",
+            Held::Account(_) | Held::Task(_) | Held::AddAccount => b.nav.active_tab == "steam",
             Held::BulkEdit(_) => b.bulk.is_open(),
         }
     }
@@ -58,7 +59,10 @@ impl Held {
                 .loader
                 .account(steam_id)
                 .map_or_else(|| username.clone(), super::deep_link::account_label),
-            Held::Task(_) => String::new(),
+            // They switch to no account.
+            Held::AddAccount | Held::Task(_) => {
+                return Text::with("dialog.closeGameContinueMessage", [("game", game)]);
+            }
         };
         Text::with(
             "dialog.closeGameMessage",
@@ -117,6 +121,10 @@ impl AppModel {
             && match held {
                 Held::Account(account) => self.start_account_switch(&account, true),
                 Held::Task(task) => self.run_platform_task(task, true),
+                Held::AddAccount => {
+                    b.accounts
+                        .add_account(&self.jobs, &mut b.stores, "steam", true)
+                }
                 Held::Persona(persona) => {
                     self.menu_switch.is_none()
                         && switching_platform(b).is_none()

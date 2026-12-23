@@ -33,8 +33,11 @@ impl MockBackend {
     /// it.
     fn refuse_running_game(&self, command: &str, args: &Value) -> BackendResult<()> {
         let options = match command {
-            "platform_switch_account" if args["platformId"] == "steam" => &args["params"],
-            "steam_switch_account_and_launch_game" => args,
+            "platform_switch_account" | "platform_begin_setup" if args["platformId"] == "steam" => {
+                &args["params"]
+            }
+            "platform_forget_account" if args["platformId"] == "steam" => args,
+            "steam_switch_account_and_launch_game" | "steam_clear_browser_cache" => args,
             "steam_bulk_edit" => &args["request"],
             _ => return Ok(()),
         };

@@ -183,7 +183,7 @@ config. `--force` terminates it instead, for the cases where it will not go.
 
 On Windows, a Steam switch stops before it touches anything while a Steam game
 runs: `A Steam game is running: Counter-Strike 2`. Quit the game, or pass
-`--close-game` to `switch` or `persona` to let Steam close it.
+`--close-game` to `switch` or `persona` to have it quit first.
 
 `dry-run` prints the switch instead of performing it: every file, folder and
 registry value it would read, copy back or delete, every process it would

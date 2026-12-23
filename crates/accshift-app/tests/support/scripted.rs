@@ -220,15 +220,21 @@ impl Backend for Scripted {
         self.inner
             .platform_switch_account(platform_id, account_id, params)
     }
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: bool,
+    ) -> BackendResult<()> {
         self.record(
             "platform_forget_account",
-            format!("{:?}", (&platform_id, &account_id)),
+            format!("{:?}", (&platform_id, &account_id, &close_game)),
         );
         if let Some(answer) = self.next("platform_forget_account") {
             return answer;
         }
-        self.inner.platform_forget_account(platform_id, account_id)
+        self.inner
+            .platform_forget_account(platform_id, account_id, close_game)
     }
     fn platform_begin_setup(
         &self,
@@ -551,12 +557,12 @@ impl Backend for Scripted {
         }
         self.inner.steam_open_userdata(steam_id)
     }
-    fn steam_clear_browser_cache(&self) -> BackendResult<()> {
-        self.record("steam_clear_browser_cache", String::new());
+    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()> {
+        self.record("steam_clear_browser_cache", format!("{:?}", (&close_game,)));
         if let Some(answer) = self.next("steam_clear_browser_cache") {
             return answer;
         }
-        self.inner.steam_clear_browser_cache()
+        self.inner.steam_clear_browser_cache(close_game)
     }
     fn steam_is_running(&self) -> BackendResult<bool> {
         self.record("steam_is_running", String::new());

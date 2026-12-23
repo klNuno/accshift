@@ -63,13 +63,15 @@ impl AccountLoading {
     }
 
     /// The add button. `add_flow_active` is whether an add flow is already
-    /// running.
+    /// running, `close_game` whether the user agreed to quit the running
+    /// Steam game.
     pub fn handle_add_account_click(
         &mut self,
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
+        close_game: bool,
     ) -> bool {
-        self.start_setup(ctx, add_flow_active, None)
+        self.start_setup(ctx, add_flow_active, None, close_game)
     }
 
     pub fn start_setup(
@@ -77,6 +79,7 @@ impl AccountLoading {
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
         roblox_reconnect_id: Option<String>,
+        close_game: bool,
     ) -> bool {
         if !is_platform_usable(ctx.registry, ctx.active_tab, ctx.runtime_os)
             || (roblox_reconnect_id.is_some() && ctx.active_tab != "roblox")
@@ -96,7 +99,7 @@ impl AccountLoading {
         ticket.roblox_reconnect_id = roblox_reconnect_id.clone();
         let pending = ctx.jobs.run(move |backend| match roblox_reconnect_id {
             Some(id) => adapter.reconnect_roblox(backend, &id),
-            None => adapter.add_account(backend, &settings),
+            None => adapter.add_account(backend, &settings, close_game),
         });
         self.adds.push((ticket, pending));
         true

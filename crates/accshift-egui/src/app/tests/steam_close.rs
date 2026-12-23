@@ -19,6 +19,9 @@ fn app(ctx: &Context) -> (AppModel, Arc<MockBackend>) {
     fixture["spec"]["switchDelayMs"] = json!(0);
     fixture["commands"]["steam_bulk_edit"] =
         json!([{ "args": {}, "result": { "succeeded": 1, "failed": [] } }]);
+    for command in ["platform_forget_account", "steam_clear_browser_cache"] {
+        fixture["commands"][command] = json!([{ "args": {}, "result": null }]);
+    }
     let mock = Arc::new(MockBackend::from_json(&fixture.to_string(), None).unwrap());
     let mut app = AppModel::with_backend(ctx, mock.clone(), Some(mock.clone()), Clock::wall());
     app.wait_boot(ctx).unwrap();
@@ -323,4 +326,99 @@ fn a_bulk_edit_whose_bar_was_closed_reports_the_game_and_never_asks() {
     assert_eq!(toast.text.param("game"), Some(&GAME.into()));
     assert!(app.booted().unwrap().bulk.is_open());
     assert_eq!(mock.seen("steam_bulk_edit"), 1);
+}
+
+/// What else closes Steam: its command, then its start.
+const CLOSES: [Way; 3] = [
+    ("platform_forget_account", |app| {
+        let task = PlatformTask::Forget {
+            platform_id: "steam".into(),
+            account_id: OTHER.into(),
+            toast: accshift_app::text::Text::key("steam.forgotAccount"),
+        };
+        assert!(app.run_platform_task(task, false));
+    }),
+    ("steam_clear_browser_cache", |app| {
+        assert!(app.run_platform_task(PlatformTask::SteamClearBrowserCache, false));
+    }),
+    ("platform_begin_setup", |app| {
+        app.apply_one(&Context::default(), Action::AddAccount);
+    }),
+];
+
+/// What `CLOSES` leaves behind: the forgotten account, its default game, the
+/// toasts and the open setup.
+fn done(app: &AppModel) -> (bool, bool, usize, bool) {
+    let b = app.booted().unwrap();
+    (
+        b.accounts.loading.loader.account(OTHER).is_none(),
+        b.stores.default_game(OTHER).is_none(),
+        app.toasts().toasts().len(),
+        b.accounts.add_flow.is_active(),
+    )
+}
+
+/// The app with the game running and `OTHER` with a default game, once
+/// `start` was held back.
+fn held_back(ctx: &Context, (way, start): Way) -> (AppModel, Arc<MockBackend>) {
+    let (mut app, mock) = app(ctx);
+    mock.set_setup(Some(vec![json!({
+        "setupId": "mock", "state": "waiting_for_login", "accountId": "",
+        "accountDisplayName": "", "errorMessage": "",
+    })]));
+    let game = accshift_app::stores::DefaultGame {
+        app_id: "440".into(),
+        name: "Team Fortress 2".into(),
+    };
+    let stores = &mut app.booted.as_mut().unwrap().stores;
+    stores.set_default_game(OTHER, &game);
+    mock.run_steam_game(GAME);
+
+    start(&mut app);
+    wait(&mut app, ctx, |app| {
+        app.dialogs.confirm_dialog().is_some() || done(app) != (false, false, 0, false)
+    });
+    let dialog = app.dialogs.confirm_dialog();
+    let message = &dialog
+        .unwrap_or_else(|| panic!("{way}: no question"))
+        .message;
+    assert_eq!(
+        message.key_str(),
+        Some("dialog.closeGameContinueMessage"),
+        "{way}"
+    );
+    assert_eq!(message.param("game"), Some(&GAME.into()), "{way}");
+    assert_eq!(done(&app), (false, false, 0, false), "{way}");
+    (app, mock)
+}
+
+// Regression: only the switches and the bulk edit asked.
+#[test]
+fn whatever_else_closes_steam_asks_first() {
+    for way in CLOSES {
+        let ctx = Context::default();
+        let (mut app, mock) = held_back(&ctx, way);
+        answer(&mut app, &ctx, DialogEvent::Confirm);
+        let expected = match way.0 {
+            "platform_forget_account" => (true, true, 1, false),
+            "steam_clear_browser_cache" => (false, false, 1, false),
+            _ => (false, false, 0, true),
+        };
+        wait(&mut app, &ctx, |app| done(app) != (false, false, 0, false));
+        assert_eq!(done(&app), expected, "{}", way.0);
+        assert_eq!(mock.seen(way.0), 2, "{}", way.0);
+        assert!(app.dialogs.confirm_dialog().is_none(), "{}", way.0);
+    }
+}
+
+#[test]
+fn a_no_leaves_steam_and_what_it_held_back_alone() {
+    for way in CLOSES {
+        let ctx = Context::default();
+        let (mut app, mock) = held_back(&ctx, way);
+        answer(&mut app, &ctx, DialogEvent::Cancel);
+        wait(&mut app, &ctx, idle);
+        assert_eq!(done(&app), (false, false, 0, false), "{}", way.0);
+        assert_eq!(mock.seen(way.0), 1, "{}", way.0);
+    }
 }

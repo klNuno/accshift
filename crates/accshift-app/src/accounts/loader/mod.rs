@@ -166,6 +166,8 @@ pub enum AddOutcome {
     Reload(LoadTicket),
     /// Nothing more to do.
     Done,
+    /// Nothing was done: this Steam game runs.
+    GameRunning(String),
     /// The add failed with this toast.
     Failed(Toast),
 }

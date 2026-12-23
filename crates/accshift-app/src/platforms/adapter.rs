@@ -337,15 +337,17 @@ impl PlatformAdapter {
 
     // ------------------------------------------------------------ add flow
 
-    /// Starts an add flow.
+    /// Starts an add flow. `close_game`: the user agreed to quit the running
+    /// Steam game.
     pub fn add_account(
         &self,
         backend: &dyn Backend,
         settings: &AppSettings,
+        close_game: bool,
     ) -> BackendResult<AddAccountResult> {
         let status = match &self.kind {
             AdapterKind::Steam => {
-                steam::api::begin_account_setup(backend, &steam_config(settings, false))?
+                steam::api::begin_account_setup(backend, &steam_config(settings, close_game))?
             }
             _ => self.api(backend).begin_setup(&json!({}))?,
         };
@@ -693,7 +695,7 @@ impl PlatformAdapter {
             }
             PlatformTask::SteamOpenUserdata { steam_id } => backend.steam_open_userdata(steam_id),
             PlatformTask::SteamClearBrowserCache => {
-                backend.steam_clear_browser_cache()?;
+                backend.steam_clear_browser_cache(close_game)?;
                 outcome.push(TaskEffect::Toast(Text::key(
                     "steam.clearedIntegratedBrowserCache",
                 )));
@@ -777,12 +779,12 @@ impl PlatformAdapter {
                 account_id,
                 toast,
             } => {
+                PlatformApi::new(backend, platform_id).forget_account(account_id, close_game)?;
                 if platform_id == "steam" {
                     outcome.push(TaskEffect::ClearDefaultGame {
                         steam_id: account_id.clone(),
                     });
                 }
-                PlatformApi::new(backend, platform_id).forget_account(account_id)?;
                 if platform_id == "riot" {
                     self.state().riot_profiles.forget(account_id);
                 }

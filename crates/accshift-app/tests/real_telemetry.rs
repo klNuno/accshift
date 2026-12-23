@@ -435,7 +435,7 @@ fn failed_commands_record_their_operation_and_error_family() {
         )
         .is_err());
     assert!(real.steam_copy_game_settings("bad", ALPHA, "730").is_err());
-    assert!(real.platform_forget_account("steam", "bad").is_err());
+    assert!(real.platform_forget_account("steam", "bad", false).is_err());
     assert!(real
         .platform_switch_account("steam", "", &json!({}))
         .is_err());
@@ -462,7 +462,7 @@ fn failed_commands_record_their_operation_and_error_family() {
         assert!(last().contains(" · riot · switch · "), "{}", last());
     }
     // Unknown platform: refused before anything is recorded.
-    assert!(real.platform_forget_account("nope", "x").is_err());
+    assert!(real.platform_forget_account("nope", "x", false).is_err());
     // Successes record nothing.
     assert!(real.steam_get_profile_infos(&[]).unwrap().is_empty());
     real.end_telemetry_session();

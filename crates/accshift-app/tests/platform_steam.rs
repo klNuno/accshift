@@ -563,7 +563,7 @@ fn steam_menu_keeps_the_game_pending_on_switch_failure() {
 }
 
 #[test]
-fn steam_forget_clears_default_game_first() {
+fn steam_forget_clears_the_default_game() {
     let backend = support::scripted("demo");
     let adapter = PlatformAdapter::shipped("steam").unwrap();
     backend.push("platform_forget_account", Ok(Value::Null));
@@ -588,6 +588,31 @@ fn steam_forget_clears_default_game_first() {
                 account_id: "7656".to_string(),
             },
         ]
+    );
+}
+
+// Regression: the default game was dropped before the forget, so a refused one
+// lost it with the account still there.
+#[test]
+fn a_forget_refused_over_a_game_keeps_the_default_game() {
+    let backend = support::scripted("demo");
+    let adapter = PlatformAdapter::shipped("steam").unwrap();
+    backend.push(
+        "platform_forget_account",
+        Err("A Steam game is running: Portal 2"),
+    );
+    let task = PlatformTask::Forget {
+        platform_id: "steam".to_string(),
+        account_id: "7656".to_string(),
+        toast: Text::key("steam.forgotAccount"),
+    };
+    let outcome = adapter.run_task(&task, &backend, &settings(0));
+    assert_eq!(
+        outcome.effects,
+        [TaskEffect::SteamGameRunning {
+            game: "Portal 2".to_string(),
+            task,
+        }]
     );
 }
 

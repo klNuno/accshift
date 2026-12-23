@@ -57,9 +57,11 @@ pub fn dispatch(
             &a.str("accountId"),
             &a.value("params"),
         )),
-        "platform_forget_account" => {
-            json(b.platform_forget_account(&a.str("platformId"), &a.str("accountId")))
-        }
+        "platform_forget_account" => json(b.platform_forget_account(
+            &a.str("platformId"),
+            &a.str("accountId"),
+            a.bool("closeGame"),
+        )),
         "platform_begin_setup" => {
             json(b.platform_begin_setup(&a.str("platformId"), &a.value("params")))
         }
@@ -132,7 +134,7 @@ pub fn dispatch(
         )),
         "steam_get_copyable_games" => json(b.steam_get_copyable_games(&a.str("fromSteamId"))),
         "steam_open_userdata" => json(b.steam_open_userdata(&a.str("steamId"))),
-        "steam_clear_browser_cache" => json(b.steam_clear_browser_cache()),
+        "steam_clear_browser_cache" => json(b.steam_clear_browser_cache(a.bool("closeGame"))),
         "steam_is_running" => json(b.steam_is_running()),
         "steam_bulk_edit" => match a.decode::<BulkEditRequest>("request") {
             Ok(request) => json(b.steam_bulk_edit(request)),

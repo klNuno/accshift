@@ -419,6 +419,7 @@
   "dialog.closeGameTitle": "Game running",
   "dialog.closeGameMessage": "Quit {game} and switch to {account}?",
   "dialog.closeGameBulkMessage": "Quit {game} and close Steam to apply the changes?",
+  "dialog.closeGameContinueMessage": "Quit {game} and close Steam to continue?",
   "dialog.closeGameConfirm": "Quit game",
   "steam.launchOnline": "Switch online",
   "steam.showClient": "Show Steam",

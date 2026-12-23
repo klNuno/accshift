@@ -170,7 +170,8 @@ fn an_unknown_platform_is_refused_by_every_platform_command() {
         real.platform_get_current_account("nope").unwrap_err(),
         real.platform_switch_account("nope", "x", &json!({}))
             .unwrap_err(),
-        real.platform_forget_account("nope", "x").unwrap_err(),
+        real.platform_forget_account("nope", "x", false)
+            .unwrap_err(),
         real.platform_begin_setup("nope", &json!({})).unwrap_err(),
         real.platform_get_setup_status("nope", "s").unwrap_err(),
         real.platform_cancel_setup("nope", "s").unwrap_err(),
@@ -357,7 +358,7 @@ fn steam_commands_check_their_ids_before_touching_anything() {
         invalid
     );
     assert_eq!(
-        real.platform_forget_account("steam", "alpha")
+        real.platform_forget_account("steam", "alpha", false)
             .unwrap_err()
             .message,
         invalid
@@ -433,13 +434,14 @@ fn a_second_app_holding_the_lock_blocks_every_mutating_command() {
 
     #[allow(unused_mut)]
     let mut refused = vec![
-        real.platform_forget_account("steam", ALPHA).unwrap_err(),
+        real.platform_forget_account("steam", ALPHA, false)
+            .unwrap_err(),
         real.platform_begin_setup("steam", &json!({})).unwrap_err(),
         real.steam_switch_account_and_launch_game("alpha", "730", false, "", "", false)
             .unwrap_err(),
         real.steam_copy_game_settings(ALPHA, BRAVO, "730")
             .unwrap_err(),
-        real.steam_clear_browser_cache().unwrap_err(),
+        real.steam_clear_browser_cache(false).unwrap_err(),
         real.steam_bulk_edit(
             serde_json::from_value(json!({ "steamIds": [ALPHA], "launchOptions": [] })).unwrap(),
         )

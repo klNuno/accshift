@@ -419,6 +419,7 @@
   "dialog.closeGameTitle": "Juego en curso",
   "dialog.closeGameMessage": "¿Cerrar {game} y cambiar a {account}?",
   "dialog.closeGameBulkMessage": "¿Cerrar {game} y Steam para aplicar los cambios?",
+  "dialog.closeGameContinueMessage": "¿Cerrar {game} y Steam para continuar?",
   "dialog.closeGameConfirm": "Cerrar el juego",
   "steam.launchOnline": "Cambiar en línea",
   "steam.showClient": "Mostrar Steam",

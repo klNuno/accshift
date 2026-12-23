@@ -419,6 +419,7 @@
   "dialog.closeGameTitle": "Jeu en cours",
   "dialog.closeGameMessage": "Quitter {game} et passer sur {account} ?",
   "dialog.closeGameBulkMessage": "Quitter {game} et fermer Steam pour appliquer les modifications ?",
+  "dialog.closeGameContinueMessage": "Quitter {game} et fermer Steam pour continuer ?",
   "dialog.closeGameConfirm": "Quitter le jeu",
   "steam.launchOnline": "Basculer en ligne",
   "steam.showClient": "Afficher Steam",

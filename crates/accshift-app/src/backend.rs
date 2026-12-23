@@ -121,7 +121,13 @@ pub trait Backend: Send + Sync {
         account_id: &str,
         params: &Value,
     ) -> BackendResult<()>;
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()>;
+    /// `close_game`: the user agreed to quit the running Steam game.
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: bool,
+    ) -> BackendResult<()>;
     fn platform_begin_setup(&self, platform_id: &str, params: &Value)
         -> BackendResult<SetupStatus>;
     fn platform_get_setup_status(
@@ -217,7 +223,8 @@ pub trait Backend: Send + Sync {
     ) -> BackendResult<BulkEditResult>;
     fn steam_get_copyable_games(&self, from_steam_id: &str) -> BackendResult<Vec<CopyableGame>>;
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()>;
-    fn steam_clear_browser_cache(&self) -> BackendResult<()>;
+    /// `close_game`: as in [`Self::platform_forget_account`].
+    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()>;
     fn steam_is_running(&self) -> BackendResult<bool>;
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult>;
     fn steam_get_account_games(&self, steam_id: &str) -> BackendResult<Vec<CopyableGame>>;

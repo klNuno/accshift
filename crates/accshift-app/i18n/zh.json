@@ -419,6 +419,7 @@
   "dialog.closeGameTitle": "游戏正在运行",
   "dialog.closeGameMessage": "退出 {game} 并切换到 {account}？",
   "dialog.closeGameBulkMessage": "退出 {game} 并关闭 Steam 以应用更改？",
+  "dialog.closeGameContinueMessage": "退出 {game} 并关闭 Steam 以继续？",
   "dialog.closeGameConfirm": "退出游戏",
   "steam.launchOnline": "在线切换",
   "steam.showClient": "显示 Steam",

@@ -226,8 +226,13 @@ impl Backend for RealBackend {
     ) -> BackendResult<()> {
         platform::switch_account(self, platform_id, account_id, params)
     }
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
-        platform::forget_account(self, platform_id, account_id)
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: bool,
+    ) -> BackendResult<()> {
+        platform::forget_account(self, platform_id, account_id, close_game)
     }
     /// Blocks while the platform's launcher is stopped and its session
     /// cleared; the egui wizard then polls `platform_get_setup_status`.
@@ -392,8 +397,8 @@ impl Backend for RealBackend {
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()> {
         steam::open_userdata(self, steam_id)
     }
-    fn steam_clear_browser_cache(&self) -> BackendResult<()> {
-        steam::clear_browser_cache(self)
+    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()> {
+        steam::clear_browser_cache(self, close_game)
     }
     fn steam_is_running(&self) -> BackendResult<bool> {
         Ok(accshift_core::platforms::steam::is_running())

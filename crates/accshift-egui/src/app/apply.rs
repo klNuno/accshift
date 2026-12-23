@@ -216,7 +216,8 @@ impl AppModel {
     fn add_account(&mut self) {
         if let Some(b) = self.booted.as_mut() {
             let tab = b.nav.active_tab.clone();
-            b.accounts.add_account(&self.jobs, &mut b.stores, &tab);
+            b.accounts
+                .add_account(&self.jobs, &mut b.stores, &tab, false);
         }
     }
 

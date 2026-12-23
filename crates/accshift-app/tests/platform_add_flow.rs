@@ -109,7 +109,7 @@ impl Rig {
         let settings = sanitize_settings(&json!({}), &StoreContext::shipped());
         let adapter = self.registry.adapter(platform_id).expect("adapter");
         let started = adapter
-            .add_account(self.backend.as_ref(), &settings)
+            .add_account(self.backend.as_ref(), &settings, false)
             .expect("setup begins")
             .setup_status
             .expect("a setup status");

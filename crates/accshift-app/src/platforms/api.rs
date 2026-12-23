@@ -185,9 +185,10 @@ impl<'a> PlatformApi<'a> {
             .platform_cancel_setup(self.platform_id, setup_id)
     }
 
-    pub fn forget_account(&self, account_id: &str) -> BackendResult<()> {
+    /// `close_game`: the user agreed to quit the running Steam game.
+    pub fn forget_account(&self, account_id: &str, close_game: bool) -> BackendResult<()> {
         self.backend
-            .platform_forget_account(self.platform_id, account_id)
+            .platform_forget_account(self.platform_id, account_id, close_game)
     }
 
     pub fn set_account_label(&self, account_id: &str, label: &str) -> BackendResult<()> {

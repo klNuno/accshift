@@ -419,6 +419,7 @@
   "dialog.closeGameTitle": "Игра запущена",
   "dialog.closeGameMessage": "Закрыть {game} и перейти на {account}?",
   "dialog.closeGameBulkMessage": "Закрыть {game} и Steam, чтобы применить изменения?",
+  "dialog.closeGameContinueMessage": "Закрыть {game} и Steam, чтобы продолжить?",
   "dialog.closeGameConfirm": "Закрыть игру",
   "steam.launchOnline": "Сменить в сети",
   "steam.showClient": "Показать Steam",

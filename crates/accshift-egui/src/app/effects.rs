@@ -361,6 +361,11 @@ impl AppModel {
                         self.recovery_toast(toast, "common.retry", format!("add:{platform_id}"));
                     }
                 }
+                LoadingEvent::AddGameRunning(game) => {
+                    if !self.ask_to_quit_game(ctx, &game, Held::AddAccount) {
+                        self.report_running_game(&game);
+                    }
+                }
                 LoadingEvent::Toast(toast) => {
                     self.toasts.push(toast, Instant::now());
                 }

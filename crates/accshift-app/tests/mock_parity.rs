@@ -261,7 +261,7 @@ fn fail_and_latency_overrides() {
     // An override beats the guard too, like `mockInvoke`.
     assert!(mock.fail("platform_forget_account", Some("nope")));
     assert_eq!(
-        mock.platform_forget_account("steam", "x"),
+        mock.platform_forget_account("steam", "x", false),
         Err(BackendError::new("nope"))
     );
     assert!(mock.fail("get_runtime_os", None));
