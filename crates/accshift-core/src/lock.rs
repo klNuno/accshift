@@ -17,7 +17,7 @@
 //! | CLI switch | exclusive | 2 s | exits with "Another instance" |
 //! | `config::save_config` and every `update_config` | write | 5 s | the write fails, nothing is half-written |
 //! | GUI client store save (settings, folders, caches) | write | 2 s | the store stays owed to disk and is retried after 2 s, then less often |
-//! | GUI last store writes at close | exclusive | 45 s | the stores not written are logged |
+//! | GUI last store writes at close | exclusive | 120 s | the stores not written are logged |
 //! | GUI last store writes before an update | exclusive | 2 s | the install fails, the stores stay owed to disk |
 //! | CLI PIN writes | write | 5 s | the command fails |
 //! | Boot maintenance, per step | write | 2 s | that step is skipped and logged |

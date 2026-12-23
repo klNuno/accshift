@@ -163,25 +163,26 @@ impl Shell {
         matches!(&self.screen, Screen::App(app) if app.wallpaper_shown())
     }
 
-    /// The close sequence of a normal run: the geometry
-    /// save starts, the window hides, the telemetry session ends, the save
-    /// gets its 5 s, then every write the UI still holds is flushed and the
-    /// single instance is released. The runner exits after. Runs once: an
-    /// OS quit (macOS Cmd+Q, the session ending) calls it again on its way
-    /// out.
-    pub fn close(&mut self, geometry: Option<window::Geometry>, hide: impl FnOnce()) {
+    /// The close sequence of a normal run: the window hides, the telemetry
+    /// session ends, every write the UI still holds is flushed, the geometry
+    /// save gets its 5 s, then the single instance is released. The flush
+    /// goes first: it waits for a running switch, whose lock the geometry
+    /// needs too. The runner exits after. Runs once: an OS quit (macOS
+    /// Cmd+Q, the session ending) calls it again on its way out. Returns the
+    /// arguments of a launch handed over meanwhile, which no window took:
+    /// the runner starts accshift again with them.
+    #[must_use]
+    pub fn close(
+        &mut self,
+        geometry: Option<window::Geometry>,
+        hide: impl FnOnce(),
+    ) -> Option<Vec<String>> {
         if std::mem::replace(&mut self.closed, true) {
-            return;
+            return None;
         }
-        let Some(host) = &self.window else {
-            return;
-        };
-        let wait = host.start_close_save(geometry);
+        let host = self.window.as_ref()?;
         hide();
         host.backend().end_telemetry_session();
-        if let Some(rx) = wait {
-            let _ = rx.recv_timeout(accshift_app::lifecycle::GEOMETRY_SAVE_WAIT);
-        }
         if let Screen::App(app) = &mut self.screen {
             if let Err(error) = app.flush_on_close() {
                 let _ = accshift_core::logging::append_app_log(
@@ -193,9 +194,10 @@ impl Shell {
                 );
             }
         }
-        if let Some(host) = &mut self.window {
-            host.release_single_instance();
+        if let Some(rx) = host.start_close_save(geometry) {
+            let _ = rx.recv_timeout(accshift_app::lifecycle::GEOMETRY_SAVE_WAIT);
         }
+        self.window.as_mut()?.release_single_instance()
     }
 
     /// A window error the run survives (a frame the presenter dropped):
@@ -518,10 +520,10 @@ mod tests {
             let dir = scratch("once");
             let mut shell = shell(&dir, None);
             let mut hidden = 0;
-            shell.close(Some(geometry(1000.0)), || hidden += 1);
+            let _ = shell.close(Some(geometry(1000.0)), || hidden += 1);
             // `exiting` follows every close: it must not run the sequence
             // again over what the first one saved.
-            shell.close(Some(geometry(1200.0)), || hidden += 1);
+            let _ = shell.close(Some(geometry(1200.0)), || hidden += 1);
             assert_eq!(hidden, 1);
             let saved = config::load_window(dir.as_ref());
             assert_eq!(saved.size, Some((1000.0, 600.0)));
@@ -531,7 +533,7 @@ mod tests {
         fn an_os_quit_alone_saves_the_geometry() {
             let dir = scratch("quit");
             let mut shell = shell(&dir, None);
-            shell.close(Some(geometry(1100.0)), || {});
+            let _ = shell.close(Some(geometry(1100.0)), || {});
             assert_eq!(
                 config::load_window(dir.as_ref()).size,
                 Some((1100.0, 600.0))
@@ -546,7 +548,7 @@ mod tests {
                 panic!("the test identifier is free");
             };
             let mut shell = shell(&dir, Some(single));
-            shell.close(None, || {});
+            let _ = shell.close(None, || {});
             // The shell (and its jobs) still lives: a new launch is primary.
             match single_instance::acquire(&id, &[], "", None) {
                 Launch::Primary(_) => {}
@@ -622,7 +624,7 @@ mod tests {
             // calls `Shell::close` directly and must flush pending store writes,
             // save geometry, and release the single-instance lock.
             let mut hidden = 0;
-            shell.close(Some(geometry(1040.0)), || hidden += 1);
+            let _ = shell.close(Some(geometry(1040.0)), || hidden += 1);
             assert_eq!(hidden, 1);
             assert_eq!(
                 config::load_window(dir.as_ref()).size,
@@ -669,7 +671,8 @@ mod tests {
         #[test]
         fn a_close_during_a_switch_waits_for_it_and_keeps_the_edit() {
             // Regression: the last writes waited 2 s for a switch that takes
-            // longer, then were dropped with the process.
+            // longer, then were dropped with the process, and the geometry
+            // gave up after 5 s.
             use accshift_app::backend::Backend;
             use accshift_app::storage::CLIENT_STORE_SETTINGS;
             use std::time::Duration;
@@ -682,12 +685,14 @@ mod tests {
                 let timeout = Duration::from_millis(500);
                 let _guard = accshift_core::lock::acquire_exclusive(&*ctx, timeout).unwrap();
                 held.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(3500));
+                std::thread::sleep(Duration::from_millis(5500));
             });
             wait.recv().unwrap();
 
             let mut hidden_first = false;
-            shell.close(None, || hidden_first = !switch.is_finished());
+            let _ = shell.close(Some(geometry(1080.0)), || {
+                hidden_first = !switch.is_finished();
+            });
             assert!(hidden_first, "the window stayed up during the wait");
             switch.join().unwrap();
             let snapshot = backend.load_client_storage_snapshot().unwrap();
@@ -697,6 +702,32 @@ mod tests {
                 Some(&serde_json::json!(true)),
                 "the edit never reached the disk"
             );
+            assert_eq!(
+                config::load_window(dir.as_ref()).size,
+                Some((1080.0, 600.0)),
+                "the window size was lost"
+            );
+        }
+
+        #[test]
+        fn a_launch_during_the_close_is_given_back_to_start_again() {
+            // Regression: the closing app took the launch and opened nothing.
+            let dir = scratch("launch-during-close");
+            let id = format!("com.accshift.test-launch-close-{}", std::process::id());
+            let Launch::Primary(single) = single_instance::acquire(&id, &[], "", None) else {
+                panic!("the test identifier is free");
+            };
+            let mut shell = shell(&dir, Some(single));
+            let args = ["accshift-gui", "accshift://switch/steam/main"].map(String::from);
+            let launch = || match single_instance::acquire(&id, &args, "", None) {
+                Launch::Forwarded => {}
+                other => panic!("the app is still the instance: {other:?}"),
+            };
+            assert_eq!(
+                shell.close(None, launch),
+                Some(vec!["accshift://switch/steam/main".to_string()])
+            );
+            assert_eq!(shell.close(None, || {}), None);
         }
 
         #[test]
@@ -711,7 +742,7 @@ mod tests {
             .unwrap();
             let _ = std::fs::remove_file(&store);
             std::fs::create_dir_all(store.join("held")).unwrap();
-            shell.close(None, || {});
+            let _ = shell.close(None, || {});
             let log = accshift_core::logging::log_file_path(dir.as_ref()).unwrap();
             let log = std::fs::read_to_string(log).unwrap_or_default();
             assert!(
@@ -758,7 +789,7 @@ mod tests {
             // A close request now quits instead of hiding to the tray.
             assert!(crate::window::session_ending());
             let mut hidden = 0;
-            shell.close(Some(geometry(1040.0)), || hidden += 1);
+            let _ = shell.close(Some(geometry(1040.0)), || hidden += 1);
             drop(guard);
 
             assert_eq!(hidden, 1);

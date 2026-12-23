@@ -64,6 +64,14 @@ pub const CLIENT_STORE_IDS: [StoreId; 12] = [
     CLIENT_STORE_STEAM_BAN_INFO_CACHE,
 ];
 
+/// The stores the app fills by itself, from what the platforms answer.
+const APP_FILLED_STORES: [StoreId; 4] = [
+    CLIENT_STORE_STEAM_PROFILE_CACHE,
+    CLIENT_STORE_ROBLOX_PROFILE_CACHE,
+    CLIENT_STORE_STEAM_BAN_CHECK_STATE,
+    CLIENT_STORE_STEAM_BAN_INFO_CACHE,
+];
+
 /// The `localStorage` key each store lived under before the file stores.
 pub const LEGACY_LOCAL_STORAGE_KEYS: [(StoreId, &str); 12] = [
     (CLIENT_STORE_SETTINGS, "accshift_settings"),
@@ -457,12 +465,14 @@ impl ClientStorage {
 
     /// The store that failed the most writes in a row, as that count and its
     /// last error; `None` once every failed write landed. A write the PIN
-    /// lock refused is not a failure.
+    /// lock refused is not a failure, and a store the app fills by itself
+    /// holds no change of the user.
     pub fn failing_save(&self) -> Option<(u32, &BackendError)> {
         self.failing
-            .values()
+            .iter()
+            .filter(|(id, _)| !APP_FILLED_STORES.contains(*id))
+            .map(|(_, (failures, error))| (*failures, error))
             .max_by_key(|(failures, _)| *failures)
-            .map(|(failures, error)| (*failures, error))
     }
 
     /// The last error of `store_id`, while its writes fail.

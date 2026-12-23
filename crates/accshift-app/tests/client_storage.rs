@@ -5,7 +5,7 @@
 use accshift_app::mock::MockBackend;
 use accshift_app::storage::{
     initialize, ClientStorage, LegacyLocalStorage, CLIENT_STORE_FOLDERS, CLIENT_STORE_SETTINGS,
-    SAVE_DEBOUNCE,
+    CLIENT_STORE_STEAM_PROFILE_CACHE, SAVE_DEBOUNCE,
 };
 use accshift_app::types::{ClientStorageSnapshot, StorageManifest};
 use serde_json::{json, Value};
@@ -447,6 +447,16 @@ fn the_failing_store_with_the_longest_streak_is_reported_until_it_lands() {
     let (failures, error) = storage.failing_save().expect("settings still fail");
     assert_eq!(failures, 1);
     assert_eq!(error.message, "held by an antivirus");
+}
+
+#[test]
+fn a_cache_the_app_fills_is_retried_without_being_reported() {
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_STEAM_PROFILE_CACHE, json!({}));
+    storage.take_all_saves();
+    storage.finish_save(CLIENT_STORE_STEAM_PROFILE_CACHE, &disk_full());
+    assert!(storage.has_pending_save(CLIENT_STORE_STEAM_PROFILE_CACHE));
+    assert_eq!(storage.failing_save(), None);
 }
 
 #[test]

@@ -52,9 +52,9 @@ use std::time::Duration;
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long the last store writes at close wait for a running operation,
-/// their window already hidden. Longer than a switch: a Steam that never
-/// closes takes 20 s at most, then the kill and the relaunch.
-pub const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(45);
+/// their window already hidden. Longer than the slowest switch: Riot waits
+/// 45 s for an identity it cannot confirm, on top of its close and launch.
+pub const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// See the module documentation. One per process: the PIN session, the boot
 /// state and the UI log cap are per instance.
