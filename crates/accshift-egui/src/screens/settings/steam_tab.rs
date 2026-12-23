@@ -17,7 +17,7 @@ use accshift_app::accounts::refresh::RefreshKind;
 use accshift_app::i18n::{translate, Locale};
 use egui::{pos2, vec2, Context, Id, Rect, Ui};
 
-use super::platform_tab::{self, input_row, ERROR};
+use super::platform_tab::{self, error_color, input_row, RED};
 use super::{CardSpec, Ctx, Item as CardItem, View};
 use crate::app::platforms::{PlatformDef, RuntimeOs};
 use crate::app::settings_panel::{
@@ -45,7 +45,6 @@ const TITLE_GAP: f32 = 10.0;
 const WIKI: f32 = 20.0;
 const GREEN: Rgba = Rgba::hex(0x22c55e, 1.0);
 const GREEN_TEXT: Rgba = Rgba::hex(0x4ade80, 1.0);
-const RED: Rgba = Rgba::hex(0xef4444, 1.0);
 const YELLOW: Rgba = Rgba::hex(0xeab308, 1.0);
 const YELLOW_TEXT: Rgba = Rgba::hex(0xfde047, 1.0);
 
@@ -309,12 +308,10 @@ fn badge_size(ctx: &Context, label: &str) -> egui::Vec2 {
     vec2(w + 14.0 + 2.0 * b, 15.0 + 2.0 + 2.0 * b)
 }
 
-/// `p.error-hint`: 11 px, `#fca5a5`, wrapping; the bridge's breaks inside
+/// `p.error-hint`: 11 px in the error colour, wrapping; the bridge's breaks inside
 /// a word too (`word-break: break-word`).
-fn error_style(break_word: bool) -> TextStyle {
-    let style = TextStyle::new(11.0, 400)
-        .line_height(LineHeight::Number(1.5))
-        .color(ERROR.to_color32());
+fn error_style(v: &Vars, break_word: bool) -> TextStyle {
+    let style = platform_tab::error_style(v);
     if break_word {
         style.overflow_anywhere()
     } else {
@@ -423,9 +420,9 @@ fn pill_colors(tone: Cs2Status, v: &Vars) -> (Rgba, Rgba, Rgba) {
             v.fg_subtle.mix(0.10, Rgba::TRANSPARENT),
             v.fg_muted,
         ),
-        Cs2Status::Ok => tinted(GREEN, GREEN_TEXT),
-        Cs2Status::Fail => tinted(RED, ERROR),
-        Cs2Status::Testing => tinted(YELLOW, YELLOW_TEXT),
+        Cs2Status::Ok => tinted(GREEN, v.tone_text(GREEN, GREEN_TEXT)),
+        Cs2Status::Fail => tinted(RED, error_color(v)),
+        Cs2Status::Testing => tinted(YELLOW, v.tone_text(YELLOW, YELLOW_TEXT)),
     }
 }
 
@@ -465,7 +462,7 @@ fn clear_style(v: &Vars) -> ButtonStyle {
         border_color: v.border,
         border_hover: RED.mix(0.45, v.border),
         color: v.fg_muted,
-        color_hover: ERROR,
+        color_hover: error_color(v),
         underline_hover: false,
         disabled_opacity: 1.0,
         transitions: Transitions {
@@ -485,19 +482,25 @@ pub(super) fn invalid_style(style: FieldStyle) -> FieldStyle {
     }
 }
 
-fn error_height(ctx: &Context, error: &Option<String>, width: f32, break_word: bool) -> f32 {
+fn error_height(
+    ctx: &Context,
+    v: &Vars,
+    error: &Option<String>,
+    width: f32,
+    break_word: bool,
+) -> f32 {
     error.as_ref().map_or(0.0, |e| {
-        FIELD_GAP + super::wrapped_height(ctx, e, &error_style(break_word), width)
+        FIELD_GAP + super::wrapped_height(ctx, e, &error_style(v, break_word), width)
     })
 }
 
-fn paint_error(ui: &Ui, top: f32, r: Rect, error: &Option<String>, break_word: bool) {
+fn paint_error(ui: &Ui, v: &Vars, top: f32, r: Rect, error: &Option<String>, break_word: bool) {
     if let Some(e) = error {
         text::paint(
             ui.painter(),
             Rect::from_min_size(pos2(r.left(), top + FIELD_GAP), vec2(r.width(), 0.0)),
             e,
-            &error_style(break_word),
+            &error_style(v, break_word),
         );
     }
 }
@@ -512,12 +515,12 @@ pub(super) fn height(ctx: &Context, c: &Ctx, item: &Item, width: f32) -> f32 {
             label_line(ctx, v, false, badge.is_some()).height
                 + FIELD_GAP
                 + input
-                + error_height(ctx, error, width, false)
+                + error_height(ctx, v, error, width, false)
         }
         Item::Refresh { .. } => label_line(ctx, v, true, false).height + FIELD_GAP + input,
         Item::Cs2Title { .. } => card::title_height(ppp) + 8.0 + snap::border_width(1.0, ppp),
         Item::Cs2Link { error, .. } => {
-            18.0 + FIELD_GAP + input + error_height(ctx, error, width, true)
+            18.0 + FIELD_GAP + input + error_height(ctx, v, error, width, true)
         }
         Item::Cs2Token { badge, .. } => {
             label_line(ctx, v, true, badge.is_some()).height + FIELD_GAP + input
@@ -651,7 +654,7 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
                     out.push(SettingsAction::ClearApiKey);
                 }
             }
-            paint_error(ui, row.bottom(), r, error, false);
+            paint_error(ui, v, row.bottom(), r, error, false);
         }
         Item::Refresh {
             label,
@@ -785,7 +788,7 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
             if push_button(ui, button_rect, id.with("test"), c, test, &browse, !testing) {
                 out.push(SettingsAction::Cs2Test);
             }
-            paint_error(ui, row.bottom(), r, error, true);
+            paint_error(ui, v, row.bottom(), r, error, true);
         }
         Item::Cs2Token {
             label,

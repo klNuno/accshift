@@ -20,7 +20,9 @@
 //!   caption        top right, two 36 px buttons
 //!   card           min(320 px, 86% of the width), padding 18, radius 12,
 //!                  a 1 px theme border, the card background, rows 10 px
-//!                  apart, a shadow 20 px down, 40 px blur, black at 45%
+//!                  apart, a shadow 20 px down, 40 px blur, black at 45%;
+//!                  after three wrong codes a link swaps its rows for the
+//!                  help of a forgotten PIN
 //! streamer mode    over the stage, the background colour at 72%, fades
 //!                  over 320 ms ease-in-out
 //!   caption        as on the PIN lock
@@ -34,18 +36,20 @@
 use accshift_app::i18n::{translate, Locale};
 use egui::emath::TSTransform;
 use egui::{
-    pos2, vec2, Context, Id, PointerButton, Pos2, Rect, Role, Sense, Ui, UiBuilder, Vec2,
+    pos2, vec2, Context, Id, Key, PointerButton, Pos2, Rect, Role, Sense, Ui, UiBuilder, Vec2,
     WidgetInfo,
 };
 
 use super::controls::button::{self, ButtonProps, ButtonStyle, Transitions};
 use super::controls::text_input::{self, FieldStyle, InputKind, TextInputProps};
 use super::controls::FocusCtx;
+use super::dialog::text_height;
 use super::icon;
 use super::shared::{ceil_unit, linear_gradient};
 use crate::app::vars::Vars;
 use crate::icons;
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{self, Timing, Transition};
 use crate::ui::paint::{Border, BoxShadow, BoxStyle, Corners};
 use crate::ui::snap;
@@ -620,13 +624,32 @@ pub struct PinProps<'a> {
     /// Put keyboard focus in the field this frame.
     pub focus: bool,
     pub code_len: usize,
+    /// Enough wrong codes: the "Forgot PIN?" link shows under the field.
+    pub help_offered: bool,
+    /// The help, in the place of the field.
+    pub help: Option<PinHelp<'a>>,
+    /// The link and the buttons show their keyboard focus ring.
+    pub focus_visible: bool,
     pub dark: bool,
+}
+
+/// The help of a forgotten PIN: what to delete with the app closed, what is
+/// lost and what stays.
+pub struct PinHelp<'a> {
+    /// The folder of `settings.json`.
+    pub folder: &'a str,
+    /// Why the folder did not open, translated.
+    pub error: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinEvent {
     /// The field's new value.
     Attempt(String),
+    /// Open the help, or go back to the field.
+    Help(bool),
+    /// The help's button: open the settings folder.
+    OpenFolder,
     Minimize,
     Close,
     /// Mousedown on the backdrop: the overlay covers the title bar.
@@ -653,7 +676,7 @@ fn input_style(v: &Vars) -> FieldStyle {
         background: v.bg,
         border_color: v.border,
         border_focus: FOCUS,
-        placeholder: v.fg_subtle.mix(0.55, Rgba::TRANSPARENT),
+        placeholder: v.fg_subtle,
         // Segoe UI's ascent plus descent at 16 px.
         caret_height: 21.28,
         caret_scaled: true,
@@ -682,14 +705,28 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
         .color(v.danger.to_color32());
     let field = input_style(v);
     let field_h = field.height(ppp);
+    let link = button::link_style(v);
+    let forgot = translate(props.locale, "pin.forgot");
 
     // The card: its content stacks 10 px apart.
-    let card_w = 320f32.min(window.width() * 0.86);
-    let mut content_h = 22.5 + CARD_GAP + 18.0 + CARD_GAP + field_h;
-    if props.error.is_some() {
-        content_h += CARD_GAP + 16.5;
-    }
     let border = snap::border_width(1.0, ppp);
+    let card_w = 320f32.min(window.width() * 0.86);
+    let help = props
+        .help
+        .as_ref()
+        .map(|h| HelpRows::new(&ctx, h, props, card_w - 2.0 * (CARD_PAD + border)));
+    let content_h = match &help {
+        Some(help) => 22.5 + help.height(),
+        None => {
+            let error = props.error.map_or(0.0, |_| CARD_GAP + 16.5);
+            let link = if props.help_offered {
+                CARD_GAP + 18.0
+            } else {
+                0.0
+            };
+            22.5 + CARD_GAP + 18.0 + CARD_GAP + field_h + error + link
+        }
+    };
     let card_h = content_h + 2.0 * (CARD_PAD + border);
     let card = Rect::from_min_size(
         window.min
@@ -726,8 +763,18 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
         TSTransform::from_translation(card.center().to_vec2() + vec2(0.0, 8.0 * leaving))
             * TSTransform::from_scaling(1.0 - 0.02 * leaving)
             * TSTransform::from_translation(-card.center().to_vec2());
+    let title_text = match help {
+        Some(_) => forgot.clone(),
+        None => translate(props.locale, "pin.lockedTitle"),
+    };
+    let prompt_text = translate(props.locale, "pin.lockedPrompt");
+    // The help takes the focus as it opens.
+    let opened = help.is_some();
+    let was_open = ctx.data_mut(|d| {
+        std::mem::replace(d.get_temp_mut_or_default::<bool>(id.with("help")), opened)
+    });
     layer.with_visual_transform(transform, |ui| {
-        let mut card_ui = ui.new_child(UiBuilder::new().max_rect(card));
+        let mut card_ui = a11y::dialog(ui, card, &title_text, None);
         card_ui.multiply_opacity(1.0 - leaving);
         BoxStyle {
             background: v.bg_card,
@@ -751,15 +798,16 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
             y += h + CARD_GAP;
             r
         };
-        let title = line(22.5);
-        text::paint(
-            card_ui.painter(),
-            title,
-            &translate(props.locale, "pin.lockedTitle"),
-            &title_style,
-        );
-        let prompt_text = translate(props.locale, "pin.lockedPrompt");
-        text::paint(card_ui.painter(), line(18.0), &prompt_text, &prompt_style);
+        let title_id = id.with("title");
+        a11y::label(&card_ui, line(22.5), title_id, &title_text, &title_style);
+        if let Some(help) = &help {
+            let top = pos2(left, card.top() + border + CARD_PAD + 22.5);
+            help.draw(&mut card_ui, top, id, !was_open, props, &mut events);
+            return;
+        }
+        let prompt_id = id.with("prompt");
+        let at = line(18.0);
+        a11y::label(&card_ui, at, prompt_id, &prompt_text, &prompt_style);
         let input = line(field_h);
         if props.focus && props.input_enabled {
             ctx.memory_mut(|m| m.request_focus(pin_input_id()));
@@ -786,10 +834,138 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
             events.push(PinEvent::Attempt(value));
         }
         if let Some(error) = props.error {
-            text::paint(card_ui.painter(), line(16.5), error, &error_style);
+            a11y::alert(&card_ui, line(16.5), id.with("error"), error, &error_style);
+        }
+        if props.help_offered {
+            let size = button::size(&ctx, &forgot, &link);
+            let at = Rect::from_min_size(line(18.0).min, vec2(size.x.min(width), 18.0));
+            let link = help_button(&forgot, &link, live, props);
+            if button::button(&mut card_ui, at, id.with("forgot"), &link) {
+                events.push(PinEvent::Help(true));
+            }
         }
     });
     events
+}
+
+fn help_button<'a>(
+    label: &'a str,
+    style: &'a ButtonStyle,
+    enabled: bool,
+    props: &'a PinProps,
+) -> ButtonProps<'a> {
+    ButtonProps {
+        label,
+        aria_label: None,
+        style,
+        enabled,
+        vars: props.vars,
+        focus: FocusCtx {
+            visible: props.focus_visible,
+        },
+    }
+}
+
+/// The help under its title: its texts wrapped to the card, then its two
+/// buttons, [`CARD_GAP`] apart.
+struct HelpRows {
+    /// Each text with its height and the gap above it.
+    texts: Vec<(String, TextStyle, f32, f32)>,
+    /// The last text is an error.
+    error: bool,
+    buttons: [(String, PinEvent, Vec2); 2],
+    style: ButtonStyle,
+    width: f32,
+}
+
+impl HelpRows {
+    fn new(ctx: &Context, help: &PinHelp, props: &PinProps, width: f32) -> HelpRows {
+        let v = props.vars;
+        let text = |color: Rgba| {
+            TextStyle::new(12.0, 400)
+                .line_height(LineHeight::Px(18.0))
+                .color(color.to_color32())
+        };
+        let say = |key: &str| translate(props.locale, key);
+        let mut texts = vec![
+            (say("pin.helpSteps"), text(v.fg_muted)),
+            (help.folder.to_string(), text(v.fg).overflow_anywhere()),
+            (say("pin.helpLost"), text(v.fg_muted)),
+            (say("pin.helpKept"), text(v.fg_muted)),
+        ];
+        texts.extend(help.error.map(|e| (e.to_string(), text(v.danger))));
+        let style = button::export_style(v);
+        let button = |key: &str, event: PinEvent| {
+            let label = say(key);
+            let size = button::size(ctx, &label, &style);
+            (label, event, size)
+        };
+        let mut rows = HelpRows {
+            texts: texts
+                .into_iter()
+                .map(|(t, s)| {
+                    let h = text_height(ctx, &t, &s, width);
+                    (t, s, h, CARD_GAP)
+                })
+                .collect(),
+            error: help.error.is_some(),
+            buttons: [
+                button("descriptor.openFolder", PinEvent::OpenFolder),
+                button("common.back", PinEvent::Help(false)),
+            ],
+            style,
+            width,
+        };
+        // Lost and kept read as one text.
+        rows.texts[3].3 = 0.0;
+        rows
+    }
+
+    fn height(&self) -> f32 {
+        let texts: f32 = self.texts.iter().map(|t| t.3 + t.2).sum();
+        texts + CARD_GAP + self.buttons[0].2.y
+    }
+
+    /// Draws the rows from `top`, the title's bottom left; `focus` puts the
+    /// keyboard on the first button.
+    fn draw(
+        &self,
+        ui: &mut Ui,
+        top: Pos2,
+        id: Id,
+        focus: bool,
+        props: &PinProps,
+        events: &mut Vec<PinEvent>,
+    ) {
+        let mut at = top;
+        for (index, (text, style, h, gap)) in self.texts.iter().enumerate() {
+            at.y += gap;
+            let rect = Rect::from_min_size(at, vec2(self.width, *h));
+            let tid = id.with(("help", index));
+            if self.error && index + 1 == self.texts.len() {
+                a11y::alert(ui, rect, tid, text, style);
+            } else {
+                a11y::label(ui, rect, tid, text, style);
+            }
+            at.y += h;
+        }
+        at.y += CARD_GAP;
+        for (index, (label, event, size)) in self.buttons.iter().enumerate() {
+            let bid = id.with(("help-button", index));
+            if focus && index == 0 {
+                ui.memory_mut(|m| m.request_focus(bid));
+            }
+            let rect = Rect::from_min_size(at, *size);
+            let button = help_button(label, &self.style, !props.unlocking, props);
+            if button::button(ui, rect, bid, &button) {
+                events.push(event.clone());
+            }
+            at.x += size.x + CARD_GAP;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            events.push(PinEvent::Help(false));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -806,6 +982,11 @@ mod tests {
         time: f64,
         attempt: String,
         unlocking: bool,
+        error: Option<String>,
+        help_offered: bool,
+        help: bool,
+        /// The last frame's AccessKit nodes.
+        nodes: Vec<egui::accesskit::Node>,
     }
 
     impl Bench {
@@ -823,6 +1004,10 @@ mod tests {
                 time: 0.0,
                 attempt: String::new(),
                 unlocking: false,
+                error: None,
+                help_offered: false,
+                help: false,
+                nodes: Vec::new(),
             }
         }
 
@@ -838,11 +1023,17 @@ mod tests {
                 vars: &self.vars,
                 locale: Locale::En,
                 attempt: &self.attempt,
-                error: None,
+                error: self.error.as_deref(),
                 input_enabled: !self.unlocking,
                 unlocking: self.unlocking,
                 focus,
                 code_len: 4,
+                help_offered: self.help_offered,
+                help: self.help.then_some(PinHelp {
+                    folder: "C:/data/user",
+                    error: None,
+                }),
+                focus_visible: true,
                 dark: true,
             };
             let mut out = Vec::new();
@@ -850,10 +1041,14 @@ mod tests {
                 out = pin_overlay(ui, WINDOW, &props);
             });
             output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update;
+            self.nodes = tree.map_or(Vec::new(), |t| t.nodes.into_iter().map(|n| n.1).collect());
             // The screen stores what the field reported.
             for event in &out {
-                if let PinEvent::Attempt(value) = event {
-                    self.attempt = value.clone();
+                match event {
+                    PinEvent::Attempt(value) => self.attempt = value.clone(),
+                    PinEvent::Help(open) => self.help = *open,
+                    _ => {}
                 }
             }
             out
@@ -897,6 +1092,122 @@ mod tests {
         );
         // A full code takes nothing more.
         assert!(bench.frame(text("6"), false).is_empty());
+    }
+
+    #[test]
+    fn a_screen_reader_gets_the_lock_and_its_error() {
+        use egui::accesskit::Live;
+        let mut bench = Bench::new();
+        bench.ctx.enable_accesskit();
+        bench.error = Some("Wrong code".into());
+        bench.frame(Vec::new(), true);
+        let title = translate(Locale::En, "pin.lockedTitle");
+        let prompt = translate(Locale::En, "pin.lockedPrompt");
+        let has = |role, name: &str| {
+            let named = |n: &&egui::accesskit::Node| {
+                n.role() == role && (n.label() == Some(name) || n.value() == Some(name))
+            };
+            let node = bench.nodes.iter().find(named);
+            node.unwrap_or_else(|| panic!("no {role:?} {name:?} in {:?}", bench.nodes))
+        };
+        assert!(has(Role::Dialog, &title).is_modal());
+        has(Role::Label, &title);
+        has(Role::Label, &prompt);
+        has(Role::PasswordInput, &prompt);
+        let error = has(Role::Alert, "Wrong code");
+        assert_eq!(error.live(), Some(Live::Assertive));
+    }
+
+    /// Tab, Enter and Escape are enough: from the field to the link, into
+    /// the help, to its folder button and back.
+    #[test]
+    fn the_keyboard_reaches_the_forgotten_pin_help() {
+        let key = |key: Key| {
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        let mut bench = Bench::new();
+        bench.ctx.enable_accesskit();
+        let says = |bench: &Bench, text: &str| {
+            let is = |n: &egui::accesskit::Node| n.value() == Some(text);
+            bench.nodes.iter().any(is)
+        };
+        let open = |bench: &mut Bench| {
+            bench.frame(Vec::new(), true);
+            bench.frame(key(Key::Tab), false);
+            bench.frame(key(Key::Enter), false)
+        };
+        assert!(open(&mut bench).is_empty(), "no link before three codes");
+
+        bench.help_offered = true;
+        assert_eq!(open(&mut bench), [PinEvent::Help(true)]);
+        bench.frame(Vec::new(), false);
+        assert!(says(&bench, "C:/data/user"));
+        assert!(says(&bench, &translate(Locale::En, "pin.helpKept")));
+        assert_eq!(bench.frame(key(Key::Enter), false), [PinEvent::OpenFolder]);
+        assert_eq!(
+            bench.frame(key(Key::Escape), false),
+            [PinEvent::Help(false)]
+        );
+        // The app gives the focus back to the field: typing works at once.
+        bench.frame(Vec::new(), true);
+        assert_eq!(
+            bench.frame(text("1"), false),
+            [PinEvent::Attempt("1".into())]
+        );
+    }
+
+    /// The help keeps both buttons on screen in the smallest window, with a
+    /// usual Windows folder, in every language.
+    #[test]
+    fn the_help_fits_the_smallest_window() {
+        let ctx = Context::default();
+        text::install(&ctx, true);
+        let vars = Bench::new().vars;
+        let min = vec2(
+            accshift_core::config::MIN_WINDOW_WIDTH as f32,
+            accshift_core::config::MIN_WINDOW_HEIGHT as f32,
+        );
+        for locale in accshift_app::i18n::LOCALES {
+            let props = PinProps {
+                vars: &vars,
+                locale,
+                attempt: "",
+                error: None,
+                input_enabled: true,
+                unlocking: false,
+                focus: false,
+                code_len: 4,
+                help_offered: true,
+                help: Some(PinHelp {
+                    folder: r"C:\Users\firstname.name\AppData\Roaming\com.accshift.desktop\user",
+                    error: Some("Could not open the folder"),
+                }),
+                focus_visible: false,
+                dark: true,
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, min)),
+                ..Default::default()
+            };
+            let mut size = Vec2::ZERO;
+            let mut out = ctx.run_ui(input, |ui| {
+                let width = 320.0 - 2.0 * (CARD_PAD + 1.0);
+                let rows = HelpRows::new(ui.ctx(), props.help.as_ref().unwrap(), &props, width);
+                let buttons = rows.buttons[0].2.x + CARD_GAP + rows.buttons[1].2.x;
+                size = vec2(buttons, 22.5 + rows.height() + 2.0 * (CARD_PAD + 1.0));
+                assert!(buttons <= width, "{locale:?}: buttons {buttons} wide");
+            });
+            out.textures_delta.clear();
+            assert!(size.y <= min.y, "{locale:?}: {} tall", size.y);
+        }
     }
 
     #[test]

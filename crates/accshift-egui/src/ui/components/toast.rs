@@ -27,6 +27,7 @@ use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
 use crate::app::vars::Vars;
 use crate::icons;
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{self, Motion, Timing, Transition};
 use crate::ui::components::icon;
 use crate::ui::components::shared::ceil_unit;
@@ -429,17 +430,12 @@ fn paint_toast(
     painter.multiply_opacity(alpha);
     let boxed = snap::rect(rect, ppp);
     if !leaving {
-        let response = ui.interact(boxed, wid, Sense::hover());
+        a11y::live(ui, boxed, wid, &item.message, item.kind == ToastType::Error);
         let hovered = ui.rect_contains_pointer(boxed);
         if hovered != item.hovered {
             item.hovered = hovered;
             events.push(ToastEvent::Hover(item.id, hovered));
         }
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &item.message));
-        ctx.accesskit_node_builder(wid, |node| {
-            node.set_role(egui::accesskit::Role::Status);
-            node.set_label(item.message.as_str());
-        });
     }
     BoxStyle {
         background: v.bg_overlay,
@@ -629,5 +625,48 @@ mod tests {
     fn reduced_motion_skips_the_flight() {
         assert_eq!(progress(0.0, 0.0, FLY, Motion::Reduced), 1.0);
         assert_eq!(progress(0.15, 0.0, FLY, Motion::Full), 0.5);
+    }
+
+    #[test]
+    fn a_toast_is_announced() {
+        use accshift_app::actions::toasts::{AddToastOptions, ToastQueue};
+        use accshift_app::text::Text;
+        use egui::accesskit::{Live, Role};
+        let theme = accshift_theme::ThemeRegistry::new().theme(Some("dark"));
+        let vars = Vars::new(&accshift_theme::ResolvedTheme::new(
+            &accshift_theme::theme_application(&theme, 100.0, true),
+        ));
+        let mut queue = ToastQueue::default();
+        let at = std::time::Instant::now();
+        for (text, kind) in [("saved", ToastType::Info), ("failed", ToastType::Error)] {
+            queue.add(Text::raw(text), AddToastOptions::kind(kind), at);
+        }
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0));
+        let input = egui::RawInput {
+            screen_rect: Some(window),
+            ..Default::default()
+        };
+        let props = ToastProps {
+            vars: &vars,
+            locale: Locale::En,
+            toasts: queue.toasts(),
+            motion: Motion::Reduced,
+            now: 0.0,
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            toast_stack(ui, window, &props);
+        });
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.unwrap().nodes;
+        for (role, text, live) in [
+            (Role::Status, "saved", Live::Polite),
+            (Role::Alert, "failed", Live::Assertive),
+        ] {
+            let node = tree.iter().map(|(_, n)| n).find(|n| n.role() == role);
+            let node = node.unwrap_or_else(|| panic!("no {role:?}"));
+            assert_eq!((node.label(), node.live()), (Some(text), Some(live)));
+        }
     }
 }

@@ -298,8 +298,12 @@ impl Backend for RealBackend {
     fn descriptor_preview_file(&self, path: &str) -> BackendResult<DescriptorPreview> {
         descriptors::preview(&self.ctx, path)
     }
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport> {
-        descriptors::install(&self.ctx, path)
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport> {
+        descriptors::install(&self.ctx, path, digest)
     }
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport> {
         descriptors::remove(&self.ctx, platform_id)
@@ -319,7 +323,7 @@ impl Backend for RealBackend {
         backup::select_import_file(title, all_files)
     }
     fn backup_preview(&self, path: &str) -> BackendResult<BackupPreview> {
-        backup::preview(path)
+        backup::preview(&self.ctx, path)
     }
     fn backup_restore(&self, path: &str, digest: &str) -> Result<BackupReport, RestoreError> {
         backup::restore(&self.ctx, path, digest)
@@ -329,6 +333,12 @@ impl Backend for RealBackend {
     }
     fn open_logs_folder(&self) -> BackendResult<()> {
         utility::open_logs_folder(&self.ctx)
+    }
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        utility::settings_dir(&self.ctx).ok()
+    }
+    fn open_settings_folder(&self) -> BackendResult<()> {
+        utility::open_settings_folder(&self.ctx)
     }
     /// Captures on the calling thread (a job thread): see `real/wallpaper.rs`.
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>> {

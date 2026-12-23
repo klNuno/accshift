@@ -62,6 +62,8 @@ struct Bench {
     items: Vec<DisplayItem>,
     time: f64,
     locale: Locale,
+    /// The last frame's AccessKit nodes.
+    nodes: Vec<egui::accesskit::Node>,
 }
 
 impl Bench {
@@ -80,6 +82,7 @@ impl Bench {
             items,
             time: 0.0,
             locale: Locale::En,
+            nodes: Vec::new(),
         }
     }
 
@@ -124,6 +127,8 @@ impl Bench {
             out = list_view(ui, rect, state, items, &props, &mut Fake);
         });
         output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update;
+        self.nodes = tree.map_or(Vec::new(), |t| t.nodes.into_iter().map(|n| n.1).collect());
         out
     }
 
@@ -156,6 +161,39 @@ fn key(key: Key, modifiers: Modifiers) -> Vec<Event> {
 /// The rows' centres: the panel's padding 4, rows 46 tall, 2 apart.
 const ROW0: Pos2 = pos2(200.0, 27.0);
 const ROW1: Pos2 = pos2(200.0, 75.0);
+
+#[test]
+fn a_row_says_what_its_look_shows() {
+    use egui::accesskit::{Node, Role, Toggled};
+    let bench = |bulk: bool| {
+        let mut items = vec![account("a", false, bulk), account("b", false, bulk)];
+        if let DisplayItem::Account(a) = &mut items[0] {
+            (a.active, a.bulk_selected) = (true, bulk);
+        }
+        let mut bench = Bench::new(items);
+        bench.ctx.enable_accesskit();
+        bench.frame(Vec::new());
+        bench.press(ROW0, PointerButton::Primary);
+        bench.frame(Vec::new());
+        bench
+    };
+    let row = |bench: &Bench, role: Role, name: &str| -> Node {
+        let found = |n: &&Node| n.role() == role && n.label() == Some(name);
+        let node = bench.nodes.iter().find(found);
+        node.unwrap_or_else(|| panic!("no {role:?} {name}")).clone()
+    };
+    let list = bench(false);
+    let a = row(&list, Role::Button, "a");
+    assert_eq!(a.is_selected(), Some(true));
+    assert_eq!(a.description(), Some("Active"));
+    let b = row(&list, Role::Button, "b");
+    assert_eq!((b.is_selected(), b.description()), (Some(false), None));
+
+    let bulk = bench(true);
+    let ticked = |name: &str| row(&bulk, Role::CheckBox, name).toggled();
+    assert_eq!(ticked("a"), Some(Toggled::True));
+    assert_eq!(ticked("b"), Some(Toggled::False));
+}
 
 #[test]
 fn a_click_selects_and_a_double_click_switches() {

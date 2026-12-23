@@ -199,8 +199,11 @@ fn descriptors_install_registers_without_second_call() {
     let backend = support::scripted("demo");
     backend.push("descriptor_install_file", Ok(report(vec![acme_core()])));
     let mut registry = PlatformRegistry::shipped();
-    install_descriptor_file(&mut registry, &backend, "C:/downloads/acme.json").unwrap();
-    assert_eq!(backend.calls("descriptor_install_file").len(), 1);
+    install_descriptor_file(&mut registry, &backend, "C:/downloads/acme.json", "ab12").unwrap();
+    assert_eq!(
+        backend.calls("descriptor_install_file"),
+        vec!["(\"C:/downloads/acme.json\", \"ab12\")".to_string()]
+    );
     assert!(backend.calls("reload_user_platforms").is_empty());
     assert_eq!(registry.definition("acme").unwrap().name, "Acme Launcher");
 }

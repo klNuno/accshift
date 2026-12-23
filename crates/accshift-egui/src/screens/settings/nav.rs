@@ -4,6 +4,7 @@
 use egui::accesskit::Role;
 use egui::{pos2, vec2, Id, Key, Rect, Response, Sense, Ui, UiBuilder, WidgetInfo};
 
+use super::shortcuts_tab::tip;
 use super::{tr, Frame};
 use crate::app::settings_panel::{SettingsAction, TabDef};
 use crate::theme::Rgba;
@@ -350,7 +351,21 @@ fn nav_item(ui: &mut Ui, rect: Rect, tab: &TabDef, f: &Frame) -> bool {
         }
     }
     focus_ring(ui, snap::rect(rect, ppp), 8.0, 0.0, v, f.focus, focused);
+    name_tip(ui, &response, &label, focused, f);
     activated(ui, &response, focused)
+}
+
+/// The name of an icon-only rail button, beside it, while it is hovered or
+/// holds the keyboard's focus.
+fn name_tip(ui: &Ui, response: &Response, name: &str, focused: bool, f: &Frame) {
+    if !f.narrow {
+        return;
+    }
+    let shown = response.hovered() || (focused && f.focus.visible);
+    let button = response.rect;
+    tip(ui, response.id.with("tip"), name, shown, f.vars, |size| {
+        pos2(button.right() + 8.0, button.center().y - size.y / 2.0)
+    });
 }
 
 /// Eases a rail button toward its `(background, foreground)` target, paints
@@ -426,6 +441,7 @@ fn footer_button(
         1.0,
     );
     focus_ring(ui, snap::rect(rect, ppp), 8.0, 0.0, v, f.focus, focused);
+    name_tip(ui, &response, &label, focused, f);
     activated(ui, &response, focused)
 }
 

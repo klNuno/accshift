@@ -114,6 +114,52 @@ fn the_next_switch_undoes_a_restore_cut_halfway_before_it_captures() {
 }
 
 #[test]
+fn a_generation_that_has_no_folder_here_does_not_hold_the_undo_back() {
+    let _config = config_guard();
+    let root = scratch("cut-other-generation");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let mut value: Value = serde_json::from_str(&fixture(&live)).unwrap();
+    let first = &mut value["os"]["windows"];
+    let mut next = first.clone();
+    next["executable"] = serde_json::json!({
+        "fileName": "next.exe",
+        "candidates": [{ "kind": "path", "template": "${ProgramFiles}/next.exe" }],
+    });
+    // The first one lived in its install folder, gone with it.
+    first["executable"] = serde_json::json!({
+        "fileName": "first.exe",
+        "candidates": [{ "kind": "path", "template": "${ProgramFiles}/first.exe" }],
+    });
+    first["roots"]["files"] = serde_json::json!(["${installDir}/data"]);
+    first["state"] = serde_json::json!({ "files": [{
+        "live": "${installDir}/data/session.json",
+        "snapshot": "first.json",
+        "snapshotMarker": true,
+    }] });
+    first["successor"] = next;
+    let service = DescriptorService::new(
+        Descriptor::parse("test", &value.to_string()).unwrap(),
+        DescriptorOrigin::Embedded,
+    )
+    .with_environment([("ProgramFiles", root.display().to_string())]);
+    fs::write(root.join("next.exe"), "binary").unwrap();
+    for id in ["aaaa", "bbbb"] {
+        seed_live_session(&live, id.as_bytes());
+        service.save_snapshot(&ctx, id).unwrap();
+        config_bridge::touch_account(&ctx, "gog", id, 1).unwrap();
+        config_bridge::set_current_account(&ctx, "gog", id).unwrap();
+    }
+    cut_switch(&service, &ctx, "aaaa", 1);
+
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(fs::read(live.join("session.json")).unwrap(), b"bbbb");
+    service.switch(&ctx, "aaaa").unwrap();
+    assert_eq!(fs::read(live.join("session.json")).unwrap(), b"aaaa");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_startup_pass_puts_the_outgoing_session_back() {
     let _config = config_guard();
     for step in 0..=DONE {

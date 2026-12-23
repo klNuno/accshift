@@ -326,7 +326,9 @@ fn a_descriptor_is_previewed_installed_and_removed() {
     assert!(preview.blocked.is_empty(), "{}", preview.blocked);
     assert!(!preview.replaces);
 
-    let installed = real.descriptor_install_file(&picked_path).unwrap();
+    let installed = real
+        .descriptor_install_file(&picked_path, &preview.digest)
+        .unwrap();
     let ids: Vec<&str> = installed
         .loaded
         .iter()
@@ -362,7 +364,7 @@ fn descriptor_errors_keep_the_core_messages() {
     );
     let missing = scratch.root.join("missing.json");
     let error = real
-        .descriptor_install_file(&missing.display().to_string())
+        .descriptor_install_file(&missing.display().to_string(), "")
         .unwrap_err();
     assert!(error.message.contains("could not be read"), "{error}");
 }

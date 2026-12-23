@@ -82,6 +82,11 @@ impl<T> SetupJobs<T> {
     pub(crate) fn cancel(&self, setup_id: &str) -> Result<(), String> {
         self.take(setup_id).map(|_| ())
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lock().unwrap().is_empty()
+    }
 }
 
 impl<T: Clone> SetupJobs<T> {

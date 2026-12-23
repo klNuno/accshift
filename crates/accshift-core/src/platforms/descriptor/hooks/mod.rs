@@ -1,10 +1,10 @@
 //! The escape hatch: compiled steps a descriptor may delegate to.
 //!
-//! Two launchers keep the signed-in account somewhere no template can point
-//! at: Discord buries it in raw leveldb bytes, Riot answers a local HTTPS API.
-//! Everything else about them is still data, so rather than keep two more
-//! hand-written platforms, a descriptor names one of the hooks below and the
-//! engine calls it where its own steps cannot reach.
+//! Some launchers keep the signed-in account somewhere no template can point
+//! at: Discord buries it in raw leveldb bytes, Riot answers a local HTTPS API,
+//! Epic seals it with its token. Everything else about them is still data, so
+//! rather than keep more hand-written platforms, a descriptor names one of the
+//! hooks below and the engine calls it where its own steps cannot reach.
 //!
 //! A hook is deliberately narrow. It receives the paths its descriptor
 //! declared for it, already resolved and checked against the sandbox, and
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(super) mod discord;
+pub(super) mod epic;
 
 /// What a hook is allowed to know about this machine.
 ///
@@ -66,7 +67,7 @@ pub trait NativeHook: Sync {
 /// Every hook a descriptor may name. The schema validates against this list,
 /// so a typo is a load error naming the field, not a step that silently does
 /// nothing at run time.
-static HOOKS: &[&(dyn NativeHook + 'static)] = &[&discord::LEVELDB];
+static HOOKS: &[&(dyn NativeHook + 'static)] = &[&discord::LEVELDB, &epic::ACCESS_TOKEN];
 
 pub fn hook(name: &str) -> Option<&'static dyn NativeHook> {
     HOOKS.iter().copied().find(|hook| hook.name() == name)

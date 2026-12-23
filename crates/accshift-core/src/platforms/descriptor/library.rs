@@ -11,7 +11,7 @@
 
 use super::engine::{DescriptorOrigin, DescriptorService};
 use super::plan::DryRunPlan;
-use super::schema::{Descriptor, DescriptorError, Os};
+use super::schema::{Descriptor, DescriptorError, Os, OsProfile};
 use super::user_dir;
 use crate::context::AppContext;
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,15 @@ pub struct DescriptorPreview {
     pub plan: Option<DryRunPlan>,
     /// Why no plan could be built. Empty when there is one.
     pub plan_problem: String,
+    /// SHA-256 of the file's text, hex: the install of a preview checks it
+    /// against the text it writes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
 }
+
+/// The error of [`install_file`] when the file is no longer the one previewed.
+pub const CHANGED_SINCE_PREVIEW: &str =
+    "This file changed since its preview. Add it again to see what it holds now.";
 
 /// Reads a descriptor file and reports what installing it would do.
 ///
@@ -46,19 +54,30 @@ pub fn preview_file(
     app: &dyn AppContext,
     path: &Path,
 ) -> Result<DescriptorPreview, DescriptorError> {
-    read_and_preview(app, path).map(|(preview, _)| preview)
+    let body = read_text(path)?;
+    preview_text(app, path, &body)
 }
 
-/// [`preview_file`], also handing back the exact text that was validated so
-/// the install writes that text and not whatever the file holds a moment later.
-fn read_and_preview(
+fn read_text(path: &Path) -> Result<String, DescriptorError> {
+    std::fs::read_to_string(path).map_err(|e| unreadable(path, e))
+}
+
+fn unreadable(path: &Path, error: std::io::Error) -> DescriptorError {
+    DescriptorError::new(
+        display_name(path),
+        "",
+        format!("could not be read: {error}"),
+    )
+}
+
+/// The preview of `body`, the text read from `path`.
+fn preview_text(
     app: &dyn AppContext,
     path: &Path,
-) -> Result<(DescriptorPreview, String), DescriptorError> {
+    body: &str,
+) -> Result<DescriptorPreview, DescriptorError> {
     let source = display_name(path);
-    let body = std::fs::read_to_string(path)
-        .map_err(|e| DescriptorError::new(&source, "", format!("could not be read: {e}")))?;
-    let descriptor = Descriptor::parse(&source, &body)?;
+    let descriptor = Descriptor::parse(&source, body)?;
 
     let file_name = format!("{}.json", descriptor.id);
     let replaces = user_dir(app)
@@ -71,27 +90,30 @@ fn read_and_preview(
         Err(problem) => (None, problem),
     };
 
-    Ok((
-        DescriptorPreview {
-            source,
-            descriptor,
-            file_name,
-            replaces,
-            blocked,
-            plan,
-            plan_problem,
-        },
-        body,
-    ))
+    Ok(DescriptorPreview {
+        source,
+        descriptor,
+        file_name,
+        replaces,
+        blocked,
+        plan,
+        plan_problem,
+        digest: crate::storage::digest_of(body.as_bytes()),
+    })
 }
 
-/// Copies a descriptor file into [`super::user_dir`] under `<id>.json`.
-///
-/// Validated again here rather than trusting the preview: the file could have
-/// changed between the two calls, and this is the step that makes the app run
-/// it. Returns the name it was written under.
-pub fn install_file(app: &dyn AppContext, path: &Path) -> Result<String, String> {
-    let (preview, body) = read_and_preview(app, path).map_err(|e| e.to_string())?;
+/// Copies a descriptor file into [`super::user_dir`] under `<id>.json`, when it
+/// still holds the text its preview showed ([`DescriptorPreview::digest`]):
+/// this is the step that makes the app run it. Returns the name it was written
+/// under.
+pub fn install_file(app: &dyn AppContext, path: &Path, digest: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| unreadable(path, e).to_string())?;
+    if crate::storage::digest_of(&bytes) != digest {
+        return Err(CHANGED_SINCE_PREVIEW.to_string());
+    }
+    // Always text: the digest is the one of a text.
+    let body = String::from_utf8(bytes).map_err(|_| CHANGED_SINCE_PREVIEW)?;
+    let preview = preview_text(app, path, &body).map_err(|e| e.to_string())?;
     if !preview.blocked.is_empty() {
         return Err(preview.blocked);
     }
@@ -155,17 +177,31 @@ fn blocking_reason(descriptor: &Descriptor) -> String {
 /// paths in the plan are shaped exactly like the real ones. It names no real
 /// account, which is the point: the preview shows the shape of a switch, not
 /// somebody's session.
+///
+/// Only one generation of the launcher is installed here, or none. The file is
+/// accepted for all of them, so the plan covers each.
 fn plan_for(app: &dyn AppContext, descriptor: &Descriptor) -> Result<DryRunPlan, String> {
-    let profile = descriptor
-        .current_profile()
+    let (os, profile) = Os::current()
+        .and_then(|os| descriptor.os.get_key_value(&os))
         .ok_or_else(|| "This descriptor has no profile for this operating system.".to_string())?;
     let format = &profile.identity.format;
     let sample = format.charset.sample(format.min_length.max(1));
 
-    let service = DescriptorService::new(descriptor.clone(), DescriptorOrigin::Embedded);
-    let mut plan = service.plan_switch(app, &sample)?;
-    service.plan_setup_clear(app, &mut plan);
-    Ok(plan)
+    let mut alone = profile.clone();
+    let next = alone.successor.take();
+    let plan = |generation: OsProfile| {
+        let mut descriptor = descriptor.clone();
+        descriptor.os.insert(*os, generation);
+        let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+        let mut plan = service.plan_switch(app, &sample)?;
+        service.plan_setup_clear(app, &mut plan);
+        Ok::<_, String>(plan)
+    };
+    let mut whole = plan(alone)?;
+    if let Some(next) = next {
+        whole.extend(plan(*next)?);
+    }
+    Ok(whole)
 }
 
 /// The file name a preview reports, falling back to the whole path when the
@@ -204,6 +240,12 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, body).unwrap();
         path
+    }
+
+    /// Previews `path`, then installs what the preview showed.
+    fn install(app: &dyn AppContext, path: &Path) -> Result<String, String> {
+        let digest = preview_file(app, path).unwrap().digest;
+        install_file(app, path, &digest)
     }
 
     #[test]
@@ -249,6 +291,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // The user agrees to all a file may do, also once the launcher is replaced.
+    #[test]
+    fn the_preview_covers_the_next_generation_of_the_launcher() {
+        let root = scratch("preview-next");
+        let ctx = TempCtx { root: root.clone() };
+        let live = root.display().to_string().replace('\\', "/");
+        let mut body: serde_json::Value = serde_json::from_str(&fixture("acme", &root)).unwrap();
+        for (os, profile) in body["os"].as_object_mut().unwrap() {
+            let mut next = profile.clone();
+            let base = if os == "windows" {
+                "${LOCALAPPDATA}"
+            } else {
+                "${HOME}"
+            };
+            next["roots"]["files"] = serde_json::json!([live, format!("{live}/next")]);
+            next["executable"] = serde_json::json!({
+                "fileName": "accshift-never-here",
+                "candidates": [{ "kind": "path", "template": format!("{base}/accshift-never-here") }],
+            });
+            next["state"]["files"][0]["live"] = format!("{live}/next/token.json").into();
+            next["state"]["files"][0]["snapshot"] = "token.json".into();
+            profile["successor"] = next;
+        }
+        let picked = write(&root, "acme.json", &body.to_string());
+
+        let preview = preview_file(&ctx, &picked).unwrap();
+
+        let plan = preview.plan.expect(&preview.plan_problem);
+        for name in ["session.json", "token.json"] {
+            assert!(
+                plan.steps.iter().any(|step| step.target.ends_with(name)),
+                "{name}: {:?}",
+                plan.steps
+            );
+        }
+        assert_eq!(plan.roots.len(), 2, "{:?}", plan.roots);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_file_that_does_not_validate_names_its_field() {
         let root = scratch("preview-bad");
@@ -272,7 +353,7 @@ mod tests {
 
         assert!(preview.blocked.contains("already ships"), "{preview:?}");
         assert!(
-            install_file(&ctx, &picked).is_err(),
+            install(&ctx, &picked).is_err(),
             "and installing it is refused too"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -284,7 +365,7 @@ mod tests {
         let ctx = TempCtx { root: root.clone() };
         let picked = write(&root, "downloaded (1).json", &fixture("acme", &root));
 
-        let written = install_file(&ctx, &picked).unwrap();
+        let written = install(&ctx, &picked).unwrap();
 
         assert_eq!(written, "acme.json");
         assert!(user_dir(&ctx).unwrap().join("acme.json").is_file());
@@ -293,11 +374,37 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_changed_since_its_preview_is_not_installed() {
+        let root = scratch("install-changed");
+        let ctx = TempCtx { root: root.clone() };
+        let picked = write(&root, "acme.json", &fixture("acme", &root));
+        let digest = preview_file(&ctx, &picked).unwrap().digest;
+        // A synced folder brings another version, valid too.
+        write(
+            &root,
+            "acme.json",
+            &fixture("acme", &root).replace("nothing-here.exe", "other.exe"),
+        );
+
+        let result = install_file(&ctx, &picked, &digest);
+
+        assert_eq!(result, Err(CHANGED_SINCE_PREVIEW.to_string()));
+        assert!(!user_dir(&ctx).unwrap().join("acme.json").exists());
+        // One that no longer validates, or is no text, says the same thing.
+        for changed in [b"{".as_slice(), b"\xff\xfe"] {
+            std::fs::write(&picked, changed).unwrap();
+            let result = install_file(&ctx, &picked, &digest);
+            assert_eq!(result, Err(CHANGED_SINCE_PREVIEW.to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn installing_the_same_platform_twice_replaces_it_rather_than_piling_up() {
         let root = scratch("install-twice");
         let ctx = TempCtx { root: root.clone() };
         let first = write(&root, "one.json", &fixture("acme", &root));
-        install_file(&ctx, &first).unwrap();
+        install(&ctx, &first).unwrap();
 
         let second = write(
             &root,
@@ -305,7 +412,7 @@ mod tests {
             &fixture("acme", &root).replace("Fixture Launcher", "Renamed Launcher"),
         );
         let preview = preview_file(&ctx, &second).unwrap();
-        install_file(&ctx, &second).unwrap();
+        install(&ctx, &second).unwrap();
 
         assert!(preview.replaces, "the caller can say replace, not add");
         let body = std::fs::read_to_string(user_dir(&ctx).unwrap().join("acme.json")).unwrap();
@@ -318,7 +425,7 @@ mod tests {
         let root = scratch("install-fails");
         let ctx = TempCtx { root: root.clone() };
         let first = write(&root, "one.json", &fixture("acme", &root));
-        install_file(&ctx, &first).unwrap();
+        install(&ctx, &first).unwrap();
         let target = user_dir(&ctx).unwrap().join("acme.json");
         let before = std::fs::read(&target).unwrap();
 
@@ -330,7 +437,7 @@ mod tests {
             &fixture("acme", &root).replace("Fixture Launcher", "Renamed Launcher"),
         );
         assert!(
-            install_file(&ctx, &second).is_err(),
+            install(&ctx, &second).is_err(),
             "the write went straight to the descriptor"
         );
         assert_eq!(std::fs::read(&target).unwrap(), before);
@@ -343,7 +450,7 @@ mod tests {
         let root = scratch("install-replace-fails");
         let ctx = TempCtx { root: root.clone() };
         let first = write(&root, "one.json", &fixture("acme", &root));
-        install_file(&ctx, &first).unwrap();
+        install(&ctx, &first).unwrap();
         let dir = user_dir(&ctx).unwrap();
         let target = dir.join("acme.json");
         let before = std::fs::read(&target).unwrap();
@@ -355,7 +462,7 @@ mod tests {
 
         // The temp file is written; renaming it over the descriptor fails.
         crate::storage::force_rename_failures(true);
-        let result = install_file(&ctx, &second);
+        let result = install(&ctx, &second);
         crate::storage::force_rename_failures(false);
 
         assert!(result.is_err(), "the install claimed success: {result:?}");
@@ -394,7 +501,7 @@ mod tests {
         let root = scratch("remove");
         let ctx = TempCtx { root: root.clone() };
         let picked = write(&root, "acme.json", &fixture("acme", &root));
-        install_file(&ctx, &picked).unwrap();
+        install(&ctx, &picked).unwrap();
 
         remove(&ctx, "acme").unwrap();
 

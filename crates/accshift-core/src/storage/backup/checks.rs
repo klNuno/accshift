@@ -110,7 +110,7 @@ pub fn preview_of(backup: &BackupFile, path: &Path) -> BackupPreview {
         path: path.display().to_string(),
         format: backup.format,
         created_at: backup.created_at,
-        app_version: backup.app_version.clone(),
+        app_version: one_line(&backup.app_version),
         folders: store(STORE_FOLDERS)
             .and_then(|v| v.get("folders"))
             .and_then(Value::as_array)
@@ -126,6 +126,7 @@ pub fn preview_of(backup: &BackupFile, path: &Path) -> BackupPreview {
         has_settings: store(STORE_SETTINGS).is_some(),
         // The bytes are the caller's: the file read or written.
         digest: String::new(),
+        platforms: Vec::new(),
     }
 }
 
