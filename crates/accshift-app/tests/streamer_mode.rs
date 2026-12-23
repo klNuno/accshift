@@ -9,7 +9,7 @@ use accshift_app::secure::{ScreenCover, SecureScreen};
 use accshift_app::settings::{sanitize_settings, StreamerMode};
 use accshift_app::storage::ClientStorage;
 use accshift_app::stores::{ClientStores, StoreContext};
-use accshift_app::streamer::{StreamerModeController, POLL_INTERVAL};
+use accshift_app::streamer::{StreamerModeController, POLL_INTERVAL, REOPEN_COVER_MAX};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -175,4 +175,74 @@ fn disable_permanently_saves_off_and_stops_detecting() {
     rig.tick(POLL_INTERVAL.as_millis() as u64, false);
     assert_eq!(rig.detections(), 0);
     assert!(!rig.controller.streaming_detected());
+}
+
+#[test]
+fn a_reopened_window_checks_at_once() {
+    let mut rig = Rig::new();
+    rig.controller.start(&rig.jobs, rig.at(0));
+    rig.tick(0, false);
+    // Minimized just after a poll, back before the next one is due.
+    rig.tick(100, true);
+    assert_eq!(rig.detections(), 1);
+    rig.answer(true);
+    rig.controller.tick(&rig.jobs, rig.at(200), false);
+    assert!(rig.controller.is_busy(), "no detection on the way back");
+    assert!(rig.controller.checking());
+    // The answer takes over from the cover without a gap.
+    rig.tick(210, false);
+    assert!(rig.controller.active() && !rig.controller.checking());
+}
+
+#[test]
+fn the_reopening_cover_goes_with_the_answer_or_the_delay() {
+    let mut rig = Rig::new();
+    rig.controller.start(&rig.jobs, rig.at(0));
+    rig.tick(0, false);
+    assert!(!rig.controller.checking());
+
+    // Nothing streams: the answer uncovers.
+    rig.tick(100, true);
+    rig.controller.tick(&rig.jobs, rig.at(200), false);
+    assert!(rig.controller.checking());
+    rig.tick(205, false);
+    assert!(!rig.controller.checking() && !rig.controller.active());
+
+    // The only worker is stuck: the delay uncovers, and wakes the app for it.
+    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let blocked = rig.jobs.run(move |_| {
+        let _ = stuck.recv();
+    });
+    rig.controller.tick(&rig.jobs, rig.at(300), true);
+    rig.controller.tick(&rig.jobs, rig.at(400), false);
+    let until = rig.at(400) + REOPEN_COVER_MAX;
+    assert_eq!(rig.controller.next_deadline(), Some(until));
+    rig.controller
+        .tick(&rig.jobs, until - Duration::from_millis(1), false);
+    assert!(rig.controller.checking());
+    rig.controller.tick(&rig.jobs, until, false);
+    assert!(!rig.controller.checking() && rig.controller.is_busy());
+    release.send(()).unwrap();
+    blocked.wait();
+}
+
+#[test]
+fn no_reopening_cover_with_streamer_mode_off_or_dismissed() {
+    let mut rig = Rig::new();
+    rig.answer(true);
+    rig.controller.start(&rig.jobs, rig.at(0));
+    rig.tick(0, false);
+    rig.controller.dismiss();
+    rig.answer(true);
+    rig.controller.tick(&rig.jobs, rig.at(100), true);
+    rig.controller.tick(&rig.jobs, rig.at(200), false);
+    assert!(rig.controller.is_busy() && !rig.controller.checking());
+
+    let mut rig = Rig::new();
+    let off = sanitize_settings(&json!({"streamerMode": "off"}), &StoreContext::shipped());
+    rig.controller.sync_settings(&off);
+    rig.controller.start(&rig.jobs, rig.at(0));
+    rig.controller.tick(&rig.jobs, rig.at(100), true);
+    rig.controller.tick(&rig.jobs, rig.at(200), false);
+    assert!(!rig.controller.is_busy() && !rig.controller.checking());
 }

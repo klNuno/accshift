@@ -22,8 +22,11 @@ impl AppModel {
         if !b.streamer.is_running() {
             b.streamer.start(&self.jobs, now);
         }
-        // Hidden: minimized.
-        let hidden = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        // Hidden: minimized, or closed to the tray.
+        let hidden = ctx.input(|i| {
+            let vp = i.viewport();
+            vp.minimized == Some(true) || vp.occluded == Some(true)
+        });
         b.streamer.tick(&self.jobs, now, hidden);
         if let Some(due) = b.streamer.next_deadline() {
             ctx.request_repaint_after(due.saturating_duration_since(now));

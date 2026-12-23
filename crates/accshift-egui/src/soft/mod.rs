@@ -147,6 +147,11 @@ impl Live {
     fn hidden(&self) -> bool {
         self.shown && self.window.is_visible() == Some(false)
     }
+
+    /// [`Self::hidden`], or started there and not shown yet.
+    fn in_tray(&self) -> bool {
+        self.hidden() || (!self.shown && self.shell.starts_in_tray())
+    }
 }
 
 impl Drop for Live {
