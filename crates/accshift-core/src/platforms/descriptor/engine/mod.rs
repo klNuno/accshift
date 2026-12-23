@@ -110,6 +110,9 @@ struct SetupJob {
     listed_under_another_id: Option<String>,
     /// The user signed in, and the launcher has yet to close.
     closing: bool,
+    /// The flow reached the launcher's next generation. While that one updates
+    /// itself, what is left of the old one says nothing about this sign-in.
+    on_successor: bool,
 }
 
 pub struct DescriptorService {

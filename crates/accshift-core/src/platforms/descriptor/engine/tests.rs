@@ -1473,10 +1473,11 @@ fn a_capture_gate_that_does_not_hold_stops_the_capture() {
 
     // The store exists but holds nothing: the user signed out by hand.
     fs::create_dir_all(live.join("Local Storage").join("leveldb")).unwrap();
-    assert!(!service.capture_worth_running(&ctx));
+    let runtime = service.runtime(&ctx).unwrap();
+    assert!(!service.capture_worth_running(&runtime));
 
     seed_store(&live, SNOWFLAKE, None);
-    assert!(service.capture_worth_running(&ctx));
+    assert!(service.capture_worth_running(&runtime));
     let _ = fs::remove_dir_all(&root);
 }
 

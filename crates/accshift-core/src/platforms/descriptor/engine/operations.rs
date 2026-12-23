@@ -185,7 +185,7 @@ impl DescriptorService {
         self.still_on(start)?;
         if runtime.profile.setup.adopt_signed_in {
             let unknown = live.filter(|found| !blocked.contains(&found.id) && tracked.is_none());
-            if let Some(status) = self.try_adopt(app, unknown, start, was_running)? {
+            if let Some(status) = self.try_adopt(app, &runtime, unknown, start, was_running)? {
                 return Ok(BeginOutcome::Adopted(status));
             }
         }
@@ -205,6 +205,7 @@ impl DescriptorService {
                 started_at: now_unix_ms(),
                 listed_under_another_id,
                 closing: false,
+                on_successor: self.is_successor(runtime.profile),
             },
         )?;
 
@@ -231,6 +232,7 @@ impl DescriptorService {
     pub(super) fn try_adopt(
         &self,
         app: &dyn AppContext,
+        runtime: &Runtime<'_>,
         unknown: Option<HookIdentity>,
         start: &Generation<'_>,
         was_running: bool,
@@ -239,7 +241,7 @@ impl DescriptorService {
             return Ok(None);
         };
 
-        self.save_snapshot(app, &found.id)?;
+        self.save_snapshot_in(app, runtime, &found.id)?;
         if self.declares_snapshot_marker() && !self.snapshot_has_content(app, &found.id) {
             // Nothing was captured, so there is no session to adopt after all.
             // Fall through to the sign-in flow rather than list an account
@@ -329,9 +331,15 @@ impl DescriptorService {
         app: &dyn AppContext,
         setup_id: &str,
     ) -> Result<SetupStatus, String> {
-        let job = self.jobs.touch(setup_id)?;
+        let mut job = self.jobs.touch(setup_id)?;
         let start = self.generation()?;
         let runtime = self.runtime(app)?;
+        let on_successor = self.is_successor(runtime.profile);
+        let away = job.on_successor && !on_successor;
+        if on_successor && !job.on_successor {
+            job.on_successor = true;
+            self.jobs.insert(setup_id.to_string(), job.clone())?;
+        }
         let setup = &runtime.profile.setup;
 
         // The launcher's own marker first, then anything the platform leaves on
@@ -363,12 +371,13 @@ impl DescriptorService {
 
         // A signed-in user may take longer to close the launcher than the
         // trigger holds.
-        let triggered = job.closing
-            || !setup.trigger.is_empty()
-                && setup
-                    .trigger
-                    .iter()
-                    .all(|condition| self.condition_holds(&runtime, condition, input));
+        let triggered = !away
+            && (job.closing
+                || !setup.trigger.is_empty()
+                    && setup
+                        .trigger
+                        .iter()
+                        .all(|condition| self.condition_holds(&runtime, condition, input)));
 
         if !triggered {
             let status = if self.is_running() {
@@ -435,6 +444,16 @@ impl DescriptorService {
             }
         };
 
+        // The launcher may write the session as it closes, and name in it
+        // another account than the one a folder gave before.
+        if cleared
+            && self
+                .read_identity_detail(&runtime)
+                .is_some_and(|now| now.id != key)
+        {
+            return Ok(keep_waiting());
+        }
+
         // An id we minted names nothing once its capture is rejected, and
         // each poll mints a new one: its folder goes with the rejection.
         let reject = |key: &str| {
@@ -442,7 +461,7 @@ impl DescriptorService {
                 self.delete_snapshot(app, key);
             }
         };
-        if let Err(error) = self.save_snapshot(app, &key) {
+        if let Err(error) = self.save_snapshot_in(app, &runtime, &key) {
             self.relaunch_after_failure(app, &start, &source);
             return Err(error);
         }

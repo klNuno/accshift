@@ -13,19 +13,19 @@ impl DescriptorService {
     /// Copies the live session into the account's snapshot, all of it or none:
     /// a capture that fails leaves the previous one whole, and nothing at all
     /// when the account had none.
-    pub(super) fn save_snapshot(
+    pub(super) fn save_snapshot_in(
         &self,
         app: &dyn AppContext,
+        runtime: &Runtime<'_>,
         account_id: &str,
     ) -> Result<(), String> {
-        let runtime = self.runtime(app)?;
         let cache_dir = self.snapshot_root(app, account_id)?;
         snapshot_crypto::replace_dir_with(&cache_dir, |staged| {
             fs::create_dir_all(staged)
                 .map_err(|e| format!("Could not create auth cache dir: {e}"))?;
             for item in StateItem::all(&runtime.profile.state) {
                 let dest = staged.join(item.snapshot());
-                if !capture_item(&runtime, item, &dest)?
+                if !capture_item(runtime, item, &dest)?
                     && !item.clear_snapshot_when_source_missing()
                 {
                     // The launcher has not written this one yet. Dropping the
@@ -43,6 +43,16 @@ impl DescriptorService {
             self.end_doubt(app);
         }
         Ok(())
+    }
+
+    /// [`Self::save_snapshot_in`] for the tests, which hold no runtime.
+    #[cfg(test)]
+    pub(super) fn save_snapshot(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
+        self.save_snapshot_in(app, &self.runtime(app)?, account_id)
     }
 
     /// The snapshot names of the launcher's other generation.
@@ -105,7 +115,7 @@ impl DescriptorService {
         let mut journal = RestoreJournal::new(
             &self.descriptor.id,
             account_id,
-            self.capture_target(app),
+            self.capture_target(app, runtime),
             self.live_in_doubt(app),
             self.staging_paths(app, runtime)?,
             StateItem::all(&runtime.profile.state)
@@ -306,12 +316,17 @@ impl DescriptorService {
     /// so the caller aborts before killing the launcher: proceeding would
     /// strand that account signed out with no backup.
     pub(super) fn capture_current_account(&self, app: &dyn AppContext) -> Result<(), String> {
-        if !self.capture_worth_running(app) {
+        // One view for all of it: the account named and the session stored
+        // come from the same generation of the launcher.
+        let Ok(runtime) = self.runtime(app) else {
+            return self.refuse_unnamed_session(app);
+        };
+        if !self.capture_worth_running(&runtime) {
             // Nothing live to capture: keeping the snapshot taken while the
             // account was signed in beats replacing it with an empty one.
             return Ok(());
         }
-        let Some(target) = self.capture_target(app) else {
+        let Some(target) = self.capture_target(app, &runtime) else {
             return self.refuse_unnamed_session(app);
         };
         // Identity sources still name a forgotten account. Touching it would
@@ -321,7 +336,7 @@ impl DescriptorService {
         if self.blocked_ids(&cfg).contains(&target) {
             return Ok(());
         }
-        self.save_snapshot(app, &target)?;
+        self.save_snapshot_in(app, &runtime, &target)?;
         let tracked = config_bridge::accounts_in(&cfg, &self.descriptor.id)
             .iter()
             .any(|account| self.normalise_id(&account.account_id) == target);
@@ -336,9 +351,7 @@ impl DescriptorService {
             // Nothing would lead back to the capture without a row.
             touched?;
             let found = self
-                .runtime(app)
-                .ok()
-                .and_then(|runtime| self.read_identity_detail(&runtime))
+                .read_identity_detail(&runtime)
                 .filter(|found| found.id == target);
             if let Some(found) = found {
                 self.seed_label(app, &found);
@@ -369,26 +382,29 @@ impl DescriptorService {
     /// under the marker would overwrite that account's snapshot with another
     /// account's session. The session goes to the account it belongs to,
     /// tracked or not: whatever comes next replaces it.
-    pub(super) fn capture_target(&self, app: &dyn AppContext) -> Option<String> {
-        let runtime = self.runtime(app).ok()?;
+    pub(super) fn capture_target(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+    ) -> Option<String> {
         let cfg = config::load_config(app);
-        let marker = self.current_from(&runtime, &cfg);
+        let marker = self.current_from(runtime, &cfg);
         if !reads_untracked_sessions(runtime.profile) {
             // A switch cut halfway may leave a session nobody vouches for. The
             // launcher may still name it, which is enough for an account that
             // has no capture to lose.
             return marker.filter(|_| !self.live_in_doubt(app)).or_else(|| {
-                self.read_identity_in(&runtime)
-                    .filter(|id| self.require_snapshot(app, &runtime, id).is_err())
+                self.read_identity_in(runtime)
+                    .filter(|id| self.require_snapshot(app, runtime, id).is_err())
             });
         }
-        let Some(live) = self.live_identity(&runtime, &cfg) else {
+        let Some(live) = self.live_identity(runtime, &cfg) else {
             return marker;
         };
         if marker.as_ref() == Some(&live) {
             return marker;
         }
-        let tracked = self.tracked_account(app, &runtime, &cfg, &live);
+        let tracked = self.tracked_account(app, runtime, &cfg, &live);
         if tracked.is_some() && (marker.is_none() || marker == tracked) {
             // Nobody recorded: a restore that failed may have left a mix of
             // two accounts, which must not replace a good capture.
@@ -409,16 +425,13 @@ impl DescriptorService {
     }
 
     /// Whether the descriptor's own gate on capturing is satisfied.
-    pub(super) fn capture_worth_running(&self, app: &dyn AppContext) -> bool {
-        let Ok(runtime) = self.runtime(app) else {
-            return true;
-        };
+    pub(super) fn capture_worth_running(&self, runtime: &Runtime<'_>) -> bool {
         runtime
             .profile
             .state
             .capture_when
             .iter()
-            .all(|condition| self.condition_holds(&runtime, condition, ConditionInput::default()))
+            .all(|condition| self.condition_holds(runtime, condition, ConditionInput::default()))
     }
 }
 

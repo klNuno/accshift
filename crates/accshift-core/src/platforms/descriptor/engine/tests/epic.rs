@@ -652,6 +652,15 @@ impl Machine {
         }));
     }
 
+    /// Whose session the capture of `id` holds.
+    fn captured(&self, id: &str) -> Option<String> {
+        let token = self.snapshot(id).join("access-token-prod.dpapi");
+        let sealed = snapshot_crypto::read_decrypted_bytes(&token).ok()?;
+        let text = String::from_utf8(crate::os::decrypt_bytes(&sealed).ok()?).unwrap();
+        let owner = [ONE, TWO].into_iter().find(|id| text.contains(id));
+        owner.map(str::to_string)
+    }
+
     /// Puts the binary back if it is still gone. Returns the looks there were.
     fn binary_back(&self) -> usize {
         *self.service.probes.at_look.lock().unwrap() = None;
@@ -684,6 +693,25 @@ fn a_launcher_replaced_during_an_operation_loses_no_session() {
 }
 
 #[test]
+fn a_launcher_replaced_during_a_capture_mixes_no_accounts() {
+    for asked in [Asked::Switch, Asked::Add] {
+        for from in 0.. {
+            let pc = both_launchers("epic-capture-mixed");
+            // The old launcher still names the account captured before.
+            pc.sign_in_old(TWO);
+            let kept = pc.captured(TWO);
+            pc.binary_gone(from, from + 1);
+            let done = pc.ask(asked);
+            let looks = pc.binary_back();
+            assert_eq!(pc.captured(TWO), kept, "{asked:?}, look {from}: {done:?}");
+            if looks <= from {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
 fn nothing_is_written_once_the_launcher_is_gone() {
     for asked in [Asked::Switch, Asked::Add] {
         let pc = both_launchers("epic-gone");
@@ -708,21 +736,72 @@ fn nothing_is_written_once_the_launcher_is_gone() {
 
 #[test]
 fn an_add_waits_for_the_launcher_to_be_back() {
-    let pc = both_launchers("epic-add-gone");
-    pc.sign_in_new(TWO, Session::InFile);
-    let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
-    pc.sign_in_new(ONE, Session::InFile);
-    let poll = || {
-        let status = pc.service.setup_status(&*pc.ctx, &started.setup_id);
-        status.unwrap().state
-    };
+    for from in 0.. {
+        let pc = both_launchers("epic-add-gone");
+        pc.sign_in_new(TWO, Session::InFile);
+        let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
+        pc.sign_in_new(ONE, Session::InFile);
+        let poll = || {
+            let status = pc.service.setup_status(&*pc.ctx, &started.setup_id);
+            status.unwrap().state
+        };
 
-    pc.binary_gone(1, usize::MAX);
-    assert_eq!(poll(), "waiting_for_login");
-    assert!(!pc.snapshot(ONE).exists());
-    pc.binary_back();
-    assert_eq!(poll(), "ready");
-    assert!(pc.snapshot(ONE).join("auth.json").exists());
+        pc.binary_gone(from, usize::MAX);
+        let first = poll();
+        if first != "ready" {
+            assert!(first.starts_with("waiting_for_"), "look {from}: {first}");
+            pc.binary_back();
+            assert_eq!(poll(), "ready", "look {from}");
+        }
+        assert_eq!(pc.captured(ONE).as_deref(), Some(ONE), "look {from}");
+        if pc.binary_back() <= from {
+            break;
+        }
+    }
+}
+
+/// The launcher that updates itself to the new one during an add keeps it.
+#[test]
+fn an_add_follows_the_launcher_to_its_next_version() {
+    let pc = machine("epic-add-migrates");
+    put(&pc.old_launcher(), "binary");
+    pc.capture_old(TWO, "Alt");
+    let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
+    put(&pc.new_launcher(), "binary");
+    pc.sign_in_new(ONE, Session::InFile);
+    let status = pc.service.setup_status(&*pc.ctx, &started.setup_id);
+    assert_eq!(status.unwrap().account_id, ONE);
+    assert_eq!(pc.captured(ONE).as_deref(), Some(ONE));
+}
+
+/// The session is written while the launcher closes: it may name an account
+/// the folders did not.
+#[test]
+fn an_add_reads_the_account_again_once_the_launcher_is_closed() {
+    for at in 0.. {
+        let pc = machine("epic-add-late");
+        put(&pc.new_launcher(), "binary");
+        pc.capture_new(ONE, Session::InFile);
+        let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
+        let cache = pc.root.join("local/com.epicgames.eglv2/cache/prod/account");
+        fs::create_dir_all(cache.join(TWO)).unwrap();
+        pc.sign_in_new(ONE, Session::InFile);
+        let session = pc.auth("access-token-prod.dpapi");
+        put(&session, "another format");
+
+        let probes = &pc.service.probes;
+        probes.looks.store(0, std::sync::atomic::Ordering::SeqCst);
+        *probes.at_look.lock().unwrap() = Some(Box::new(move |look| {
+            if look == at {
+                put(&session, token(ONE));
+            }
+        }));
+        let polled = pc.service.setup_status(&*pc.ctx, &started.setup_id);
+        assert_eq!(pc.captured(TWO), None, "look {at}: {polled:?}");
+        if pc.binary_back() <= at {
+            break;
+        }
+    }
 }
 
 #[test]

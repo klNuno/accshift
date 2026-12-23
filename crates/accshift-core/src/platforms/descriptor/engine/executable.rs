@@ -58,7 +58,7 @@ impl DescriptorService {
         found.ok_or_else(|| format!("Could not locate {} executable", self.descriptor.name))
     }
 
-    fn is_successor(&self, profile: &OsProfile) -> bool {
+    pub(super) fn is_successor(&self, profile: &OsProfile) -> bool {
         self.descriptor
             .current_profile()
             .is_some_and(|first| !std::ptr::eq(first, profile))
