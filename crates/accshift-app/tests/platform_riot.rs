@@ -4,7 +4,9 @@
 
 mod support;
 
-use accshift_app::menu::{MenuActionBody, MenuCommand, PlatformTask, SubmenuLoader, TaskEffect};
+use accshift_app::menu::{
+    ConfirmRequest, MenuActionBody, MenuCommand, PlatformTask, SubmenuLoader, TaskEffect,
+};
 use accshift_app::platforms::adapter::PlatformAdapter;
 use accshift_app::platforms::riot::{
     installed_games_submenu, riot_context_menu_actions, RiotProfile,
@@ -15,6 +17,7 @@ use accshift_app::stores::StoreContext;
 use accshift_app::text::Text;
 use accshift_app::types::RiotGame;
 use accshift_app::Backend;
+use accshift_core::pin::PIN_LOCKED_MESSAGE;
 use serde_json::Value;
 
 fn settings() -> AppSettings {
@@ -274,6 +277,12 @@ fn opening_the_client_to_sign_in_refuses_like_a_switch() {
     let adapter = PlatformAdapter::shipped("riot").unwrap();
     let task = PlatformTask::RiotOpenClient {
         profile_id: "riot-2".to_string(),
+        confirm: Box::new(ConfirmRequest {
+            title: Text::key("session.reconnectAction"),
+            message: Text::key("session.reconnectRiot"),
+            confirm_label: None,
+            on_confirm: PlatformTask::SteamClearBrowserCache,
+        }),
     };
     for (error, toast) in [
         (
@@ -291,8 +300,19 @@ fn opening_the_client_to_sign_in_refuses_like_a_switch() {
     ] {
         backend.push("riot_open_client", Err(error));
         let outcome = adapter.run_task(&task, &backend, &settings());
-        assert_eq!(outcome.effects, vec![TaskEffect::Toast(toast)], "{error}");
+        // The launch can fail with the profile already current: the list says
+        // what is, and no dialog asks to sign in.
+        assert_eq!(
+            outcome.effects,
+            vec![TaskEffect::RefreshAccounts, TaskEffect::Toast(toast)],
+            "{error}"
+        );
     }
+
+    // Behind the PIN there is nothing to reload, and the lock screen is up.
+    backend.push("riot_open_client", Err(PIN_LOCKED_MESSAGE));
+    let outcome = adapter.run_task(&task, &backend, &settings());
+    assert_eq!(outcome.effects, vec![]);
 }
 
 #[test]

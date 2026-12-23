@@ -36,12 +36,6 @@ pub enum MenuCommand {
     Copy { value: String, label: Text },
     /// Ask for confirmation; on confirm, run the task as a safe action.
     Confirm(Box<ConfirmRequest>),
-    /// Open Riot Client on its login screen for the profile, and wait for the
-    /// user to finish signing in.
-    RiotReconnect {
-        profile_id: String,
-        confirm: Box<ConfirmRequest>,
-    },
     /// Quick Login restricted to an existing account.
     RobloxReconnect(String),
     /// Open the input dialog (rename).
@@ -131,8 +125,12 @@ pub enum PlatformTask {
         game_name: String,
     },
     /// Open the client to sign in to the profile, then a reload: another
-    /// account in place is saved first and the profile becomes current.
-    RiotOpenClient { profile_id: String },
+    /// account in place is saved first and the profile becomes current. Once
+    /// the client is open, `confirm` waits for the user to finish signing in.
+    RiotOpenClient {
+        profile_id: String,
+        confirm: Box<ConfirmRequest>,
+    },
     /// Capture the Riot session, its toast and a reload.
     RiotCapture {
         profile_id: String,

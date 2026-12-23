@@ -500,7 +500,7 @@ impl PlatformAdapter {
                 if state.riot_sessions.is_expired(id)
                     || state.session_marks.state(id) == Some(SessionState::Expired) =>
             {
-                MenuCommand::RiotReconnect {
+                MenuCommand::Task(PlatformTask::RiotOpenClient {
                     profile_id: id.clone(),
                     confirm: prompt(
                         "session.reconnectRiot",
@@ -511,7 +511,7 @@ impl PlatformAdapter {
                             verified_only: true,
                         },
                     ),
-                }
+                })
             }
             AdapterKind::Steam => {
                 let message = match state.session_marks.state(id)? {
@@ -677,8 +677,15 @@ impl PlatformAdapter {
                 )));
                 Ok(())
             }
-            PlatformTask::RiotOpenClient { profile_id } => {
+            PlatformTask::RiotOpenClient {
+                profile_id,
+                confirm,
+            } => {
                 if let Err(error) = backend.riot_open_client(profile_id) {
+                    // The profile can be current already when the launch fails.
+                    if !error.is_pin_locked() {
+                        outcome.push(TaskEffect::RefreshAccounts);
+                    }
                     // It closes the client like a switch, and is refused like one.
                     let Some(toast) = riot::switch_error_toast(&error.message) else {
                         return Err(error);
@@ -687,6 +694,7 @@ impl PlatformAdapter {
                     return Ok(());
                 }
                 outcome.push(TaskEffect::RefreshAccounts);
+                outcome.push(TaskEffect::OpenConfirm(confirm.clone()));
                 Ok(())
             }
             PlatformTask::RiotCapture {

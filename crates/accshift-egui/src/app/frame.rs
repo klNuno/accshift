@@ -152,6 +152,8 @@ impl AppModel {
             .bulk
             .is_open()
             .then(|| b.bulk.selected_ids().iter().cloned().collect());
+        let menu_switch = self.menu_switch.as_ref();
+        b.accounts.busy_account = menu_switch.and_then(|switch| switch.account_id.clone());
     }
 
     /// One frame of the accounts: loads, switches, the add flow and avatar
