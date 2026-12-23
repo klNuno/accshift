@@ -409,7 +409,7 @@ fn live_tokens(app: &dyn AppContext) -> Result<HashSet<String>, String> {
             for entry in entries {
                 let entry = entry.map_err(|e| e.to_string())?;
                 let kind = entry.file_type().map_err(|e| e.to_string())?;
-                if kind.is_symlink() || crate::fs_utils::is_reparse_point(&entry) {
+                if kind.is_symlink() {
                     return Err(
                         "Linked platform directory prevents a complete keyring sweep".into(),
                     );
@@ -441,7 +441,7 @@ fn collect_tokens(dir: &Path, out: &mut HashSet<String>) -> Result<(), String> {
         let file_type = entry
             .file_type()
             .map_err(|e| format!("file={} error={e}", path.display()))?;
-        if file_type.is_symlink() || crate::fs_utils::is_reparse_point(&entry) {
+        if file_type.is_symlink() {
             return Err("Linked snapshot entry prevents a complete keyring sweep".into());
         }
         if file_type.is_dir() {

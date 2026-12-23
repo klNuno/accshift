@@ -248,6 +248,66 @@ fn dir_copy_recurses_and_skips_ignored_names_case_insensitively() {
     assert!(!dest.join("nested").join("lockfile").exists());
 }
 
+// A session file OneDrive kept online was left out without a word, and the
+// smaller copy replaced a whole one.
+#[cfg(windows)]
+#[test]
+fn a_file_a_cloud_drive_manages_stops_a_copy_instead_of_leaving_it() {
+    for folder in [false, true] {
+        let dir = scratch_dir("cloud-entry");
+        let source = dir.join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("keep.txt"), b"keep").unwrap();
+        let managed = source.join("managed");
+        if folder {
+            fs::create_dir(&managed).unwrap();
+        } else {
+            fs::write(&managed, b"session").unwrap();
+        }
+        crate::test_fs::tag_like_a_cloud_drive(&managed);
+        let kind = fs::read_dir(&source)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name() == "managed")
+            .unwrap()
+            .file_type()
+            .unwrap();
+        assert!(!kind.is_symlink());
+        assert_eq!(kind.is_dir(), folder);
+
+        let options = || DirCopyOptions {
+            ignored_names: &[],
+            follow_symlinks: false,
+        };
+        assert!(encrypted_copy_dir(&source, &dir.join("encrypted"), options()).is_err());
+        assert!(decrypted_copy_dir(&source, &dir.join("decrypted"), options()).is_err());
+        assert!(crate::fs_utils::copy_dir_recursive(&source, &dir.join("plain"), &[]).is_err());
+    }
+}
+
+#[test]
+fn a_copy_leaves_a_linked_folder_out() {
+    let dir = scratch_dir("linked-entry");
+    let elsewhere = dir.join("elsewhere");
+    let source = dir.join("src");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::create_dir_all(&source).unwrap();
+    fs::write(elsewhere.join("other.txt"), b"other").unwrap();
+    fs::write(source.join("keep.txt"), b"keep").unwrap();
+    crate::test_fs::link_folder(&source.join("link"), &elsewhere);
+
+    let options = DirCopyOptions {
+        ignored_names: &[],
+        follow_symlinks: false,
+    };
+    decrypted_copy_dir(&source, &dir.join("decrypted"), options).unwrap();
+    crate::fs_utils::copy_dir_recursive(&source, &dir.join("plain"), &[]).unwrap();
+    for copy in ["decrypted", "plain"] {
+        assert!(dir.join(copy).join("keep.txt").exists());
+        assert!(!dir.join(copy).join("link").exists(), "{copy}");
+    }
+}
+
 #[test]
 fn upgrade_skips_files_that_already_carry_the_header() {
     // Idempotency is what lets the pass run on every launch without a

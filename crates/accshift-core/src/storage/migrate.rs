@@ -39,7 +39,7 @@ pub fn purge_migrated_snapshot_backups(
             continue;
         }
         let path = entry.path();
-        let result = if crate::fs_utils::is_reparse_point(&entry) || path.is_file() {
+        let result = if crate::fs_utils::is_link(&entry) || path.is_file() {
             fs::remove_file(&path)
         } else {
             fs::remove_dir_all(&path)
