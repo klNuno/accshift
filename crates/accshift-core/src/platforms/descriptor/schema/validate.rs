@@ -346,10 +346,35 @@ impl OsProfile {
                     "expected a file no `state.files` item takes whole",
                 ));
             }
+            let taken = |folder: &PathTemplate| {
+                let mut places = item.live.candidates().iter();
+                places.any(|place| may_hold(folder, place))
+            };
+            let mut folders = self.state.directories.iter().map(|dir| &dir.live);
+            if folders.any(|dir| dir.candidates().iter().any(taken))
+                || self.state.caches.iter().any(taken)
+            {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.live"),
+                    "expected a file outside the folders of `state.directories` and `state.caches`: they are replaced or emptied whole",
+                ));
+            }
             // Two items may share a file, to give their members other flags.
-            let earlier = self.state.json_members[..index]
+            // The second one looks for what the first one prepared.
+            let earlier = &self.state.json_members[..index];
+            if let Some(other) = earlier.iter().position(|other| {
+                other.live != item.live && may_be_one_file(&other.live, &item.live)
+            }) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.live"),
+                    format!("expected the exact text of the `live` of `state.jsonMembers[{other}]`, which may be the same file"),
+                ));
+            }
+            let earlier = earlier
                 .iter()
-                .filter(|other| may_be_one_file(&other.live, &item.live))
+                .filter(|other| other.live == item.live)
                 .flat_map(|other| &other.members);
             for (position, name) in item.members.iter().enumerate() {
                 if item.members[..position].contains(name) || earlier.clone().any(|n| n == name) {

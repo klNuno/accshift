@@ -293,6 +293,10 @@ time at each switch. `jsonMembers` captures the members you name and nothing els
 - A live file that is not a JSON object in UTF-8 stops a capture, a switch or an add
   before any part of the session changes.
 - A file is either in `files` or in `jsonMembers`, and a member of it in one item only.
+- Two items of the same file write its `live` with exactly the same text.
+- The file is outside the folders of `directories` and `caches`, which are replaced or
+  emptied whole. When two paths of the state turn out to lead to one place on a PC, the
+  operation stops before any part of the session changes.
 
 ### `close` and `launch`
 

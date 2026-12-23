@@ -365,6 +365,14 @@ pub(super) fn validate_spec_in_file_roots(
     Ok(())
 }
 
+/// Whether `path` is written as `folder` or as something in it.
+pub(super) fn may_hold(folder: &PathTemplate, path: &PathTemplate) -> bool {
+    let folder = normalise_template_text(folder.as_str());
+    normalise_template_text(path.as_str())
+        .strip_prefix(folder.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Whether two locations have a candidate in common.
 pub(super) fn may_be_one_file(one: &PathSpec, other: &PathSpec) -> bool {
     one.candidates().iter().any(|a| {

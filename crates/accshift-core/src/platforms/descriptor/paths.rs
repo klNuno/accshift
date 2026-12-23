@@ -285,6 +285,24 @@ pub(super) fn path_starts_with(candidate: &Path, root: &Path) -> bool {
     true
 }
 
+/// Whether `path` is `folder` or in it, as they are written or past their
+/// links.
+pub(super) fn is_inside(path: &Path, folder: &Path) -> bool {
+    path_starts_with(&lexically_normalise(path), &lexically_normalise(folder))
+        || path_starts_with(&past_links(path), &past_links(folder))
+}
+
+/// The real place of `path`, for as much of it as exists.
+fn past_links(path: &Path) -> PathBuf {
+    let path = lexically_normalise(path);
+    path.ancestors()
+        .find_map(|there| {
+            let real = std::fs::canonicalize(there).ok()?;
+            Some(real.join(path.strip_prefix(there).ok()?))
+        })
+        .unwrap_or(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -253,6 +253,7 @@ impl DescriptorService {
         // Everything that already exists, so the flow can tell the account the
         // user is about to add from the ones that were there before.
         let runtime = self.runtime(app)?;
+        runtime.check_json_files()?;
         let stored: HashSet<String> = config_bridge::accounts(app, &self.descriptor.id)
             .iter()
             .map(|account| self.normalise_id(&account.account_id))

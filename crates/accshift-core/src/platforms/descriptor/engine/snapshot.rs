@@ -48,6 +48,7 @@ impl DescriptorService {
         account_id: &str,
         replaces_previous: bool,
     ) -> Result<(), String> {
+        runtime.check_json_files()?;
         let cache_dir = self.snapshot_root(app, account_id)?;
         snapshot_crypto::replace_dir_with(&cache_dir, |staged| {
             fs::create_dir_all(staged)
@@ -231,6 +232,7 @@ impl DescriptorService {
         source: Option<&Path>,
         swapped: Option<&Path>,
     ) -> Result<(), String> {
+        runtime.check_json_files()?;
         let mut staging = self.staging_paths(app, runtime)?;
         staging.extend(swapped.map(staging_path));
         // A swap alone leaves the live session to the launcher, which may run.

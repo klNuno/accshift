@@ -31,6 +31,10 @@ impl DescriptorService {
             ));
         }
 
+        if let Err(error) = runtime.check_json_files() {
+            plan.warn(error);
+        }
+
         match self.current_account_id(app) {
             Some(current) => {
                 let current_dir = self.snapshot_root(app, &current)?;

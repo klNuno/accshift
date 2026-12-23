@@ -320,3 +320,124 @@ fn a_member_belongs_to_one_item_and_its_file_to_no_other_kind() {
     let error = error.unwrap_err();
     assert!(error.problem.contains("unknown field `member`"), "{error}");
 }
+
+/// `path` as a descriptor writes it.
+fn slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+// Regression: the second item missed what the first one had prepared for the
+// same file. The live file became a mix of two accounts, and so did its copy.
+#[test]
+fn two_items_of_one_file_write_its_place_the_same_way() {
+    let live = std::env::temp_dir().join("accshift-members-schema");
+    let error = descriptor(&live, |profile| {
+        let other = format!("{}/Config.json", slashes(&live));
+        profile["state"]["jsonMembers"][1]["live"] = other.into();
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.field,
+        format!("os.{}.state.jsonMembers[1].live", os_key())
+    );
+    assert!(error.problem.contains("jsonMembers[0]"), "{error}");
+}
+
+#[test]
+fn a_file_a_folder_of_the_state_holds_is_refused() {
+    let live = std::env::temp_dir()
+        .join("accshift-members-schema")
+        .join("live");
+    let at = slashes(&live);
+    let folder = |live: Value| serde_json::json!([{ "live": live, "snapshot": "store" }]);
+    for (list, taken) in [
+        ("directories", folder(at.clone().into())),
+        (
+            "directories",
+            folder(serde_json::json!([
+                format!("{at}/a"),
+                format!("{at}/CONFIG.json")
+            ])),
+        ),
+        ("caches", serde_json::json!([format!("{at}/")])),
+    ] {
+        let refused = descriptor(&live, |profile| {
+            profile["roots"]["files"] = serde_json::json!([slashes(live.parent().unwrap())]);
+            profile["state"][list] = taken.clone();
+        });
+        let error = refused.expect_err(list);
+        assert_eq!(
+            error.field,
+            format!("os.{}.state.jsonMembers[0].live", os_key()),
+            "{error}"
+        );
+    }
+}
+
+/// Leads to the live folder, which nothing in the text of a descriptor says.
+const VARIABLE: &str = if cfg!(windows) {
+    "LOCALAPPDATA"
+} else {
+    "HOME"
+};
+
+#[test]
+fn one_file_reached_through_two_variables_stops_everything_before_a_change() {
+    let _serial = config_guard();
+    for what in ["jsonMembers", "files", "directories", "caches"] {
+        let mut pc = pc("members-variables", |profile| {
+            let live = PathBuf::from(profile["roots"]["files"][0].as_str().unwrap());
+            let above = live.parent().unwrap();
+            let name = above.file_name().unwrap().to_string_lossy();
+            let root = format!("${{{VARIABLE}}}/{name}");
+            // Windows does not tell letter cases apart.
+            let file = if cfg!(windows) {
+                "CONFIG.json"
+            } else {
+                "config.json"
+            };
+            let state = &mut profile["state"];
+            match what {
+                "jsonMembers" => state[what][1]["live"] = format!("{root}/live/{file}").into(),
+                "files" => state[what][0]["live"] = format!("{root}/live/{file}").into(),
+                "directories" => state[what][0]["live"] = format!("{root}/live").into(),
+                _ => state[what] = serde_json::json!([format!("{root}/live")]),
+            }
+            profile["roots"]["files"] = serde_json::json!([slashes(above), root]);
+        });
+        let above = pc.root.parent().unwrap().to_string_lossy().into_owned();
+        let replaced = service(&pc.root);
+        pc.service =
+            std::mem::replace(&mut pc.service, replaced).with_environment([(VARIABLE, above)]);
+
+        // Captured before the descriptor went wrong.
+        let right = descriptor(&pc.root.join("live"), |_| {}).unwrap();
+        pc.sign_in(1, "aaaa1111");
+        DescriptorService::new(right, DescriptorOrigin::Embedded)
+            .save_snapshot(&pc.ctx, "aaaa1111")
+            .unwrap();
+        pc.sign_in(7, "bbbb2222");
+        config_bridge::set_current_account(&pc.ctx, "gog", "bbbb2222").unwrap();
+
+        let said = format!("`state.{what}`");
+        let plan = pc.service.plan_switch(&pc.ctx, "aaaa1111").unwrap();
+        assert!(plan.warnings.iter().any(|w| w.contains(&said)), "{what}");
+        for (asked, result) in [
+            ("capture", pc.capture("bbbb2222")),
+            ("restore", pc.service.restore_snapshot(&pc.ctx, "aaaa1111")),
+            ("add", begin(&pc.service, &pc.ctx).map(|_| ())),
+        ] {
+            let error = result.expect_err(&format!("{what}, {asked}"));
+            assert!(error.contains(&said), "{what}, {asked}: {error}");
+        }
+        assert_eq!(pc.live(), settings(7, &session_of("bbbb2222")), "{what}");
+        assert_eq!(pc.extra().as_deref(), Some("bbbb2222"), "{what}");
+        assert_eq!(pc.names(), WHOLE, "{what}");
+        assert!(!pc.snapshot("bbbb2222", "").exists(), "{what}");
+        assert_eq!(
+            config_bridge::current_account(&pc.ctx, "gog").as_deref(),
+            Some("bbbb2222"),
+            "{what}"
+        );
+    }
+}

@@ -37,7 +37,7 @@ use crate::{AppContext, AppCtx};
 use super::config_bridge;
 use super::cred::{self, Credential};
 use super::hooks::{self, HookContext, HookIdentity};
-use super::paths::{lexically_normalise, path_starts_with, PathResolver, Sandbox};
+use super::paths::{is_inside, lexically_normalise, path_starts_with, PathResolver, Sandbox};
 use super::plan::{DryRunPlan, PlanAction, PlanStep, PlanTargetKind};
 use super::reg;
 use super::schema::{
@@ -347,6 +347,45 @@ impl Runtime<'_> {
         let resolved = self.resolver.resolve(template)?;
         self.sandbox.ensure_allowed(&resolved)?;
         Ok(resolved)
+    }
+
+    /// Refuses a file of `jsonMembers` that something else in the state also
+    /// takes. The validation compares the paths as they are written, and two
+    /// variables may lead to one place.
+    fn check_json_files(&self) -> Result<(), String> {
+        let state = &self.profile.state;
+        for (index, item) in state.json_members.iter().enumerate() {
+            let live = self.spec_path(&item.live)?;
+            let is_live = |other: &Path| is_inside(&live, other) && is_inside(other, &live);
+            let mut taken_by = None;
+            for other in &state.json_members[..index] {
+                if other.live != item.live && is_live(&self.spec_path(&other.live)?) {
+                    taken_by = Some("another path of `state.jsonMembers`");
+                }
+            }
+            for file in &state.files {
+                if is_live(&self.spec_path(&file.live)?) {
+                    taken_by = Some("`state.files`");
+                }
+            }
+            for dir in &state.directories {
+                if is_inside(&live, &self.spec_path(&dir.live)?) {
+                    taken_by = Some("a folder of `state.directories`");
+                }
+            }
+            for cache in &state.caches {
+                if self.path(cache).is_ok_and(|cache| is_inside(&live, &cache)) {
+                    taken_by = Some("a folder of `state.caches`");
+                }
+            }
+            if let Some(taken_by) = taken_by {
+                return Err(format!(
+                    "Refused to touch {}: {taken_by} takes it too",
+                    live.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The candidate that exists, or the first one that resolves.
