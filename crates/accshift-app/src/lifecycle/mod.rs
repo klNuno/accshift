@@ -30,6 +30,6 @@ use std::time::Duration;
 
 /// The first update check starts this long after the window opens.
 pub const UPDATE_CHECK_DELAY: Duration = Duration::from_millis(3500);
-/// On close, the window geometry save gets this long before the process
-/// goes on without it.
+/// On close, the window geometry save gets this long past its wait for a
+/// running operation before the process goes on without it.
 pub const GEOMETRY_SAVE_WAIT: Duration = Duration::from_secs(5);
