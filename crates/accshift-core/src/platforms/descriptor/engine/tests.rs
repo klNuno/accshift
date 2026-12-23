@@ -1151,6 +1151,41 @@ fn accounts_added_outside_the_app_are_discovered_and_stay_forgotten_once_forgott
     let _ = fs::remove_dir_all(&root);
 }
 
+// The log still names the account that left: a folder is the first sign.
+#[cfg(windows)]
+#[test]
+fn an_account_the_log_does_not_name_yet_is_added_from_its_folder() {
+    let _config = config_guard();
+    let root = scratch("discovery-add");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let json = log_fixture(&live).replace(
+        r#""setup": {"#,
+        r#""setup": { "trigger": [{ "kind": "newIdentity" }],"#,
+    );
+    let descriptor = Descriptor::parse("test", &json).unwrap();
+    let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+    fs::create_dir_all(live.join("logs")).unwrap();
+    fs::write(
+        live.join("logs").join("launcher_log.txt"),
+        format!("AccountStartupUser.cpp User: {UUID_ONE}\n"),
+    )
+    .unwrap();
+    fs::write(live.join("user.dat"), b"one").unwrap();
+
+    let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    fs::create_dir_all(live.join("savegames").join(UUID_TWO)).unwrap();
+    fs::write(live.join("user.dat"), b"two").unwrap();
+    let status = service
+        .get_setup_status(ctx.clone(), &started.setup_id)
+        .unwrap();
+    assert_eq!(
+        (status.state.as_str(), status.account_id.as_str()),
+        ("ready", UUID_TWO)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 // Regression: only the profiles that ask for the blocklist read it back, while
 // every one that has to remember a forgotten account writes to it.
 #[test]

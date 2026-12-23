@@ -328,16 +328,23 @@ impl DescriptorService {
         // When this flow cleared what the id is read from, an account listed
         // with nothing to restore was signed in to since.
         let cleared = add_clears_identity(runtime.profile);
-        let found = self.read_identity_detail(&runtime).filter(|found| {
+        let live = self.read_identity_detail(&runtime);
+        // What was cleared names the live session, and a folder may be left by
+        // another sign-in. A log may still name the account that left.
+        let session_named = cleared && live.is_some();
+        let found = live.filter(|found| {
             job.listed_under_another_id.as_ref() != Some(&found.id)
                 && (!job.known_account_ids.contains(&found.id)
                     || cleared && !self.snapshot_has_content(app, &found.id))
         });
-        let new_identity = found.as_ref().map(|found| found.id.clone()).or_else(|| {
-            self.discovered_ids(&runtime, &config::load_config(app))
+        let new_identity = match &found {
+            Some(found) => Some(found.id.clone()),
+            None if session_named => None,
+            None => self
+                .discovered_ids(&runtime, &config::load_config(app))
                 .into_iter()
-                .find(|id| !job.known_account_ids.contains(id))
-        });
+                .find(|id| !job.known_account_ids.contains(id)),
+        };
         let input = ConditionInput {
             new_identity: new_identity.as_deref(),
             started_at: Some(job.started_at),
