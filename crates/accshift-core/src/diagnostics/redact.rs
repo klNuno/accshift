@@ -49,8 +49,8 @@ pub fn sanitize_log_text(value: &str) -> String {
         sanitized = replace_case_insensitive(&sanitized, &path, placeholder);
     }
 
-    redact_steam_ids(&redact_unix_home_dirs(&redact_windows_user_dirs(
-        &sanitized,
+    redact_steam_userdata_dirs(&redact_steam_ids(&redact_unix_home_dirs(
+        &redact_windows_user_dirs(&sanitized),
     )))
 }
 
@@ -179,6 +179,29 @@ fn redact_steam_ids(value: &str) -> String {
             copied = i;
         } else {
             i += 1;
+        }
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
+/// Replace the account id Steam names a `userdata/<id>` folder after: adding
+/// a constant to it gives the SteamID64 back.
+fn redact_steam_userdata_dirs(value: &str) -> String {
+    const PLACEHOLDER: &str = "<steamid>";
+    const FOLDER: &str = "userdata";
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(found) = value[i..].find(FOLDER) {
+        let name = i + found + FOLDER.len();
+        let id = skip_bytes(bytes, name, |b| matches!(b, b'/' | b'\\'));
+        i = skip_bytes(bytes, id, |b| b.is_ascii_digit());
+        if id > name && i > id {
+            out.push_str(&value[copied..id]);
+            out.push_str(PLACEHOLDER);
+            copied = i;
         }
     }
     out.push_str(&value[copied..]);

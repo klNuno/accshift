@@ -406,6 +406,30 @@ fn sanitize_log_text_scrubs_xdg_dirs() {
     );
 }
 
+// The 32-bit id Steam names the folder after gives the SteamID64 back.
+#[test]
+fn a_steam_userdata_folder_is_redacted() {
+    for (input, expected) in [
+        (
+            r"Could not replace D:\Steam\userdata\12345678\730\local\a.cfg: denied",
+            r"Could not replace D:\Steam\userdata\<steamid>\730\local\a.cfg: denied",
+        ),
+        (
+            r"D:\\Steam\\userdata\\12345678\\730",
+            r"D:\\Steam\\userdata\\<steamid>\\730",
+        ),
+        (
+            "/srv/Steam/userdata/12345678",
+            "/srv/Steam/userdata/<steamid>",
+        ),
+        ("userdata/anonymous/7", "userdata/anonymous/7"),
+        ("userdata 12345678 é", "userdata 12345678 é"),
+        ("userdata/", "userdata/"),
+    ] {
+        assert_eq!(sanitize_log_text(input), expected);
+    }
+}
+
 // The whole point of the structured layer: `fields` is data, not prose,
 // so nothing in it may escape the scrub the message string already got.
 #[test]
