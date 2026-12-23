@@ -270,8 +270,7 @@ only an old capture is asked to sign in once, and each capture is kept in case t
 user goes back. A `successor` cannot have one of its own.
 
 The user's path override may date from the old launcher, whose binary can still be
-there. For the new one it comes first only when it leads to a place its `executable`
-lists, and last otherwise.
+there. For the new one it counts only when it leads to a place its `executable` lists.
 
 A launcher that updates itself is gone for a moment, and the other one then looks
 installed. An operation that sees the launcher change stops before it replaces the

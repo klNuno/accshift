@@ -881,17 +881,13 @@ fn test_identifier(tag: &str) -> String {
 #[test]
 fn a_second_instance_forwards_its_arguments_to_the_first() {
     use accshift_app::lifecycle::single_instance::SecondInstance;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
 
     let identifier = test_identifier("inproc");
-    let woken = Arc::new(AtomicUsize::new(0));
-    let wake = {
-        let woken = woken.clone();
-        Arc::new(move || {
-            woken.fetch_add(1, Ordering::SeqCst);
-        })
-    };
+    let (woke, wakes) = mpsc::channel();
+    let wake = Arc::new(move || {
+        let _ = woke.send(());
+    });
     let first =
         match single_instance::acquire(&identifier, &["first.exe".into()], "C:\\one", Some(wake)) {
             Launch::Primary(service) => service,
@@ -914,7 +910,11 @@ fn a_second_instance_forwards_its_arguments_to_the_first() {
             cwd: "C:\\two".into()
         }
     );
-    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    // The wake follows the launch, from the listening thread.
+    wakes
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a wake after the launch");
+    assert!(wakes.try_recv().is_err(), "woken twice for one launch");
     assert!(first.try_recv().is_none());
 
     // Releasing it (the plugin's `destroy`) lets a new primary start.

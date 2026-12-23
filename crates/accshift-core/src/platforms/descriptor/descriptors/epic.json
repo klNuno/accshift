@@ -157,7 +157,8 @@
               "live": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/auth.json",
               "snapshot": "auth.json",
               "clearOnSetup": true,
-              "snapshotMarker": true
+              "snapshotMarker": true,
+              "clearSnapshotWhenSourceMissing": false
             },
             {
               "live": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/access-token-prod.dpapi",
