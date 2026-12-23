@@ -132,6 +132,11 @@ fn log_switch_requested(
     );
 }
 
+/// The Steam client runs now.
+pub fn is_running() -> bool {
+    accounts::is_steam_running()
+}
+
 /// Last sign-in time (Unix s) of each Steam id in `loginusers.vdf`. No Steam
 /// install or an unreadable file reads as none.
 pub fn steam_sign_in_times(app_handle: AppCtx) -> std::collections::BTreeMap<String, u64> {

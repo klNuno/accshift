@@ -764,7 +764,7 @@
   "bulkEdit.unchanged": "保持不变",
   "bulkEdit.addLaunchOption": "添加",
   "bulkEdit.selectGame": "选择游戏...",
-  "bulkEdit.activeAccountWarning": "当前使用中的账号也被选中。更改将在下次 Steam 重启后生效。",
+  "bulkEdit.steamCloses": "将关闭 Steam 以应用更改。",
   "bulkEdit.toastSuccess": "批量编辑：{count} 个成功",
   "bulkEdit.toastPartial": "批量编辑：{succeeded} 个成功，{failed} 个失败",
   "bulkEdit.toastFailed": "批量编辑失败",

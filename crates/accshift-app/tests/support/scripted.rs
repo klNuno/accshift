@@ -555,6 +555,13 @@ impl Backend for Scripted {
         }
         self.inner.steam_clear_browser_cache()
     }
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        self.record("steam_is_running", String::new());
+        if let Some(answer) = self.next("steam_is_running") {
+            return answer;
+        }
+        self.inner.steam_is_running()
+    }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         self.record("steam_bulk_edit", format!("{:?}", (&request,)));
         if let Some(answer) = self.next("steam_bulk_edit") {

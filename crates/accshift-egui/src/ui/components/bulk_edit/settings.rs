@@ -139,9 +139,10 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
         } else {
             ROW_GAP + list_h
         };
-    let warning = t(locale, "bulkEdit.activeAccountWarning");
+    let warns = bar.steam_running();
+    let warning = t(locale, "bulkEdit.steamCloses");
     let warning_text_w = inner - 2.0 * bw - 20.0;
-    let warning_h = if props.active_selected {
+    let warning_h = if warns {
         text_height(&ctx, &warning, &warning_style, warning_text_w) + 12.0 + 2.0 * bw
     } else {
         0.0
@@ -150,11 +151,7 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
         + BODY_GAP
         + BODY_GAP
         + launch_h
-        + if props.active_selected {
-            BODY_GAP + warning_h
-        } else {
-            0.0
-        };
+        + if warns { BODY_GAP + warning_h } else { 0.0 };
     let secondary = Btn::action(400);
     let primary = Btn::action(600);
     let action_h = secondary.height(&ctx, bw);
@@ -336,7 +333,7 @@ pub fn settings(ui: &mut Ui, props: &BulkProps) -> Vec<BulkEvent> {
         }
 
         // `.warning`.
-        if props.active_selected {
+        if warns {
             y += BODY_GAP;
             let r = Rect::from_min_max(pos2(x0, y), pos2(x1, y + warning_h));
             BoxStyle {

@@ -764,7 +764,7 @@
   "bulkEdit.unchanged": "Sin cambios",
   "bulkEdit.addLaunchOption": "Añadir",
   "bulkEdit.selectGame": "Selecciona un juego...",
-  "bulkEdit.activeAccountWarning": "La cuenta activa está seleccionada. Los cambios se aplicarán al reiniciar Steam.",
+  "bulkEdit.steamCloses": "Steam se cerrará para aplicar los cambios.",
   "bulkEdit.toastSuccess": "Edición masiva: {count} con éxito",
   "bulkEdit.toastPartial": "Edición masiva: {succeeded} con éxito, {failed} con error",
   "bulkEdit.toastFailed": "Falló la edición masiva",

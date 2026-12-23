@@ -19,6 +19,7 @@ mod palette;
 mod pump;
 mod real_unreadable;
 mod shortcuts;
+mod steam_close;
 mod updates;
 mod zoom;
 

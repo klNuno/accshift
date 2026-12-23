@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use accshift_app::actions::card_actions;
-use accshift_app::bulk_edit::BulkEditBar;
+use accshift_app::bulk_edit::{BulkEditBar, BulkEditOutcome};
 use accshift_app::folders::ItemKind;
 use egui::{Context, Event, Pos2, Rect};
 
@@ -47,7 +47,19 @@ impl AppModel {
             return;
         };
         for outcome in b.bulk.poll() {
-            self.toasts.push(outcome.toast(), Instant::now());
+            match outcome {
+                BulkEditOutcome::Applied {
+                    reopen: Some(ref account),
+                    ..
+                } => self.recovery_toast(
+                    outcome.toast(),
+                    "session.openSteam",
+                    format!("switch:steam:{account}"),
+                ),
+                _ => {
+                    self.toasts.push(outcome.toast(), Instant::now());
+                }
+            }
         }
     }
 
@@ -139,7 +151,10 @@ impl AppModel {
             }
             BulkEvent::Close => b.bulk.close(),
             BulkEvent::Next => b.bulk.go_to_settings(&self.jobs),
-            BulkEvent::Apply => b.bulk.apply(&self.jobs),
+            BulkEvent::Apply => {
+                let current = b.accounts.loading.loader.current_account_id();
+                b.bulk.apply(&self.jobs, current);
+            }
             BulkEvent::Escape => b.bulk.escape(),
             event => {
                 if let Some(bar) = b.bulk.bar_mut() {

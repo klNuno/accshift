@@ -44,13 +44,18 @@ struct Paint {
     start_id: Option<String>,
 }
 
-type ApplyJob = Pending<BackendResult<BulkEditResult>>;
+/// The result, and whether Steam ran just before and had to close.
+type ApplyJob = Pending<(BackendResult<BulkEditResult>, Option<String>)>;
 
 /// A bulk edit job that ended, as [`BulkEdit::poll`] reports it.
 #[derive(Debug)]
 pub enum BulkEditOutcome {
     /// An apply ended: its result, or the error as one `all` failure.
-    Applied(BulkEditResult),
+    Applied {
+        result: BulkEditResult,
+        /// The account to open Steam on again, when the edit closed it.
+        reopen: Option<String>,
+    },
     Copied(BulkEditResult),
     /// The games of the launch option picker could not be read.
     GamesFailed(String),
@@ -81,7 +86,7 @@ impl BulkEditOutcome {
                     Toast::new(Text::key("bulkEdit.copyFailed"), ToastKind::Error)
                 }
             }
-            BulkEditOutcome::Applied(result) => {
+            BulkEditOutcome::Applied { result, .. } => {
                 crate::actions::dialogs::bulk_edit_result_toast(&PlatformBulkEditResult {
                     succeeded: result.succeeded as usize,
                     failed: result.failed.iter().map(|f| f.steam_id.clone()).collect(),
@@ -141,11 +146,6 @@ impl BulkEdit {
 
     pub fn bar_mut(&mut self) -> Option<&mut BulkEditBar> {
         self.bar.as_mut()
-    }
-
-    /// The account signed in on the platform is part of the selection.
-    pub fn active_account_selected(&self, current_account_id: Option<&str>) -> bool {
-        current_account_id.is_some_and(|id| !id.is_empty() && self.is_selected(id))
     }
 
     fn set_selected(&mut self, account_id: &str, selected: bool) {
@@ -313,10 +313,11 @@ impl BulkEdit {
     }
 
     /// The bar's "Apply": [`BulkEditBar::apply`] with the selection.
-    pub fn apply(&mut self, jobs: &Jobs) {
+    /// `current_account` is the one signed in, for Steam to open on again.
+    pub fn apply(&mut self, jobs: &Jobs, current_account: Option<&str>) {
         let selected = self.selected.clone();
         if let Some(bar) = self.bar.as_mut() {
-            bar.apply(jobs, &selected);
+            bar.apply(jobs, &selected, current_account);
         }
     }
 
@@ -359,7 +360,7 @@ impl BulkEdit {
                         }
                         bar.back();
                     }
-                    BulkEditOutcome::Applied(_) | BulkEditOutcome::Copied(_) => self.close(),
+                    BulkEditOutcome::Applied { .. } | BulkEditOutcome::Copied(_) => self.close(),
                     BulkEditOutcome::GamesFailed(_) => continue,
                 }
                 break;
@@ -473,6 +474,8 @@ pub struct BulkEditBar {
     /// The text of the launch option field.
     pub launch_option_input: String,
     apply_pending: Option<ApplyJob>,
+    steam_running: bool,
+    steam_running_pending: Option<Pending<BackendResult<bool>>>,
 }
 
 impl BulkEditBar {
@@ -501,13 +504,21 @@ impl BulkEditBar {
         &self.launch_option_edits
     }
 
+    /// Steam runs: applying the settings closes it.
+    pub fn steam_running(&self) -> bool {
+        self.steam_running
+    }
+
     /// An apply is in flight.
     pub fn applying(&self) -> bool {
         self.apply_pending.is_some()
     }
 
     pub fn is_busy(&self) -> bool {
-        self.games_loading() || self.copy.loading() || self.applying()
+        self.games_loading()
+            || self.copy.loading()
+            || self.applying()
+            || self.steam_running_pending.is_some()
     }
 
     /// `bulkEdit.selected { count }`, in the bar and the dialog header.
@@ -570,6 +581,7 @@ impl BulkEditBar {
     /// the launch option picker, once.
     pub fn go_to_settings(&mut self, jobs: &Jobs, first_selected: Option<String>) {
         self.step = BarStep::Settings;
+        self.steam_running_pending = Some(jobs.run(|backend| backend.steam_is_running()));
         if !self.games.is_empty() || self.games_pending.is_some() {
             return;
         }
@@ -657,7 +669,7 @@ impl BulkEditBar {
 
     /// Sends the edits for the selected accounts, unless one apply is
     /// already in flight.
-    pub fn apply(&mut self, jobs: &Jobs, selected_ids: &[String]) {
+    pub fn apply(&mut self, jobs: &Jobs, selected_ids: &[String], current_account: Option<&str>) {
         if selected_ids.is_empty() || self.apply_pending.is_some() {
             return;
         }
@@ -676,11 +688,20 @@ impl BulkEditBar {
                 return;
             }
             self.apply_pending =
-                Some(jobs.run(move |backend| backend.steam_copy_configs(&source, &game, &targets)));
+                Some(jobs.run(move |backend| {
+                    (backend.steam_copy_configs(&source, &game, &targets), None)
+                }));
             return;
         }
         let request = self.request(selected_ids);
-        self.apply_pending = Some(jobs.run(move |backend| steam_api::bulk_edit(backend, request)));
+        let account = current_account.map(str::to_string);
+        self.apply_pending = Some(jobs.run(move |backend| {
+            let running = backend.steam_is_running() == Ok(true);
+            let result = steam_api::bulk_edit(backend, request);
+            // An error is a Steam that did not close.
+            let reopen = account.filter(|_| running && result.is_ok());
+            (result, reopen)
+        }));
     }
 
     /// Escape: closes the color menu, else steps back. True when the mode
@@ -729,6 +750,16 @@ impl BulkEditBar {
                 outcomes.push(BulkEditOutcome::GamesFailed(error));
             }
         }
+        if let Some(pending) = self.steam_running_pending.as_mut() {
+            match pending.poll() {
+                Poll::Waiting => (),
+                Poll::Ready(running) => {
+                    self.steam_running = running == Ok(true);
+                    self.steam_running_pending = None;
+                }
+                Poll::Gone => self.steam_running_pending = None,
+            }
+        }
         if let Some(job) = self.apply_pending.as_mut() {
             if let Some(outcome) = apply_poll(job, self.step) {
                 self.apply_pending = None;
@@ -741,16 +772,16 @@ impl BulkEditBar {
 
 /// The apply result once its job ended, the error as one `all` failure.
 fn apply_poll(job: &mut ApplyJob, step: BarStep) -> Option<BulkEditOutcome> {
-    let result = match job.poll() {
+    let (result, reopen) = match job.poll() {
         Poll::Waiting => return None,
-        Poll::Ready(Ok(result)) => result,
-        Poll::Ready(Err(error)) => failed_everywhere(error.message),
-        Poll::Gone => failed_everywhere("Bulk edit stopped".to_string()),
+        Poll::Ready((Ok(result), reopen)) => (result, reopen),
+        Poll::Ready((Err(error), _)) => (failed_everywhere(error.message), None),
+        Poll::Gone => (failed_everywhere("Bulk edit stopped".to_string()), None),
     };
     Some(if step == BarStep::Copy {
         BulkEditOutcome::Copied(result)
     } else {
-        BulkEditOutcome::Applied(result)
+        BulkEditOutcome::Applied { result, reopen }
     })
 }
 

@@ -169,7 +169,9 @@ impl MockBackend {
 
     /// True when the scenario has an answer or a model for `command`.
     pub fn is_mocked(&self, command: &str) -> bool {
-        self.calls.contains_key(command) || self.skipped.contains_key(command)
+        command == "steam_is_running"
+            || self.calls.contains_key(command)
+            || self.skipped.contains_key(command)
     }
 
     fn lock(&self) -> MutexGuard<'_, MockState> {

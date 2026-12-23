@@ -764,7 +764,7 @@
   "bulkEdit.unchanged": "Без изменений",
   "bulkEdit.addLaunchOption": "Добавить",
   "bulkEdit.selectGame": "Выберите игру...",
-  "bulkEdit.activeAccountWarning": "Выбран активный сейчас аккаунт. Изменения применятся при следующем запуске Steam.",
+  "bulkEdit.steamCloses": "Steam будет закрыт, чтобы применить изменения.",
   "bulkEdit.toastSuccess": "Массовое изменение: успешно {count}",
   "bulkEdit.toastPartial": "Массовое изменение: успешно {succeeded}, с ошибкой {failed}",
   "bulkEdit.toastFailed": "Массовое изменение не удалось",

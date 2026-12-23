@@ -764,7 +764,7 @@
   "bulkEdit.unchanged": "Unchanged",
   "bulkEdit.addLaunchOption": "Add",
   "bulkEdit.selectGame": "Select a game...",
-  "bulkEdit.activeAccountWarning": "The currently active account is selected. Changes will apply on next Steam restart.",
+  "bulkEdit.steamCloses": "Steam will close to apply the changes.",
   "bulkEdit.toastSuccess": "Bulk edit: {count} succeeded",
   "bulkEdit.toastPartial": "Bulk edit: {succeeded} succeeded, {failed} failed",
   "bulkEdit.toastFailed": "Bulk edit failed",

@@ -388,6 +388,9 @@ impl Backend for RealBackend {
     fn steam_clear_browser_cache(&self) -> BackendResult<()> {
         steam::clear_browser_cache(self)
     }
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        Ok(accshift_core::platforms::steam::is_running())
+    }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         steam::bulk_edit(self, request)
     }

@@ -322,6 +322,10 @@ impl Backend for MockBackend {
     fn steam_clear_browser_cache(&self) -> BackendResult<()> {
         self.call("steam_clear_browser_cache", json!({}))
     }
+    /// Steam runs while the scenario has an account signed in.
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        Ok(!self.current("steam").is_empty())
+    }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         let request = json!({
             "steamIds": request.steam_ids,

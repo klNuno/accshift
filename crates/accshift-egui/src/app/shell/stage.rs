@@ -259,7 +259,6 @@ impl Stage<'_> {
         let Some(bar) = bulk.bar().filter(|_| self.bulk_step == Some(step)) else {
             return;
         };
-        let current_account = self.accounts.loading.loader.current_account_id();
         let props = BulkProps {
             vars: &fv.vars,
             locale: fv.locale,
@@ -268,7 +267,6 @@ impl Stage<'_> {
             selected: bulk.selected_ids().len(),
             selected_ids: bulk.selected_ids(),
             accounts: self.accounts.loading.loader.accounts(),
-            active_selected: bulk.active_account_selected(current_account),
             accent_fg: fv.accent_fg,
             focus_visible: fv.focus_visible,
             dark: fv.dark,
