@@ -392,6 +392,7 @@
   "toast.steamFolderNotFound": "Steam folder was not found. Set it manually in Settings > Steam folder.",
   "toast.steamElevated": "Steam is running as admin. Enable 'Run Steam as admin' in Settings > Steam.",
   "toast.launcherStillRunning": "{launcher} is still running and could not be closed ({process}). Close it, then try again.",
+  "toast.unnamedSession": "{launcher}: Accshift cannot tell which account is signed in, so it cannot keep its session. Sign out there, then try again.",
   "toast.noRiotProfilesFound": "No Riot profiles yet. Click + to add one.",
   "toast.noBattleNetAccountsFound": "No Battle.net accounts found. Sign in to Battle.net at least once, then refresh.",
   "toast.noUbisoftAccountsFound": "No Ubisoft accounts found. Sign in to Ubisoft Connect at least once, then refresh.",

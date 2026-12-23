@@ -392,6 +392,7 @@
   "toast.steamFolderNotFound": "Dossier Steam introuvable. Configure-le manuellement dans Paramètres > Dossier Steam.",
   "toast.steamElevated": "Steam tourne en admin. Active 'Lancer Steam en admin' dans Paramètres > Steam.",
   "toast.launcherStillRunning": "{launcher} est encore ouvert et n'a pas pu être fermé ({process}). Ferme-le, puis réessaie.",
+  "toast.unnamedSession": "{launcher} : Accshift ne peut pas savoir quel compte est connecté, donc ne peut pas garder sa session. Déconnecte-toi là-bas, puis réessaie.",
   "toast.noRiotProfilesFound": "Aucun profil Riot pour l'instant. Clique sur + pour en ajouter un.",
   "toast.noBattleNetAccountsFound": "Aucun compte Battle.net trouvé. Connecte-toi à Battle.net au moins une fois puis rafraîchis.",
   "toast.noUbisoftAccountsFound": "Aucun compte Ubisoft trouvé. Connecte-toi à Ubisoft Connect au moins une fois puis rafraîchis.",

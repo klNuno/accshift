@@ -255,9 +255,16 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
     }
 }
 
-/// The toast for an operation that stopped because the launcher stayed open.
-pub fn still_running_toast(message: &str) -> Option<Text> {
-    still_running_text("toast.launcherStillRunning", message)
+/// The toast for an operation that stopped before it changed anything: the
+/// launcher stayed open, or nobody can say whose session it holds.
+pub fn stopped_toast(message: &str) -> Option<Text> {
+    still_running_text("toast.launcherStillRunning", message).or_else(|| {
+        let launcher = accshift_core::platforms::descriptor::unnamed_session(message)?;
+        Some(Text::with(
+            "toast.unnamedSession",
+            [("launcher", launcher.to_string())],
+        ))
+    })
 }
 
 /// `key` with the launcher and the processes the error names, `None` for any
@@ -280,7 +287,7 @@ mod tests {
 
     #[test]
     fn a_launcher_that_stayed_open_is_named_in_the_toast() {
-        let toast = still_running_toast(
+        let toast = stopped_toast(
             "GOG Galaxy is still running and could not be closed (GalaxyClient.exe). Close it, then try again.",
         )
         .unwrap();
@@ -291,6 +298,18 @@ mod tests {
                 [("launcher", "GOG Galaxy"), ("process", "GalaxyClient.exe")],
             )
         );
-        assert!(still_running_toast("Could not locate GOG Galaxy executable").is_none());
+        assert!(stopped_toast("Could not locate GOG Galaxy executable").is_none());
+    }
+
+    #[test]
+    fn a_session_nobody_can_name_has_its_own_toast() {
+        let toast = stopped_toast(
+            "Epic Games: could not tell which account is signed in, so its session cannot be kept. Sign out there, then try again.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with("toast.unnamedSession", [("launcher", "Epic Games")])
+        );
     }
 }
