@@ -132,6 +132,16 @@ fn log_switch_requested(
     );
 }
 
+/// The Steam client runs now.
+pub fn is_running() -> bool {
+    accounts::is_steam_running()
+}
+
+/// The game a refused switch or bulk edit names, read back from its message.
+pub fn running_game_name(message: &str) -> Option<&str> {
+    message.strip_prefix("A Steam game is running: ")
+}
+
 /// Last sign-in time (Unix s) of each Steam id in `loginusers.vdf`. No Steam
 /// install or an unreadable file reads as none.
 pub fn steam_sign_in_times(app_handle: AppCtx) -> std::collections::BTreeMap<String, u64> {
@@ -261,6 +271,7 @@ pub fn switch_account_and_launch_game(
     run_as_admin: bool,
     launch_options: String,
     shutdown_mode: String,
+    close_game: bool,
 ) -> Result<(), PlatformError> {
     validate_username(&username)?;
     if app_id.is_empty() || !app_id.chars().all(|c| c.is_ascii_digit()) {
@@ -304,14 +315,16 @@ pub fn switch_account_and_launch_game(
     }
 
     let force_kill = params.force_kill();
-    let result = accounts::switch_account_and_launch_game(
-        &steam_path,
-        &target.account_name,
-        &app_id,
-        run_as_admin,
-        &params.launch_options,
-        force_kill,
-    );
+    let result = accounts::refuse_running_game(&steam_path, close_game).and_then(|()| {
+        accounts::switch_account_and_launch_game(
+            &steam_path,
+            &target.account_name,
+            &app_id,
+            run_as_admin,
+            &params.launch_options,
+            force_kill,
+        )
+    });
     log_switch_outcome(
         &app_handle,
         &steam_path,
@@ -413,6 +426,7 @@ pub fn bulk_edit(
             request.launch_options.len()
         ),
     );
+    accounts::refuse_running_game(&steam_path, request.close_game)?;
     // Steam keeps localconfig.vdf in memory and rewrites it on exit. Edits
     // made while it runs are silently lost. Stop it first; it stays closed.
     match accounts::stop_steam(&steam_path, false)? {
@@ -579,6 +593,9 @@ impl PlatformService for SteamService {
             // Even a switch without an explicit game can carry -applaunch.
             (None, id) => Some(accounts::resolve_target(&steam_path, account_id, id)?),
         };
+        if let Err(e) = accounts::refuse_running_game(&steam_path, params.close_game) {
+            return log_switch_outcome(&app, &steam_path, &request, Err(e.into()));
+        }
         // Read before the switch: the post-switch check compares against it.
         let before = session::read_entry(&steam_path, account_id);
 

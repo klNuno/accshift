@@ -99,6 +99,7 @@ struct MockState {
     /// One-shot failures: the command, the arguments a call must hold and
     /// the message. See [`MockBackend::fail_once`].
     failures_once: Vec<(String, Value, String)>,
+    steam_game: Option<String>,
     /// Commands whose calls wait for [`MockBackend::release`].
     held: BTreeSet<String>,
     /// How many calls of each command wait at that gate now.
@@ -169,7 +170,9 @@ impl MockBackend {
 
     /// True when the scenario has an answer or a model for `command`.
     pub fn is_mocked(&self, command: &str) -> bool {
-        self.calls.contains_key(command) || self.skipped.contains_key(command)
+        command == "steam_is_running"
+            || self.calls.contains_key(command)
+            || self.skipped.contains_key(command)
     }
 
     fn lock(&self) -> MutexGuard<'_, MockState> {

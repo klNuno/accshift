@@ -24,6 +24,9 @@ pub struct BulkEditRequest {
     pub news_popup: Option<bool>,
     pub do_not_disturb: Option<bool>,
     pub launch_options: Vec<LaunchOptionEdit>,
+    /// Close the running game with Steam instead of refusing the edit.
+    #[serde(default)]
+    pub close_game: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -169,6 +172,7 @@ mod tests {
             news_popup: Some(false),
             do_not_disturb: Some(true),
             launch_options: Vec::new(),
+            close_game: false,
         };
 
         apply_for_account(&root, TEST_STEAM_ID, &request)
@@ -204,6 +208,7 @@ mod tests {
                     value: "-should-be-skipped".to_string(),
                 },
             ],
+            close_game: false,
         };
 
         apply_for_account(&root, TEST_STEAM_ID, &request)
@@ -227,6 +232,7 @@ mod tests {
             news_popup: Some(true),
             do_not_disturb: None,
             launch_options: Vec::new(),
+            close_game: false,
         };
 
         let err = apply_for_account(&root, TEST_STEAM_ID, &request)
@@ -246,6 +252,7 @@ mod tests {
             news_popup: Some(false),
             do_not_disturb: None,
             launch_options: Vec::new(),
+            close_game: false,
         };
 
         let result = apply_bulk_edit(&root, &request);

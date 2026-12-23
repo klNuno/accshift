@@ -104,12 +104,14 @@ impl AccountLoading {
 
     /// Starts a switch: false when a persona switch runs, a switch is
     /// already running or there is no adapter. The result arrives as
-    /// [`LoadingEvent::SwitchFinished`].
+    /// [`LoadingEvent::SwitchFinished`]. `close_game`: the user agreed to
+    /// close the running Steam game.
     pub fn handle_account_switch(
         &mut self,
         ctx: &mut LoadingContext<'_>,
         account: &PlatformAccount,
         persona_switching: bool,
+        close_game: bool,
     ) -> bool {
         if persona_switching || !self.switches.is_empty() {
             return false;
@@ -135,7 +137,7 @@ impl AccountLoading {
         let origin = Arc::clone(&adapter);
         let pending = ctx
             .jobs
-            .run(move |backend| adapter.switch_account(backend, &target, &settings));
+            .run(move |backend| adapter.switch_account(backend, &target, &settings, close_game));
         self.switches.push((ticket, origin, pending));
         true
     }

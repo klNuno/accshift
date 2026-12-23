@@ -280,7 +280,7 @@ fn switching_to_an_expired_profile_warns_first_then_switches() {
     let target = h.account(EXPIRED);
     // After the switch the backend re-reads the snapshots: say it renewed.
     backend.push("riot_check_sessions", Ok(json!([])));
-    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false)));
+    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false, false)));
     // The notice lands on the very next frame, before the switch ends.
     let first = h.with(|loading, ctx| loading.poll(ctx));
     assert_eq!(notices(&first), 1);
@@ -314,7 +314,7 @@ fn switching_to_a_live_profile_shows_no_notice() {
     let mut h = Harness::new(backend);
     h.load();
     let target = h.account("riot-3");
-    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false)));
+    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false, false)));
     let events = h.settle();
     assert_eq!(notices(&events), 0);
     // The expired profile keeps its badge after another switch.
@@ -327,7 +327,7 @@ fn a_watch_verdict_after_the_switch_landed_updates_the_badge_in_place() {
     let mut h = Harness::new(backend.clone());
     h.load();
     let target = h.account("riot-3");
-    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false)));
+    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false, false)));
     // The real switch leaves its session watch running.
     backend.set_watches_running(true);
     h.settle();

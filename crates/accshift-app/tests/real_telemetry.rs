@@ -448,7 +448,7 @@ fn failed_commands_record_their_operation_and_error_family() {
     }
     // Invalid IDs fail locally, before a client can be touched.
     assert!(real
-        .steam_switch_account_and_launch_game("test", "bad", false, "", "graceful")
+        .steam_switch_account_and_launch_game("test", "bad", false, "", "graceful", false)
         .is_err());
     let last = || real.support_diagnostic().unwrap().preview();
     assert!(last().contains(" · steam · switch · "), "{}", last());

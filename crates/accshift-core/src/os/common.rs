@@ -380,11 +380,19 @@ pub fn open_url(url: &str) -> Result<(), AppError> {
             "Refusing to open URL with disallowed scheme: {url}"
         )));
     }
-    open::that_detached(url).map_err(|e| AppError::ProcessStart(e.to_string()))
+    open_detached(url.as_ref()).map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
 pub fn open_folder(path: &Path) -> Result<(), AppError> {
-    open::that_detached(path).map_err(|e| AppError::FolderOpen(e.to_string()))
+    open_detached(path.as_os_str()).map_err(|e| AppError::FolderOpen(e.to_string()))
+}
+
+fn open_detached(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some() {
+        return super::unix::open_outside_image(target);
+    }
+    open::that_detached(target)
 }
 
 #[cfg(test)]

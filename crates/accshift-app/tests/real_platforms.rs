@@ -364,13 +364,13 @@ fn steam_commands_check_their_ids_before_touching_anything() {
     );
     // The game launch checks its arguments under the lock, before Steam.
     assert_eq!(
-        real.steam_switch_account_and_launch_game("", "730", false, "", "")
+        real.steam_switch_account_and_launch_game("", "730", false, "", "", false)
             .unwrap_err()
             .message,
         "Invalid username"
     );
     assert_eq!(
-        real.steam_switch_account_and_launch_game("alpha", "7a0", false, "", "")
+        real.steam_switch_account_and_launch_game("alpha", "7a0", false, "", "", false)
             .unwrap_err()
             .message,
         "Invalid app id"
@@ -435,7 +435,7 @@ fn a_second_app_holding_the_lock_blocks_every_mutating_command() {
     let mut refused = vec![
         real.platform_forget_account("steam", ALPHA).unwrap_err(),
         real.platform_begin_setup("steam", &json!({})).unwrap_err(),
-        real.steam_switch_account_and_launch_game("alpha", "730", false, "", "")
+        real.steam_switch_account_and_launch_game("alpha", "730", false, "", "", false)
             .unwrap_err(),
         real.steam_copy_game_settings(ALPHA, BRAVO, "730")
             .unwrap_err(),
@@ -519,7 +519,7 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     assert!(error.is_pin_locked());
     let error = real
-        .steam_switch_account_and_launch_game("alpha", "730", false, "", "")
+        .steam_switch_account_and_launch_game("alpha", "730", false, "", "", false)
         .unwrap_err();
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     #[cfg(windows)]

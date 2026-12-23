@@ -104,6 +104,9 @@ enum Command {
     Persona {
         /// Persona id or name (case-insensitive).
         persona: String,
+        /// Steam: close the running game instead of refusing its switch.
+        #[arg(long)]
+        close_game: bool,
     },
     /// Print a shell completion script.
     Completions {
@@ -130,6 +133,9 @@ enum Command {
         /// Steam: force-kill Steam (default falls back to GUI setting).
         #[arg(long)]
         force: bool,
+        /// Steam: close the running game instead of refusing the switch.
+        #[arg(long)]
+        close_game: bool,
         /// Steam: relaunch with admin rights (falls back to GUI setting).
         #[arg(long, conflicts_with = "no_admin")]
         admin: bool,
@@ -275,7 +281,10 @@ fn dispatch(format: Format, command: Command) -> u8 {
         Command::Current { platform } => commands::cmd_current(format, platform.as_deref()),
         Command::Search { query } => commands::cmd_search(format, &query),
         Command::Personas => commands::cmd_personas(format),
-        Command::Persona { persona } => commands::cmd_persona(format, &persona),
+        Command::Persona {
+            persona,
+            close_game,
+        } => commands::cmd_persona(format, &persona, close_game),
         Command::Completions { shell } => commands::cmd_completions(shell),
         Command::Switch {
             platform,
@@ -284,6 +293,7 @@ fn dispatch(format: Format, command: Command) -> u8 {
             invisible,
             graceful,
             force,
+            close_game,
             admin,
             no_admin,
             launch_options,
@@ -296,6 +306,7 @@ fn dispatch(format: Format, command: Command) -> u8 {
                 invisible,
                 graceful,
                 force,
+                close_game,
                 admin,
                 no_admin,
                 launch_options,
@@ -420,6 +431,7 @@ struct SwitchOverrides {
     invisible: bool,
     graceful: bool,
     force: bool,
+    close_game: bool,
     admin: bool,
     no_admin: bool,
     launch_options: Option<String>,
@@ -451,6 +463,7 @@ impl SwitchOverrides {
                 }
             }),
             launch_options: self.launch_options,
+            close_game: self.close_game,
         }
     }
 }

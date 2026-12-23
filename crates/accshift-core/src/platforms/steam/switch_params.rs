@@ -90,6 +90,8 @@ pub struct SteamSwitchOverrides {
     pub persona: Option<PersonaMode>,
     /// An empty string is an override too: it launches with no options.
     pub launch_options: Option<String>,
+    /// Close the running game with Steam instead of refusing the switch.
+    pub close_game: bool,
 }
 
 /// The `params` value of a Steam switch or setup, as `SteamService` reads it.
@@ -106,6 +108,8 @@ pub struct SteamSwitchParams {
     pub steam_id: Option<String>,
     /// Restart even if a running client has already signed in this account.
     pub force_restart: bool,
+    /// Close the running game with Steam instead of refusing the switch.
+    pub close_game: bool,
 }
 
 impl SteamSwitchParams {
@@ -139,6 +143,9 @@ pub fn steam_switch_params(
     if let Some(persona) = overrides.persona {
         params["mode"] = json!(persona.as_str());
     }
+    if overrides.close_game {
+        params["closeGame"] = json!(true);
+    }
     params
 }
 
@@ -163,6 +170,7 @@ mod tests {
             &defaults,
             SteamSwitchOverrides {
                 persona: Some(PersonaMode::Invisible),
+                close_game: true,
                 ..SteamSwitchOverrides::default()
             },
         );
@@ -176,6 +184,7 @@ mod tests {
                 mode: Some("invisible".into()),
                 steam_id: None,
                 force_restart: false,
+                close_game: true,
             }
         );
         assert!(parsed.force_kill());
@@ -222,6 +231,7 @@ mod tests {
                 shutdown_mode: Some(ShutdownMode::Graceful),
                 persona: Some(PersonaMode::Invisible),
                 launch_options: Some(String::new()),
+                close_game: false,
             },
         );
         assert_eq!(

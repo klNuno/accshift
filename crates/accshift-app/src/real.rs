@@ -343,6 +343,7 @@ impl Backend for RealBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: bool,
     ) -> BackendResult<()> {
         steam::switch_and_launch_game(
             self,
@@ -351,6 +352,7 @@ impl Backend for RealBackend {
             run_as_admin,
             launch_options,
             shutdown_mode,
+            close_game,
         )
     }
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>> {
@@ -392,6 +394,9 @@ impl Backend for RealBackend {
     }
     fn steam_clear_browser_cache(&self) -> BackendResult<()> {
         steam::clear_browser_cache(self)
+    }
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        Ok(accshift_core::platforms::steam::is_running())
     }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         steam::bulk_edit(self, request)

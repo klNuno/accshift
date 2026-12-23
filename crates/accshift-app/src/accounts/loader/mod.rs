@@ -120,6 +120,9 @@ pub enum SwitchStatus {
     Switched,
     SignInRequired,
     Locked,
+    /// Nothing was done: this Steam game runs and the user has not agreed to
+    /// close it.
+    GameRunning(String),
     Failed(BackendError),
 }
 

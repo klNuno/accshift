@@ -109,6 +109,7 @@ pub fn dispatch(
             a.bool("runAsAdmin"),
             &a.str("launchOptions"),
             &a.str("shutdownMode"),
+            a.bool("closeGame"),
         )),
         // Scenario files record the id as `steamId` or as `accountId`.
         "steam_get_profile_info" => {
@@ -132,6 +133,7 @@ pub fn dispatch(
         "steam_get_copyable_games" => json(b.steam_get_copyable_games(&a.str("fromSteamId"))),
         "steam_open_userdata" => json(b.steam_open_userdata(&a.str("steamId"))),
         "steam_clear_browser_cache" => json(b.steam_clear_browser_cache()),
+        "steam_is_running" => json(b.steam_is_running()),
         "steam_bulk_edit" => match a.decode::<BulkEditRequest>("request") {
             Ok(request) => json(b.steam_bulk_edit(request)),
             Err(error) => Err(error),
@@ -327,6 +329,7 @@ pub const COMMANDS: &[&str] = &[
     "steam_get_copyable_games",
     "steam_open_userdata",
     "steam_clear_browser_cache",
+    "steam_is_running",
     "steam_bulk_edit",
     "steam_get_account_games",
     "cs2_bridge_get_settings",

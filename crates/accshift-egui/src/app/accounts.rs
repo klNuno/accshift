@@ -309,9 +309,10 @@ impl Accounts {
         tab: &str,
         account: &PlatformAccount,
         persona_switching: bool,
+        close_game: bool,
     ) -> bool {
         self.with_loading(jobs, stores, tab, |loading, ctx| {
-            loading.handle_account_switch(ctx, account, persona_switching)
+            loading.handle_account_switch(ctx, account, persona_switching, close_game)
         })
     }
 

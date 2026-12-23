@@ -90,14 +90,13 @@ impl DescriptorService {
             }
         }
         command.args(launch.args_for(&executable));
-        crate::os::detach_stdio(&mut command).spawn().map_err(|e| {
+        crate::os::start_launcher(&mut command).map_err(|e| {
             format!(
                 "Could not launch {} {}: {e}",
                 self.descriptor.name,
                 executable.display()
             )
-        })?;
-        Ok(())
+        })
     }
 
     pub(super) fn process_names(&self) -> Vec<String> {
