@@ -3,6 +3,7 @@
 //! goes on top. A task returns a [`TaskOutcome`], the effects the UI applies
 //! on its thread in order.
 
+use super::PlatformTask;
 use crate::error::BackendError;
 use crate::stores::DefaultGame;
 use crate::text::Text;
@@ -27,6 +28,9 @@ pub enum TaskEffect {
     ClearDefaultGame { steam_id: String },
     /// Bring the lock screen up.
     PinLocked,
+    /// Nothing was done: this Steam game runs. Ask, then run the task again
+    /// with [`crate::platforms::PlatformAdapter::run_task_closing_game`].
+    SteamGameRunning { game: String, task: PlatformTask },
 }
 
 /// What a task did, as effects in order.

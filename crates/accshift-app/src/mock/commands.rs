@@ -261,6 +261,7 @@ impl Backend for MockBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: bool,
     ) -> BackendResult<()> {
         self.call(
             "steam_switch_account_and_launch_game",
@@ -270,6 +271,7 @@ impl Backend for MockBackend {
                 "runAsAdmin": run_as_admin,
                 "launchOptions": launch_options,
                 "shutdownMode": shutdown_mode,
+                "closeGame": close_game,
             }),
         )
     }
@@ -336,6 +338,7 @@ impl Backend for MockBackend {
                 .iter()
                 .map(|edit| json!({ "appId": edit.app_id, "value": edit.value }))
                 .collect::<Vec<_>>(),
+            "closeGame": request.close_game,
         });
         self.call("steam_bulk_edit", json!({ "request": request }))
     }

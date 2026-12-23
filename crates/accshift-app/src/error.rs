@@ -27,6 +27,12 @@ impl BackendError {
     pub fn is_pin_locked(&self) -> bool {
         self.message.starts_with("pin_locked:")
     }
+
+    /// The Steam game a refused call would have closed: it goes through once
+    /// the user agrees and the call says so.
+    pub fn running_game(&self) -> Option<&str> {
+        accshift_core::platforms::steam::running_game_name(&self.message)
+    }
 }
 
 impl std::fmt::Display for BackendError {

@@ -193,6 +193,7 @@ pub trait Backend: Send + Sync {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: bool,
     ) -> BackendResult<()>;
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>>;
     /// Ids without a result are absent from the map.

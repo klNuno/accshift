@@ -18,6 +18,8 @@ pub struct SteamLaunchConfig {
     pub launch_options: String,
     /// `force` or `graceful`.
     pub shutdown_mode: &'static str,
+    /// Close the running game with Steam: only once the user agreed to it.
+    pub close_game: bool,
 }
 
 impl SteamLaunchConfig {
@@ -29,16 +31,21 @@ impl SteamLaunchConfig {
                 SteamShutdownMode::Force => "force",
                 SteamShutdownMode::Graceful => "graceful",
             },
+            close_game: false,
         }
     }
 
     /// The `params` object the switch and setup commands take.
     pub fn params(&self) -> Value {
-        json!({
+        let mut params = json!({
             "runAsAdmin": self.run_as_admin,
             "launchOptions": self.launch_options,
             "shutdownMode": self.shutdown_mode,
-        })
+        });
+        if self.close_game {
+            params["closeGame"] = json!(true);
+        }
+        params
     }
 
     fn configured(&self) -> bool {
@@ -119,6 +126,7 @@ pub fn switch_account_and_launch_game(
         cfg.run_as_admin,
         &cfg.launch_options,
         cfg.shutdown_mode,
+        cfg.close_game,
     ) {
         Ok(()) => {
             log_app_event(

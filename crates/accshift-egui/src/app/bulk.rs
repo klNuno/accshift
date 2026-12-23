@@ -8,6 +8,7 @@ use accshift_app::bulk_edit::{BulkEditBar, BulkEditOutcome};
 use accshift_app::folders::ItemKind;
 use egui::{Context, Event, Pos2, Rect};
 
+use super::running_game::Held;
 use super::AppModel;
 use crate::ui::components::bulk_edit::{BulkEvent, COVER_ID};
 
@@ -42,7 +43,7 @@ impl AppModel {
 
     /// One frame of the bulk edit jobs: the games load and the apply. A
     /// finished apply closes the mode and toasts.
-    pub(super) fn tick_bulk_edit(&mut self) {
+    pub(super) fn tick_bulk_edit(&mut self, ctx: &Context) {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
@@ -56,6 +57,11 @@ impl AppModel {
                     "session.openSteam",
                     format!("switch:steam:{account}"),
                 ),
+                BulkEditOutcome::GameRunning(ref game) => {
+                    if !self.ask_to_quit_game(ctx, game, Held::BulkEdit) {
+                        self.report_running_game(game);
+                    }
+                }
                 _ => {
                     self.toasts.push(outcome.toast(), Instant::now());
                 }

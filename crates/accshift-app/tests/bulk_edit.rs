@@ -47,7 +47,7 @@ fn settle(bulk: &mut BulkEdit) -> Option<BulkEditResult> {
             BulkEditOutcome::Applied { result, .. } | BulkEditOutcome::Copied(result) => {
                 Some(result)
             }
-            BulkEditOutcome::GamesFailed(_) => None,
+            BulkEditOutcome::GameRunning(_) | BulkEditOutcome::GamesFailed(_) => None,
         })
 }
 

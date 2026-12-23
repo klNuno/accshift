@@ -109,6 +109,7 @@ pub fn dispatch(
             a.bool("runAsAdmin"),
             &a.str("launchOptions"),
             &a.str("shutdownMode"),
+            a.bool("closeGame"),
         )),
         // Scenario files record the id as `steamId` or as `accountId`.
         "steam_get_profile_info" => {

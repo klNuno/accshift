@@ -448,6 +448,7 @@ impl Backend for Scripted {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: bool,
     ) -> BackendResult<()> {
         self.record(
             "steam_switch_account_and_launch_game",
@@ -458,7 +459,8 @@ impl Backend for Scripted {
                     &app_id,
                     &run_as_admin,
                     &launch_options,
-                    &shutdown_mode
+                    &shutdown_mode,
+                    &close_game
                 )
             ),
         );
@@ -471,6 +473,7 @@ impl Backend for Scripted {
             run_as_admin,
             launch_options,
             shutdown_mode,
+            close_game,
         )
     }
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>> {

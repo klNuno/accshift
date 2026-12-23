@@ -30,6 +30,14 @@ impl SwitchTicket {
                 )),
             ),
             Err(error) if error.is_pin_locked() => (SwitchStatus::Locked, None),
+            Err(error) if error.running_game().is_some() => {
+                let game = error.running_game().unwrap_or_default().to_string();
+                let text = Text::with("toast.switchSteamGame", [("game", game.as_str())]);
+                (
+                    SwitchStatus::GameRunning(game),
+                    Some(Toast::new(text, ToastKind::Error)),
+                )
+            }
             Err(error)
                 if self.platform_id == "riot"
                     && error.message == accshift_core::platforms::RIOT_SIGN_IN_REQUIRED =>
@@ -150,7 +158,7 @@ impl AccountLoader {
                 self.current_account_epoch += 1;
                 self.current_account.clear();
             }
-            SwitchStatus::Failed(_) => {
+            SwitchStatus::Failed(_) | SwitchStatus::GameRunning(_) => {
                 if let Some(cached) = hooks.cached_warning_states() {
                     self.replace_warning_states(cached);
                 }

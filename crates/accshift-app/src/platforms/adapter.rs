@@ -87,8 +87,11 @@ pub struct PlatformAdapter {
     state: Mutex<AdapterState>,
 }
 
-fn steam_config(settings: &AppSettings) -> SteamLaunchConfig {
-    SteamLaunchConfig::from_settings(&settings.platform_settings.steam)
+fn steam_config(settings: &AppSettings, close_game: bool) -> SteamLaunchConfig {
+    SteamLaunchConfig {
+        close_game,
+        ..SteamLaunchConfig::from_settings(&settings.platform_settings.steam)
+    }
 }
 
 fn generic_accounts(config: &GenericConfig, raw: &Value) -> Vec<PlatformAccount> {
@@ -278,17 +281,22 @@ impl PlatformAdapter {
     }
 
     /// Switches account. Steam reads its launch settings; Roblox keeps its
-    /// dead-session marks in step with the answer.
+    /// dead-session marks in step with the answer. `close_game`: the user
+    /// agreed to close the running Steam game.
     pub fn switch_account(
         &self,
         backend: &dyn Backend,
         account: &PlatformAccount,
         settings: &AppSettings,
+        close_game: bool,
     ) -> BackendResult<()> {
         match &self.kind {
             AdapterKind::Steam => {
-                let result =
-                    steam::api::switch_account(backend, &account.username, &steam_config(settings));
+                let result = steam::api::switch_account(
+                    backend,
+                    &account.username,
+                    &steam_config(settings, close_game),
+                );
                 self.check_riot_sessions(backend);
                 result
             }
@@ -337,7 +345,7 @@ impl PlatformAdapter {
     ) -> BackendResult<AddAccountResult> {
         let status = match &self.kind {
             AdapterKind::Steam => {
-                steam::api::begin_account_setup(backend, &steam_config(settings))?
+                steam::api::begin_account_setup(backend, &steam_config(settings, false))?
             }
             _ => self.api(backend).begin_setup(&json!({}))?,
         };
@@ -578,9 +586,38 @@ impl PlatformAdapter {
         backend: &dyn Backend,
         settings: &AppSettings,
     ) -> TaskOutcome {
+        self.run(task, backend, settings, false)
+    }
+
+    /// [`Self::run_task`] once the user agreed to close the running Steam
+    /// game.
+    pub fn run_task_closing_game(
+        &self,
+        task: &PlatformTask,
+        backend: &dyn Backend,
+        settings: &AppSettings,
+    ) -> TaskOutcome {
+        self.run(task, backend, settings, true)
+    }
+
+    fn run(
+        &self,
+        task: &PlatformTask,
+        backend: &dyn Backend,
+        settings: &AppSettings,
+        close_game: bool,
+    ) -> TaskOutcome {
         let mut outcome = TaskOutcome::default();
         run_safe(&mut outcome, |outcome| {
-            self.task(task, backend, settings, outcome)
+            let result = self.task(task, backend, settings, close_game, outcome);
+            let Some(game) = result.as_ref().err().and_then(BackendError::running_game) else {
+                return result;
+            };
+            outcome.push(TaskEffect::SteamGameRunning {
+                game: game.to_string(),
+                task: task.clone(),
+            });
+            Ok(())
         });
         outcome
     }
@@ -590,6 +627,7 @@ impl PlatformAdapter {
         task: &PlatformTask,
         backend: &dyn Backend,
         settings: &AppSettings,
+        close_game: bool,
         outcome: &mut TaskOutcome,
     ) -> BackendResult<()> {
         match task {
@@ -598,7 +636,7 @@ impl PlatformAdapter {
                 steam_id,
                 force_restart,
             } => {
-                let mut params = steam_config(settings).params();
+                let mut params = steam_config(settings, close_game).params();
                 params["steamId"] = json!(steam_id);
                 params["forceRestart"] = json!(force_restart);
                 self.api(backend).switch_account(username, &params, None)
@@ -612,7 +650,7 @@ impl PlatformAdapter {
                 username,
                 steam_id,
                 mode,
-                &steam_config(settings),
+                &steam_config(settings, close_game),
             ),
             PlatformTask::SteamRunGame {
                 username,
@@ -632,9 +670,9 @@ impl PlatformAdapter {
                     username,
                     steam_id,
                     app_id,
-                    &steam_config(settings),
+                    &steam_config(settings, close_game),
                 ) {
-                    if error.is_pin_locked() {
+                    if error.is_pin_locked() || error.running_game().is_some() {
                         return Err(error);
                     }
                     outcome.push(TaskEffect::Toast(Text::with(

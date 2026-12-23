@@ -338,6 +338,7 @@ impl Backend for RealBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: bool,
     ) -> BackendResult<()> {
         steam::switch_and_launch_game(
             self,
@@ -346,6 +347,7 @@ impl Backend for RealBackend {
             run_as_admin,
             launch_options,
             shutdown_mode,
+            close_game,
         )
     }
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>> {

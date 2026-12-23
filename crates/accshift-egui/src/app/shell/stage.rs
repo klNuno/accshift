@@ -103,15 +103,15 @@ impl Stage<'_> {
         }
         // The frost, above the panel and the title bar.
         secure_overlays::frost(ui, stage, self.obscured, &self.fv.vars);
-        // The bulk edit bar under the toasts, its settings dialog with the
-        // other dialogs.
+        // The bulk edit bar under the toasts, its settings dialog under the
+        // confirm it can ask for.
         self.bulk_edit(ui, BarStep::Select);
         self.toasts(ui);
         self.descriptor_preview(ui);
         self.theme_editor(ui);
-        self.app_dialogs(ui);
         self.bulk_edit(ui, BarStep::Settings);
         self.bulk_edit(ui, BarStep::Copy);
+        self.app_dialogs(ui);
         if self.bulk_escape && bulk_edit::escape_pressed(ui) {
             self.actions.push(Action::Bulk(BulkEvent::Escape));
         }

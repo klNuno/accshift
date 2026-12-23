@@ -36,6 +36,7 @@ use accshift_app::time::Clock;
 use egui::{Context, Pos2};
 
 use super::persona_wizard::PersonaWizard;
+use super::running_game::Held;
 use super::{AppModel, Booted};
 
 /// What the panel asks for.
@@ -295,7 +296,7 @@ pub fn persona_menu(persona: &Persona) -> Vec<AppMenuEntry> {
     ]
 }
 
-fn switching_platform(b: &Booted) -> Option<&str> {
+pub(super) fn switching_platform(b: &Booted) -> Option<&str> {
     let loading = &b.accounts.loading;
     loading.switching_platform().or_else(|| {
         loading.loader.switching().then(|| {
@@ -378,7 +379,23 @@ impl AppModel {
                 b.secure.handle_backend_locked();
             }
             let platforms = persona_platforms(b);
-            let effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
+            let mut effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
+            let held = result.as_ref().and_then(|r| {
+                let game = r.running_game()?.to_string();
+                Some((game, r.failed.len() == 1))
+            });
+            if let Some((game, only_failure)) = held {
+                let mut steam = persona.clone();
+                steam.assignments.retain(|a| a.platform_id == "steam");
+                if !self.ask_to_quit_game(ctx, &game, Held::Persona(steam)) {
+                    self.report_running_game(&game);
+                } else if only_failure {
+                    // The question stands in for "Steam failed".
+                    effects.retain(|effect| {
+                        !matches!(effect, accshift_app::actions::AppEffect::Toast(_))
+                    });
+                }
+            }
             self.apply_effects(ctx, effects);
         } else if b.personas.switching() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

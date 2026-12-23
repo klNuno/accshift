@@ -29,6 +29,28 @@ fn holds(args: &Value, want: &Value) -> bool {
 }
 
 impl MockBackend {
+    /// The running game refuses what closes Steam, until a call says to close
+    /// it.
+    fn refuse_running_game(&self, command: &str, args: &Value) -> BackendResult<()> {
+        let options = match command {
+            "platform_switch_account" if args["platformId"] == "steam" => &args["params"],
+            "steam_switch_account_and_launch_game" => args,
+            "steam_bulk_edit" => &args["request"],
+            _ => return Ok(()),
+        };
+        let mut state = self.lock();
+        if options["closeGame"] == true {
+            state.steam_game = None;
+        }
+        match &state.steam_game {
+            Some(game) => Err(accshift_core::error::PlatformError::from(
+                accshift_core::error::AppError::SteamGameRunning(game.clone()),
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
     /// Runs `command`: a scripted failure wins, then the latency and the
     /// handler of a mocked command; an unmocked guarded command is refused.
     pub(super) fn call<T: DeserializeOwned>(&self, command: &str, args: Value) -> BackendResult<T> {
@@ -52,6 +74,7 @@ impl MockBackend {
         if let Some(message) = failure {
             return Err(BackendError::new(message));
         }
+        self.refuse_running_game(command, &args)?;
         let cs2 = self.lock().cs2.is_some()
             && matches!(
                 command,

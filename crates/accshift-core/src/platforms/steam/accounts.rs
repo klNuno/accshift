@@ -11,12 +11,14 @@ use crate::error::AppError;
 use crate::os;
 
 mod games;
+mod running_game;
 pub use games::{copy_game_settings, get_copyable_games, open_userdata_with_path, CopyableGame};
 #[cfg(test)]
 use games::{extract_appid_and_name, load_library_paths};
 pub(crate) use games::{
     list_account_games, load_app_names, steam_user_data_path, NON_GAME_APP_IDS,
 };
+pub(super) use running_game::refuse_running_game;
 
 const KILL_WAIT_MS: u32 = 5000;
 // Windows exits in 2-5s; the wait stops as soon as it does.

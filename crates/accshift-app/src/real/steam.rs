@@ -86,6 +86,7 @@ pub(super) fn switch_and_launch_game(
     run_as_admin: bool,
     launch_options: &str,
     shutdown_mode: &str,
+    close_game: bool,
 ) -> BackendResult<()> {
     Ok(locked(&backend.ctx, |c| {
         backend.pin.ensure_unlocked(&*c)?;
@@ -96,6 +97,7 @@ pub(super) fn switch_and_launch_game(
             run_as_admin,
             launch_options.to_string(),
             shutdown_mode.to_string(),
+            close_game,
         )
     })
     .inspect_err(|error| backend.note_failure("steam", "switch", error))?)
