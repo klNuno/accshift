@@ -11,7 +11,9 @@ impl DescriptorService {
         let cfg = config::load_config(app);
         let runtime =
             self.build_runtime(|| config_bridge::path_override_in(&cfg, &self.descriptor.id))?;
-        let current = self.current_from(&runtime, &cfg);
+        let current = self
+            .current_from(&runtime, &cfg)
+            .filter(|_| !self.live_in_doubt(app));
         // Unresolvable, it lists every account as having no snapshot, the
         // same answer a per-account lookup gives.
         let snapshots = crate::storage::platform_snapshots_dir(app, &self.descriptor.id).ok();
