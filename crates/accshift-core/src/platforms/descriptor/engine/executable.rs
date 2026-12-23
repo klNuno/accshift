@@ -6,7 +6,7 @@ use super::*;
 impl DescriptorService {
     /// Finds the launcher binary: the user's override first, then the places
     /// the descriptor lists, in order. An override set for a launcher that was
-    /// replaced since comes last.
+    /// replaced since does not count.
     ///
     /// The binary itself is outside the sandbox by design. The roots bound
     /// where per-account session data is read and written; the launcher lives
