@@ -99,18 +99,25 @@ pub fn settle_interrupted_operations(app: &dyn AppContext) -> Vec<String> {
         .collect()
 }
 
-/// The user's platforms as the registry would pick them, which may not be
-/// filled yet. A file it skips answers for an id that is not its own.
-fn user_services(app: &dyn AppContext) -> Vec<DescriptorService> {
+/// The files among `files`, sorted as [`read_user`] does, that the registry
+/// picks. One it skips answers for an id that is not its own.
+pub(crate) fn picked(files: Vec<(PathBuf, Descriptor)>) -> Vec<(PathBuf, Descriptor)> {
     let mut taken = std::collections::HashSet::new();
-    read_user(app)
-        .loaded
+    files
         .into_iter()
         .filter(|(_, descriptor)| {
-            !super::platform_registry().contains_key(descriptor.id.as_str())
+            !super::is_shipped(&descriptor.id)
                 && descriptor.current_profile().is_some()
                 && taken.insert(descriptor.id.clone())
         })
+        .collect()
+}
+
+/// The user's platforms as the registry would pick them, which may not be
+/// filled yet.
+fn user_services(app: &dyn AppContext) -> Vec<DescriptorService> {
+    picked(read_user(app).loaded)
+        .into_iter()
         .map(|(path, descriptor)| DescriptorService::new(descriptor, DescriptorOrigin::User(path)))
         .collect()
 }

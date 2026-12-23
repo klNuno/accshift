@@ -708,7 +708,8 @@ fn a_restore_naming_eight_platforms_stays_in_the_window_and_scrolls() {
         let platforms: Vec<Value> = (0..8)
             .map(|n| {
                 json!({
-                    "name": format!("Platform {n}"), "replaces": n % 2 == 0,
+                    "name": format!("Platform {n}"),
+                    "change": if n % 2 == 0 { "replaced" } else { "new" },
                     "program": format!("client-{n}.exe --profile=main --no-splash")
                 })
             })

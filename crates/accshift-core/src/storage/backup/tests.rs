@@ -1458,7 +1458,7 @@ fn launching(app: &Ctx, id: &str, name: &str, program: &str, args: &[&str]) -> S
 }
 
 #[test]
-fn a_preview_names_each_platform_a_restore_adds_or_replaces() {
+fn a_preview_names_each_platform_a_restore_changes() {
     use crate::platforms::descriptor::test_support::drop_in;
     let to = ctx("platforms-to");
     let kept = descriptor(&to, "kept", "Kept", &EVERY_OS);
@@ -1485,10 +1485,156 @@ fn a_preview_names_each_platform_a_restore_adds_or_replaces() {
     assert_eq!(
         preview["platforms"],
         json!([
-            { "name": "Acme", "replaces": true, "program": "python.exe -c import x" },
-            { "name": "broken.json", "replaces": false, "program": "" },
-            { "name": "Other line", "replaces": false, "program": "other.exe" },
-            { "name": "Steam", "replaces": false, "program": "" },
+            { "name": "Acme", "change": "replaced", "program": "python.exe -c import x" },
+            { "name": "broken.json", "change": "new", "program": "" },
+            { "name": "Other line", "change": "new", "program": "other.exe" },
+            { "name": "Steam", "change": "new", "program": "" },
+        ])
+    );
+}
+
+/// What a restore of `restored` over `here` says of each platform, and what
+/// the app loads afterwards. Files are `(name, id, platform name)`, each
+/// platform starting `<file>.exe`.
+fn previewed_then_loaded(
+    tag: &str,
+    here: &[(&str, &str, &str)],
+    restored: &[(&str, &str, &str)],
+) -> (Value, Vec<(String, String)>) {
+    use crate::platforms::descriptor::test_support::drop_in;
+    let app = ctx(tag);
+    let body = |(file, id, name): &(&str, &str, &str)| {
+        let program = Path::new(file).with_extension("exe");
+        launching(&app, id, name, &program.to_string_lossy(), &[])
+    };
+    for entry in here {
+        drop_in(&app, entry.0, &body(entry));
+    }
+    let entries: Map<String, Value> = restored
+        .iter()
+        .map(|entry| (entry.0.to_string(), body(entry).into()))
+        .collect();
+    let file = file_with_descriptors(&app.0, tag, entries.into());
+    let preview = serde_json::to_value(preview_restore(&app, &file).unwrap()).unwrap();
+    restore_backup(&app, &file).unwrap();
+    let loaded = loaded_platforms(&app);
+    let _ = fs::remove_dir_all(&app.0);
+    (preview["platforms"].clone(), loaded)
+}
+
+fn pairs(platforms: &[(&str, &str)]) -> Vec<(String, String)> {
+    platforms
+        .iter()
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect()
+}
+
+// Regression: a file the app would pass over was announced as the one that
+// replaces, with a program it never starts.
+#[test]
+fn a_preview_says_when_the_app_keeps_to_another_file() {
+    let (platforms, loaded) = previewed_then_loaded(
+        "preview-unused",
+        &[("acme.json", "acme", "Acme")],
+        &[
+            ("acme2.json", "acme", "Impostor"),
+            ("new.json", "new", "New"),
+            ("new2.json", "new", "Newer"),
+        ],
+    );
+    assert_eq!(
+        platforms,
+        json!([
+            { "name": "Impostor", "change": "unused", "file": "acme.json", "program": "" },
+            { "name": "New", "change": "new", "program": "new.exe" },
+            { "name": "Newer", "change": "unused", "file": "new.json", "program": "" },
+        ])
+    );
+    assert_eq!(loaded, pairs(&[("acme", "Acme"), ("new", "New")]));
+}
+
+#[test]
+fn a_preview_says_which_platform_goes_with_its_file() {
+    let (platforms, loaded) = previewed_then_loaded(
+        "preview-removed",
+        &[
+            ("early.json", "early", "Early"),
+            ("foo.json", "foo", "Foo"),
+            ("twin.json", "twin", "Twin"),
+            ("twin2.json", "twin", "Second twin"),
+        ],
+        &[
+            // Read before the file here that declares the same platform.
+            ("a.json", "early", "Earlier"),
+            ("foo.json", "bar", "Bar"),
+            ("twin.json", "solo", "Solo"),
+        ],
+    );
+    assert_eq!(
+        platforms,
+        json!([
+            { "name": "Earlier", "change": "replaced", "program": "a.exe" },
+            { "name": "Bar", "change": "new", "program": "foo.exe" },
+            { "name": "Solo", "change": "new", "program": "twin.exe" },
+            { "name": "Second twin", "change": "replaced", "program": "twin2.exe" },
+            { "name": "Foo", "change": "removed", "file": "foo.json", "program": "" },
+        ])
+    );
+    assert_eq!(
+        loaded,
+        pairs(&[
+            ("bar", "Bar"),
+            ("early", "Earlier"),
+            ("solo", "Solo"),
+            ("twin", "Second twin"),
+        ])
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_preview_follows_a_file_name_of_another_case() {
+    let (platforms, loaded) = previewed_then_loaded(
+        "preview-case",
+        &[("Foo.json", "foo", "Foo")],
+        &[("foo.json", "bar", "Bar")],
+    );
+    assert_eq!(
+        platforms,
+        json!([
+            { "name": "Bar", "change": "new", "program": "foo.exe" },
+            { "name": "Foo", "change": "removed", "file": "Foo.json", "program": "" },
+        ])
+    );
+    assert_eq!(loaded, pairs(&[("bar", "Bar")]));
+}
+
+// Regression: a run of spaces pushed the rest of a name to the next line of
+// the preview, where it read as another platform.
+#[test]
+fn a_preview_leaves_no_gap_or_bullet_in_what_the_file_wrote() {
+    let app = ctx("preview-forged");
+    let gap = " ".repeat(60);
+    let name = format!("Acme{gap}\u{200b}\u{3164}\u{2800}\u{2022}\u{a0}Other\u{3000}(new)");
+    let file = file_with_descriptors(
+        &app.0,
+        "forged",
+        json!({
+            "acme.json": launching(&app, "acme", &name, "acme.exe", &["--a", &gap, "\u{25cf} b"]),
+            "blank.json": launching(&app, "blank", "\u{200b}\u{3164}", "blank.exe", &[]),
+        }),
+    );
+    let mut backup: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    backup["appVersion"] = json!(format!("2.0.0{gap}\n\u{2022} Other"));
+    fs::write(&file, backup.to_string()).unwrap();
+    let preview = serde_json::to_value(preview_restore(&app, &file).unwrap()).unwrap();
+    let _ = fs::remove_dir_all(&app.0);
+    assert_eq!(preview["appVersion"], "2.0.0 Other");
+    assert_eq!(
+        preview["platforms"],
+        json!([
+            { "name": "Acme Other (new)", "change": "new", "program": "acme.exe --a b" },
+            { "name": "blank.json", "change": "new", "program": "blank.exe" },
         ])
     );
 }

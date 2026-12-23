@@ -110,7 +110,7 @@ pub fn preview_of(backup: &BackupFile, path: &Path) -> BackupPreview {
         path: path.display().to_string(),
         format: backup.format,
         created_at: backup.created_at,
-        app_version: backup.app_version.clone(),
+        app_version: one_line(&backup.app_version),
         folders: store(STORE_FOLDERS)
             .and_then(|v| v.get("folders"))
             .and_then(Value::as_array)

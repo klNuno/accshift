@@ -5,7 +5,7 @@
 use accshift_app::actions::dialogs::ConfirmConfig;
 use accshift_app::i18n::{translate, translate_with, Locale, TranslationValue};
 use accshift_app::text::Text;
-use accshift_app::types::{BackupPlatform, BackupPreview};
+use accshift_app::types::{BackupPlatform, BackupPlatformChange, BackupPreview};
 
 /// What the backup card draws, copied from the app each frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub fn restore_confirm(preview: &BackupPreview, locale: Locale) -> ConfirmConfig
             ("date", TranslationValue::Str(date)),
             (
                 "version",
-                TranslationValue::Str(preview.app_version.clone()),
+                TranslationValue::Str(cut(&preview.app_version, VERSION_CHARS, locale)),
             ),
             ("folders", n(preview.folders)),
             ("notes", n(preview.notes)),
@@ -68,8 +68,30 @@ pub fn restore_confirm(preview: &BackupPreview, locale: Locale) -> ConfirmConfig
     }
 }
 
-/// One line per custom platform: its name, new or replaced, and the program
-/// it starts with its arguments.
+/// How much of a text the file chose is shown, in characters.
+const VERSION_CHARS: usize = 20;
+const NAME_CHARS: usize = 60;
+const PROGRAM_CHARS: usize = 400;
+
+/// `text` up to `limit` characters, saying so in words when that cuts it.
+fn cut(text: &str, limit: usize, locale: Locale) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(limit).collect();
+    translate_with(
+        locale,
+        "settings.backupCut",
+        &[
+            ("text", TranslationValue::Str(start.trim_end().to_string())),
+            ("count", count.into()),
+        ],
+    )
+}
+
+/// One line per custom platform: its name, what the restore does to it, and
+/// the program it starts with its arguments, or the file it depends on.
 fn platform_list(platforms: &[BackupPlatform], locale: Locale) -> String {
     let mut lines = vec![translate(locale, "settings.backupPlatforms")];
     for platform in platforms {
@@ -79,18 +101,29 @@ fn platform_list(platforms: &[BackupPlatform], locale: Locale) -> String {
             translate_with(
                 locale,
                 "settings.backupPlatformProgram",
-                &[("program", TranslationValue::Str(platform.program.clone()))],
+                &[(
+                    "program",
+                    TranslationValue::Str(cut(&platform.program, PROGRAM_CHARS, locale)),
+                )],
             )
         };
         lines.push(translate_with(
             locale,
-            if platform.replaces {
-                "settings.backupPlatformReplaced"
-            } else {
-                "settings.backupPlatformNew"
+            match platform.change {
+                BackupPlatformChange::New => "settings.backupPlatformNew",
+                BackupPlatformChange::Replaced => "settings.backupPlatformReplaced",
+                BackupPlatformChange::Removed => "settings.backupPlatformRemoved",
+                BackupPlatformChange::Unused => "settings.backupPlatformUnused",
             },
             &[
-                ("name", TranslationValue::Str(platform.name.clone())),
+                (
+                    "name",
+                    TranslationValue::Str(cut(&platform.name, NAME_CHARS, locale)),
+                ),
+                (
+                    "file",
+                    TranslationValue::Str(cut(&platform.file, NAME_CHARS, locale)),
+                ),
                 ("program", TranslationValue::Str(program)),
             ],
         ));
@@ -135,32 +168,59 @@ mod tests {
             .resolve(Locale::En);
         assert!(en.contains("Saved sessions are not included"), "{en}");
         assert!(en.contains("Settings: included"), "{en}");
-        assert!(!en.contains("adds or replaces"), "{en}");
+        assert!(!en.contains("custom platforms:"), "{en}");
+    }
+
+    fn platform(
+        name: &str,
+        change: BackupPlatformChange,
+        file: &str,
+        program: &str,
+    ) -> BackupPlatform {
+        BackupPlatform {
+            name: name.into(),
+            change,
+            file: file.into(),
+            program: program.into(),
+        }
     }
 
     #[test]
     fn the_restore_confirm_names_each_platform_and_what_it_starts() {
-        let platform = |name: &str, replaces, program: &str| BackupPlatform {
-            name: name.into(),
-            replaces,
-            program: program.into(),
-        };
+        use BackupPlatformChange::*;
         let mut preview = preview();
         preview.platforms = vec![
             // A name that looks like a placeholder is shown as it is.
-            platform("Acme {program}", true, "python.exe -c import x"),
-            platform("Other", false, ""),
+            platform("Acme {program}", Replaced, "", "python.exe -c import x"),
+            platform("Other", New, "", ""),
+            platform("Kept", Unused, "kept.json", ""),
+            platform("Gone", Removed, "gone.json", ""),
         ];
         for locale in accshift_app::i18n::LOCALES {
             let message = restore_confirm(&preview, locale).message.resolve(locale);
-            let lines: Vec<&str> = message.lines().rev().take(2).collect();
-            assert!(
-                lines[1].contains("Acme {program}") && lines[1].contains("python.exe -c import x"),
-                "{locale:?}: {message}"
-            );
-            assert!(lines[0].contains("Other"), "{locale:?}: {message}");
-            for key in ["Program", "NoProgram", "New", "Replaced"] {
-                let key = format!("settings.backupPlatform{key}");
+            let lines: Vec<&str> = message.lines().rev().take(4).collect();
+            for (line, parts) in lines.iter().rev().zip([
+                ["Acme {program}", "python.exe -c import x"],
+                ["Other", ""],
+                ["Kept", "kept.json"],
+                ["Gone", "gone.json"],
+            ]) {
+                assert!(line.starts_with("\u{2022} "), "{locale:?}: {message}");
+                for part in parts {
+                    assert!(line.contains(part), "{locale:?}: {part} in {message}");
+                }
+            }
+            for key in [
+                "Platforms",
+                "PlatformProgram",
+                "PlatformNoProgram",
+                "PlatformNew",
+                "PlatformReplaced",
+                "PlatformRemoved",
+                "PlatformUnused",
+                "Cut",
+            ] {
+                let key = format!("settings.backup{key}");
                 assert_ne!(translate(locale, &key), key, "{locale:?}");
             }
         }
@@ -169,10 +229,36 @@ mod tests {
             .resolve(Locale::En);
         assert!(
             en.ends_with(
-                "Custom platforms this backup adds or replaces:\n\
-                 - Acme {program} (replaced): launches python.exe -c import x\n\
-                 - Other (new): launches nothing on this PC"
+                "What this backup does to custom platforms:\n\
+                 \u{2022} Acme {program} (replaced): launches python.exe -c import x\n\
+                 \u{2022} Other (new): launches nothing on this PC\n\
+                 \u{2022} Kept (not used): the app uses kept.json instead\n\
+                 \u{2022} Gone (removed): gone.json is overwritten"
             ),
+            "{en}"
+        );
+    }
+
+    #[test]
+    fn a_text_of_the_file_too_long_for_the_restore_confirm_is_cut_in_words() {
+        let mut preview = preview();
+        preview.app_version = "9".repeat(5000);
+        let long = "x".repeat(5000);
+        preview.platforms = vec![
+            platform(&long, BackupPlatformChange::New, "", &long),
+            platform("Kept", BackupPlatformChange::Unused, &long, ""),
+        ];
+        for locale in accshift_app::i18n::LOCALES {
+            let message = restore_confirm(&preview, locale).message.resolve(locale);
+            assert!(message.chars().count() < 2000, "{locale:?}: {message}");
+            assert_eq!(message.matches("5000").count(), 4, "{locale:?}: {message}");
+        }
+        let en = restore_confirm(&preview, Locale::En)
+            .message
+            .resolve(Locale::En);
+        let name = format!("{} [cut here, 5000 characters in all]", "x".repeat(60));
+        assert!(
+            en.contains(&format!("\u{2022} {name} (new): launches x")),
             "{en}"
         );
     }
