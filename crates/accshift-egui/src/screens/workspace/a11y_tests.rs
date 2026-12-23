@@ -128,11 +128,13 @@ fn the_arrows_focus_the_card_itself() {
 #[test]
 fn the_arrows_focus_the_row_itself() {
     let mut run = open("list-glass-dark-100");
+    run.click(pos2(816.0, 60.0));
+    wait(&mut run, 500);
+    assert!(run.workspace().list_mode);
     run.key(Key::ArrowDown);
-    assert!(run.workspace().kb_widget().is_some());
     reads(&mut run, "Smurfs");
-    run.key(Key::ArrowRight);
-    reads(&mut run, "chill");
+    run.key(Key::ArrowDown);
+    reads(&mut run, "main");
 }
 
 #[test]
