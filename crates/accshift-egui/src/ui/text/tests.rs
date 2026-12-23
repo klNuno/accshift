@@ -278,6 +278,363 @@ fn emoji_hangul_and_kana_have_a_face_on_windows() {
     }
 }
 
+/// Lays `text` out frame after frame, up to 10 s, until every character
+/// has a face; whether they do.
+#[cfg(any(windows, target_os = "macos"))]
+fn drawn_in_time(ctx: &Context, text: &str) -> bool {
+    let style = TextStyle::new(13.0, 500);
+    let font = |ctx: &Context| {
+        let family = super::book::resolve(ctx, &style.family, 500, 13.0)?.family;
+        Some(egui::FontId::new(13.0, family))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let drawn = frames(ctx, 1, |ctx| {
+            layout(ctx, text, &style, at(0.0)).is_some()
+                && font(ctx).is_some_and(|id| ctx.fonts_mut(|f| f.has_glyphs(&id, text)))
+        });
+        if drawn || std::time::Instant::now() > deadline {
+            return drawn;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Neither Segoe UI nor San Francisco has these scripts, and every Windows
+/// and macOS ships a face that does.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn names_in_any_script_get_a_face() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    for name in [
+        "\u{E2A}\u{E21}\u{E0A}\u{E32}\u{E22}",
+        "\u{905}\u{930}\u{94D}\u{91C}\u{941}\u{928}",
+        "\u{645}\u{631}\u{64A}\u{645}",
+    ] {
+        assert!(drawn_in_time(&ctx, name), "{name:?} has no face");
+    }
+}
+
+/// A screen at 150 % draws a 13 px name at 20 px, where Segoe UI and the Thai
+/// face Windows ships both smooth the vertical axis; at 13 px neither does.
+#[cfg(windows)]
+#[test]
+fn a_found_face_is_smoothed_like_its_family() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    assert!(drawn_in_time(&ctx, "\u{E2A}\u{E21}\u{E0A}"));
+    let ui: std::sync::Arc<str> = super::UI_STACK.into();
+    for (ppem, smoothing) in [(13.0, "~a"), (20.0, "~s")] {
+        let family = resolve(&ctx, &ui, 400, ppem).unwrap().family;
+        let keys = ctx.fonts(|f| f.definitions().families[&family].clone());
+        assert!(keys.len() > 1, "no face was found: {keys:?}");
+        for key in keys {
+            assert!(key.ends_with(smoothing), "{key} at {ppem} px");
+        }
+    }
+}
+
+/// U+10380, a cuneiform letter no UI face, bundled face or egui font has.
+const NO_FACE: &str = "\u{10380}";
+
+/// What a search answers in these tests.
+fn found_face() -> super::faces::Entry {
+    super::faces::Entry {
+        source: super::faces::Source::Bundled("Found.ttf", super::faces::VT323),
+        index: 0,
+        weight: 400,
+    }
+}
+
+/// Whether every family ends with [`found_face`].
+fn closed_by_found(ctx: &Context) -> bool {
+    ctx.fonts(|f| {
+        f.definitions()
+            .families
+            .values()
+            .all(|keys| keys.last().is_some_and(|key| key.starts_with("Found.ttf")))
+    })
+}
+
+/// Installs the fonts with `find` instead of the system's answer and draws
+/// [`NO_FACE`] at three weights until `done`, for 10 s at most.
+fn draw_no_face(find: super::missing::Find, done: impl Fn(&Context) -> bool) -> Context {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let styles = [400, 500, 700].map(|weight| TextStyle::new(13.0, weight));
+    // Where 500 is a face of its own (San Francisco), its family is only
+    // there from the second frame.
+    frames(&ctx, 2, |ctx| {
+        for style in &styles {
+            layout(ctx, "covered", style, at(0.0));
+        }
+    });
+    book(&ctx).lock().unwrap().find = find;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done(&ctx) && std::time::Instant::now() < deadline {
+        frames(&ctx, 1, |ctx| {
+            for style in &styles {
+                let laid = layout(ctx, NO_FACE, style, at(0.0));
+                assert!(
+                    laid.is_some(),
+                    "the text shows while its face is looked for"
+                );
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    ctx
+}
+
+#[test]
+fn a_character_without_a_face_is_asked_for_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let ctx = draw_no_face(
+        |c| {
+            assert!(std::thread::current().name() == Some("font-fallback"));
+            // A desktop without a Japanese face gets asked for the kana too.
+            if NO_FACE.contains(c) {
+                ASKED.fetch_add(1, Ordering::SeqCst);
+            }
+            Vec::new()
+        },
+        |_| ASKED.load(Ordering::SeqCst) > 0,
+    );
+    // The CJK faces rebuild every font: the answer outlives them.
+    frames(&ctx, 6, |ctx| {
+        for text in [NO_FACE, "\u{3042}", "covered"] {
+            layout(ctx, text, &TextStyle::new(13.0, 600), at(0.0));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    });
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+}
+
+/// A first frame shows many names at once: each must not start processes of
+/// its own.
+#[test]
+fn one_search_runs_at_a_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    let ctx = Context::default();
+    install(&ctx, false);
+    book(&ctx).lock().unwrap().find = |_| {
+        MOST.fetch_max(RUNNING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        DONE.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    };
+    let names: Vec<String> = ('\u{10380}'..'\u{10388}').map(String::from).collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while DONE.load(Ordering::SeqCst) < names.len() && std::time::Instant::now() < deadline {
+        frames(&ctx, 1, |ctx| {
+            for name in &names {
+                layout(ctx, name, &TextStyle::new(13.0, 600), at(0.0));
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(DONE.load(Ordering::SeqCst), names.len());
+    assert_eq!(MOST.load(Ordering::SeqCst), 1, "searches at the same time");
+}
+
+/// A frame full of names in several scripts: the first face found draws its
+/// own at once, without waiting for the other searches.
+#[test]
+fn a_face_joins_while_other_searches_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static JOINED: AtomicBool = AtomicBool::new(false);
+    static LATE: AtomicBool = AtomicBool::new(false);
+    let ctx = Context::default();
+    install(&ctx, false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    book(&ctx).lock().unwrap().find = |c| {
+        if c == '\u{10380}' {
+            return vec![found_face()];
+        }
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !JOINED.load(Ordering::SeqCst) {
+            if std::time::Instant::now() > limit {
+                LATE.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Vec::new()
+    };
+    while !JOINED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        let joined = frames(&ctx, 1, |ctx| {
+            layout(
+                ctx,
+                "\u{10380}\u{16A0}\u{10330}",
+                &TextStyle::new(13.0, 500),
+                at(0.0),
+            );
+            closed_by_found(ctx)
+        });
+        JOINED.fetch_or(joined, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(JOINED.load(Ordering::SeqCst), "the face never joined");
+    assert!(
+        !LATE.load(Ordering::SeqCst),
+        "it waited for the other search"
+    );
+}
+
+/// A name can hold anything: characters no font agrees on are not searched,
+/// and neither is an endless list of them.
+#[test]
+fn searches_are_bounded() {
+    use super::missing::{Missing, MOST_ASKED};
+    let missing = Missing::default();
+    assert!(!missing.ask('\u{E000}'), "private use");
+    assert!(!missing.ask('\u{F0000}'), "private use, plane 15");
+    let asked = (0x10380..0x12380)
+        .filter_map(char::from_u32)
+        .filter(|c| missing.ask(*c))
+        .count();
+    assert_eq!(asked, MOST_ASKED);
+}
+
+/// A search that dies takes neither the characters that wait with it nor the
+/// next search away.
+#[test]
+fn a_search_that_dies_lets_the_next_one_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static AGAIN: AtomicBool = AtomicBool::new(false);
+    let ctx = Context::default();
+    install(&ctx, false);
+    book(&ctx).lock().unwrap().find = |c| {
+        assert!(c != '\u{10380}', "a font file that cannot be read");
+        AGAIN.store(true, Ordering::SeqCst);
+        Vec::new()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !AGAIN.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        frames(&ctx, 1, |ctx| {
+            layout(
+                ctx,
+                "\u{10380}\u{10381}",
+                &TextStyle::new(13.0, 500),
+                at(0.0),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        AGAIN.load(Ordering::SeqCst),
+        "no search after the failed one"
+    );
+}
+
+#[test]
+fn a_found_face_closes_every_family_under_its_name() {
+    // Every layout of these frames is drawn: no family changes its name.
+    let ctx = draw_no_face(
+        |_| vec![found_face()],
+        |ctx| ctx.cumulative_pass_nr() > 0 && closed_by_found(ctx),
+    );
+    assert!(closed_by_found(&ctx));
+}
+
+/// egui shapes a right to left word itself and lists its glyphs from the
+/// left: the galley of a scaled card must come from the text, not from them.
+#[test]
+fn a_transform_keeps_a_right_to_left_word() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400);
+    let drawn = |ctx: &Context| -> Vec<char> {
+        let laid = layout(ctx, "\u{645}\u{631}\u{64A}\u{645}", &style, at(0.0)).unwrap();
+        let glyphs = laid.galley.rows.iter().flat_map(|r| &r.row.glyphs);
+        glyphs.map(|g| g.chr).collect()
+    };
+    let (plain, scaled) = frames(&ctx, 2, |ctx| {
+        let plain = drawn(ctx);
+        let half = egui::emath::TSTransform::from_scaling(0.5);
+        set_transform(ctx, Some(half));
+        let scaled = drawn(ctx);
+        set_transform(ctx, None);
+        (plain, scaled)
+    });
+    assert_eq!(plain, scaled);
+}
+
+/// Each row's glyphs, as a character and an advance: a mark drawn before its
+/// letter, or a word drawn from the right, changes them.
+#[cfg(any(windows, target_os = "macos"))]
+fn drawn_rows(laid: &TextLayout) -> Vec<Vec<(char, f32)>> {
+    let rows = laid.galley.rows.iter();
+    rows.map(|r| {
+        r.row
+            .glyphs
+            .iter()
+            .map(|g| (g.chr, g.advance_width))
+            .collect()
+    })
+    .collect()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn same_glyphs(got: &[(char, f32)], want: &[(char, f32)]) -> bool {
+    got.len() == want.len()
+        && got
+            .iter()
+            .zip(want)
+            .all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 0.01)
+}
+
+/// The glyphs of an Indic or Arabic name are not its characters in order: a
+/// line that wraps or is cut must show the ones the whole name has, scaled
+/// or not.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_wrapped_or_cut_name_keeps_its_glyphs() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let whole = TextStyle::new(13.0, 500);
+    let mut wrapped = whole.clone();
+    wrapped.nowrap = false;
+    let mut cut = whole.clone();
+    cut.nowrap = true;
+    cut.ellipsis = true;
+    let narrow = Rect::from_min_size(pos2(0.3, 0.0), vec2(44.0, 0.0));
+    for name in [
+        "\u{905}\u{930}\u{94D}\u{91C}\u{941}\u{928} \u{915}\u{93F}\u{930}\u{923} \u{938}\u{93F}\u{902}\u{939}",
+        "\u{645}\u{62D}\u{645}\u{62F} \u{627}\u{644}\u{623}\u{645}\u{64A}\u{646}",
+        "Jean Dupont Martin",
+    ] {
+        assert!(drawn_in_time(&ctx, name), "{name:?} has no face");
+        for scale in [1.0, 0.75] {
+            let [whole, wrapped, cut] = frames(&ctx, 1, |ctx| {
+                let scaled = egui::emath::TSTransform::from_scaling(scale);
+                set_transform(ctx, Some(scaled));
+                let rows = [(&whole, at(0.0)), (&wrapped, narrow), (&cut, narrow)]
+                    .map(|(style, rect)| drawn_rows(&layout(ctx, name, style, rect).unwrap()));
+                set_transform(ctx, None);
+                rows
+            });
+            assert!(wrapped.len() > 1, "{name:?} fits on a line");
+            assert!(
+                same_glyphs(&wrapped.concat(), &whole[0]),
+                "{name:?} wrapped at {scale}: {wrapped:?} against {whole:?}"
+            );
+            let (dots, kept) = cut[0].split_last().unwrap();
+            assert_eq!(dots.0, '\u{2026}');
+            assert!(
+                !kept.is_empty() && same_glyphs(kept, &whole[0][..kept.len()]),
+                "{name:?} cut at {scale}: {cut:?} against {whole:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn caret_offsets_pair_glyphs_and_characters() {
     // One glyph per character.

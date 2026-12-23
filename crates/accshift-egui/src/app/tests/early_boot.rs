@@ -37,6 +37,13 @@ fn a_boot_read_after_the_model_exists_asks_for_a_frame() {
     let mock = mock();
     let (early, task) = early_boot();
     let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    // The fonts ask for the first frames themselves, and egui tells the
+    // window of one request at a time: draw them, then let the boot land.
+    while ctx.has_requested_repaint() {
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+    }
     let before = repaints.load(std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || task.run(mock.as_ref()))
         .join()

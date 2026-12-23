@@ -12,6 +12,8 @@
 //!   face's ascent and descent rounded separately at the device font size and
 //!   the half-leading floored to whole device px ([`LineBox`]); every glyph
 //!   is moved onto that baseline, whatever face drew it;
+//! - the faces of the characters the stack does not cover, looked for when
+//!   one shows up ([`missing`]);
 //! - the coverage curve of Skia's grayscale glyphs ([`gamma`]), applied by the
 //!   software backend.
 //!
@@ -29,6 +31,7 @@ mod fallback;
 mod fontconfig;
 pub mod gamma;
 mod layout;
+mod missing;
 mod style;
 #[cfg(test)]
 mod tests;
