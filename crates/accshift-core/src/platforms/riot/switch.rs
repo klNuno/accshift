@@ -284,12 +284,14 @@ pub fn open_client_for_reconnect(app_handle: AppCtx, profile_id: String) -> Resu
     result
 }
 
-/// The work of [`open_client_for_reconnect`]. A target already in place (its
-/// account is the one signed in, or it is current and nobody can say) only
-/// needs the client. Otherwise the signed-in account is saved into its own
-/// profile, the live session is cleared and the target becomes current, in
-/// that order: until the clear, a failure leaves the outgoing profile current
-/// on its own session. The target's saved session and mark stay as they are.
+/// The work of [`open_client_for_reconnect`]. A target already in place (it
+/// is current, and its account is the one signed in or nobody can say) only
+/// needs the client. When its account is signed in while another profile is
+/// current, its session is saved to it and it becomes current. Otherwise the
+/// signed-in account is saved into its own profile, the live session is
+/// cleared and the target becomes current, in that order: until the clear, a
+/// failure leaves the outgoing profile current on its own session, and the
+/// target's saved session and mark stay as they are.
 pub(super) fn open_login_for_profile(
     app_handle: &dyn AppContext,
     target_id: &str,
@@ -298,12 +300,18 @@ pub(super) fn open_login_for_profile(
     guard: &dyn Fn() -> Result<(), String>,
     io: &SwitchIo,
 ) -> Result<(), String> {
-    let outgoing =
-        |cfg: &config::AppConfig| outgoing_profile_id(cfg, SWITCH_BACKUP_STATES, live_identity);
-    if outgoing(&config::load_config(app_handle)) == target_id {
+    let outgoing = |cfg: &config::AppConfig| {
+        outgoing_profile_id(cfg, SWITCH_BACKUP_STATES, live_identity, Some(target_id))
+    };
+    let stored = config::load_config(app_handle);
+    let signed_in = outgoing(&stored) == target_id;
+    if signed_in && stored.riot.current_profile_id == target_id {
         return (io.launch)(RIOT_CLIENT_PRODUCT);
     }
-    guard()?;
+    // The client of an account already signed in is not closed.
+    if !signed_in {
+        guard()?;
+    }
     // Same order as a switch: the config is read once no watch writes to it.
     crate::platforms::session_marks::supersede_watch(app_handle, "riot");
     let mut cfg = config::load_config(app_handle);
@@ -312,10 +320,14 @@ pub(super) fn open_login_for_profile(
         return Err("Riot profile not found".into());
     }
     let outgoing_id = outgoing(&cfg);
-    quit_for_switch(app_handle, io)?;
+    if !signed_in {
+        quit_for_switch(app_handle, io)?;
+    }
     let work = (|| {
-        let plan = plan_outgoing_backup(
-            find_profile(&cfg, &outgoing_id),
+        let plan = plan_stored_backup(
+            app_handle,
+            &cfg,
+            &outgoing_id,
             SWITCH_BACKUP_STATES,
             riot_settings_file_ready(install_dir).unwrap_or(false),
             live_identity,
@@ -328,10 +340,16 @@ pub(super) fn open_login_for_profile(
             install_dir,
             live_identity,
         )?;
-        clear_live_session_for_login(app_handle, install_dir)?;
+        if !signed_in {
+            clear_live_session_for_login(app_handle, install_dir)?;
+        }
         cfg.riot.current_profile_id = target_id.to_string();
         config::save_config(app_handle, &cfg)
     })();
+    if signed_in {
+        work?;
+        return (io.launch)(RIOT_CLIENT_PRODUCT);
+    }
     relaunch_after_quit(work, || (io.launch)(RIOT_CLIENT_PRODUCT))
 }
 
@@ -352,6 +370,15 @@ fn save_outgoing_session(
                 app_handle,
                 "riot.switch_profile",
                 "Skipped the outgoing backup: the signed-in Riot account is not this profile's",
+                format!("profile={}", crate::platforms::redact_id(outgoing_id)),
+            );
+            Ok(false)
+        }
+        OutgoingBackup::Unattributed => {
+            log_platform_info(
+                app_handle,
+                "riot.switch_profile",
+                "Skipped the outgoing backup: the profile is expired and the signed-in Riot account could not be read",
                 format!("profile={}", crate::platforms::redact_id(outgoing_id)),
             );
             Ok(false)
@@ -516,7 +543,8 @@ pub(super) fn switch_after_quit(
     live_identity: Option<&RiotDetectedIdentity>,
 ) -> Result<SwitchWork, String> {
     let current_id = cfg.riot.current_profile_id.clone();
-    let outgoing_id = outgoing_profile_id(cfg, SWITCH_BACKUP_STATES, live_identity);
+    let outgoing_id =
+        outgoing_profile_id(cfg, SWITCH_BACKUP_STATES, live_identity, Some(target_id));
     let mut kept_live = false;
     if !outgoing_id.trim().is_empty() {
         if !is_valid_profile_id(&outgoing_id) {
@@ -533,16 +561,22 @@ pub(super) fn switch_after_quit(
                 refuse_unrecorded_account(app_handle, profile, live_identity)?;
             }
         }
-        let plan = plan_outgoing_backup(
-            find_profile(cfg, &outgoing_id),
+        let plan = plan_stored_backup(
+            app_handle,
+            cfg,
+            &outgoing_id,
             SWITCH_BACKUP_STATES,
             has_live_tokens,
             live_identity,
         );
-        let unconfirmed = OutgoingBackup::Backup {
-            adopt_identity: false,
-        };
-        if outgoing_id == target_id && plan == unconfirmed {
+        let unconfirmed = matches!(
+            plan,
+            OutgoingBackup::Unattributed
+                | OutgoingBackup::Backup {
+                    adopt_identity: false
+                }
+        );
+        if outgoing_id == target_id && unconfirmed {
             log_platform_info(
                 app_handle,
                 "riot.switch_profile",

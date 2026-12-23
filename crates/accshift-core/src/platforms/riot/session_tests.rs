@@ -322,7 +322,7 @@ fn a_setup_saves_the_session_of_the_account_signed_in() {
     ];
     let outgoing = |current: &str, live: Option<RiotDetectedIdentity>| {
         let cfg = config_with(profiles.clone(), current);
-        outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, live.as_ref())
+        outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, live.as_ref(), None)
     };
     // An earlier setup failed or was cancelled, or A was signed in by hand.
     for current in ["pending", "", "b"] {
@@ -1488,20 +1488,138 @@ fn a_login_that_could_not_open_leaves_the_signed_in_account_in_place() {
 }
 
 #[test]
-fn opening_the_login_of_the_profile_in_place_only_starts_the_client() {
-    // Current with nobody named, or already signed in to by hand.
-    for (tag, signed_in, current) in [
-        ("login-current", None, EXPIRED),
-        ("login-already", Some(live("puuid-expired")), SIGNED_IN),
+fn opening_the_login_of_the_current_profile_with_nobody_named_only_starts_the_client() {
+    let fx = reconnect_fixture("login-current", EXPIRED);
+    let (result, events) = open_login(&fx, None, Err("in a game".into()), Ok(()));
+    assert_eq!(result, Ok(()));
+    assert_eq!(events, ["launch riot-client"]);
+    assert!(fx.live().contains("token-t1"));
+    assert_eq!(
+        config::load_config(&fx.ctx).riot.current_profile_id,
+        EXPIRED
+    );
+}
+
+#[test]
+fn opening_the_login_of_the_account_already_signed_in_makes_it_current() {
+    // Signed in by hand while another profile is current; or a second profile
+    // of the same account is the current one.
+    for (tag, puuid) in [
+        ("login-already", "puuid-expired"),
+        ("login-twin", "puuid-signed-in"),
     ] {
-        let fx = reconnect_fixture(tag, current);
-        let (result, events) = open_login(&fx, signed_in, Err("in a game".into()), Ok(()));
+        let fx = reconnect_fixture(tag, SIGNED_IN);
+        config::update_config(&fx.ctx, |cfg| {
+            find_profile_mut(cfg, EXPIRED).unwrap().account_puuid = puuid.into();
+        })
+        .unwrap();
+        let (result, events) = open_login(&fx, Some(live(puuid)), Err("in a game".into()), Ok(()));
+
         assert_eq!(result, Ok(()), "{tag}");
         assert_eq!(events, ["launch riot-client"], "{tag}");
-        assert!(fx.live().contains("token-t1"), "{tag}");
-        assert_eq!(
-            config::load_config(&fx.ctx).riot.current_profile_id,
-            current
+        assert!(fx.live().contains("token-t1"), "{tag}: {}", fx.live());
+        let cfg = config::load_config(&fx.ctx);
+        assert_eq!(cfg.riot.current_profile_id, EXPIRED, "{tag}");
+        assert!(
+            fx.snapshot(EXPIRED).contains("token-t1"),
+            "{tag}: the live session was not saved to its profile"
         );
+        assert!(fx.snapshot(SIGNED_IN).contains("token-t0"), "{tag}");
     }
+}
+
+#[test]
+fn switching_to_a_second_profile_of_the_signed_in_account_keeps_its_live_session() {
+    // The expired profile's account was added again: both have its PUUID.
+    let (old, twin, other) = ("riot-profile-old", "riot-profile-twin", "riot-profile-x");
+    let fx = SwitchFixture::new("target-twin", twin);
+    let mut cfg = config_with(
+        vec![
+            profile(old, "ready", "puuid-a"),
+            profile(twin, "ready", "puuid-a"),
+            profile(other, "ready", "puuid-x"),
+        ],
+        other,
+    );
+    let signed_in = live("puuid-a");
+    let work = switch_after_quit(&fx.ctx, &mut cfg, twin, Some(&fx.install), Some(&signed_in));
+    assert_eq!(work, Ok(SwitchWork::Switched));
+    assert!(
+        fx.live().contains("token-t1"),
+        "T0 replaced T1: {}",
+        fx.live()
+    );
+    assert!(fx.snapshot(twin).contains("token-t1"));
+    assert_eq!(cfg.riot.current_profile_id, twin);
+}
+
+// -- An unnamed session is never saved into an expired profile ------------
+
+/// An expired profile is current: a reconnect made it so and was given up,
+/// then another account was signed in by hand and the client closed. `marked`
+/// says how it reads as expired: the mark of an earlier switch, or its saved
+/// session past the restore window. Its saved copy holds `token-a0`.
+fn abandoned_reconnect(tag: &str, marked: bool) -> (SwitchFixture, config::AppConfig) {
+    use crate::platforms::session_marks::{set_mark_in, SessionMark};
+    let fx = reconnect_fixture(tag, EXPIRED);
+    fs::write(
+        &fx.settings,
+        if marked {
+            "private: token-a0\nsessions: {}\n".to_string()
+        } else {
+            "psl:\n  authorization:\n    riot-client:\n      last_token_creation_time: 1500000000000\n      max_duration_between_restores: 60\n      refresh_token: token-a0\n".to_string()
+        },
+    )
+    .unwrap();
+    backup_live_snapshot(&fx.ctx, EXPIRED, Some(&fx.install)).unwrap();
+    fx.write_live("token-t1");
+    let mut cfg = config::load_config(&fx.ctx);
+    if marked {
+        set_mark_in(&mut cfg, "riot", EXPIRED, SessionMark::default());
+    }
+    config::save_config(&fx.ctx, &cfg).unwrap();
+    (fx, cfg)
+}
+
+#[test]
+fn an_unnamed_session_never_replaces_the_copy_of_an_expired_profile() {
+    let marks = |cfg: &config::AppConfig| cfg.session_marks.clone();
+    for (tag, marked) in [("abandoned-marked", true), ("abandoned-window", false)] {
+        // A switch to another profile.
+        let (fx, mut cfg) = abandoned_reconnect(tag, marked);
+        let before = marks(&cfg);
+        let work = switch_after_quit(&fx.ctx, &mut cfg, SIGNED_IN, Some(&fx.install), None);
+        assert_eq!(work, Ok(SwitchWork::Switched), "{tag}");
+        assert!(
+            fx.snapshot(EXPIRED).contains("token-a0"),
+            "{tag}: another account's session replaced the copy"
+        );
+        assert_eq!(marks(&cfg), before, "{tag}: the mark was lifted");
+        assert!(fx.live().contains("token-t0"), "{tag}: {}", fx.live());
+        drop(fx);
+
+        // A new account setup.
+        let (fx, mut cfg) = abandoned_reconnect(tag, marked);
+        backup_before_setup(&fx.ctx, &mut cfg, EXPIRED, Some(&fx.install), None).unwrap();
+        assert!(fx.snapshot(EXPIRED).contains("token-a0"), "{tag}: setup");
+        assert_eq!(marks(&cfg), before, "{tag}: setup");
+        drop(fx);
+
+        // A named session is still saved: the profile's own new login.
+        let (fx, mut cfg) = abandoned_reconnect(tag, marked);
+        let own = live("puuid-expired");
+        switch_after_quit(&fx.ctx, &mut cfg, SIGNED_IN, Some(&fx.install), Some(&own)).unwrap();
+        assert!(fx.snapshot(EXPIRED).contains("token-t1"), "{tag}: own");
+        assert!(marks(&cfg).is_empty(), "{tag}: own");
+    }
+}
+
+#[test]
+fn reselecting_an_expired_current_profile_never_restores_its_older_copy() {
+    // Nobody can say whose session is live: it may be the profile's new one.
+    let (fx, mut cfg) = abandoned_reconnect("abandoned-reselected", true);
+    let work = switch_after_quit(&fx.ctx, &mut cfg, EXPIRED, Some(&fx.install), None);
+    assert_eq!(work, Ok(SwitchWork::KeptUnconfirmed));
+    assert!(fx.live().contains("token-t1"), "{}", fx.live());
+    assert!(fx.snapshot(EXPIRED).contains("token-a0"));
 }

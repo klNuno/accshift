@@ -154,3 +154,25 @@ pub fn expired_profile_ids(app_handle: AppCtx) -> Result<Vec<String>, String> {
         crate::platforms::now_unix_ms(),
     ))
 }
+
+/// Whether a stored profile shows as expired: marked after a switch, or its
+/// saved session is past its restore window.
+pub(super) fn profile_reads_expired(
+    app_handle: &dyn AppContext,
+    cfg: &config::AppConfig,
+    profile_id: &str,
+) -> bool {
+    use crate::platforms::session_marks::SessionState;
+    let marked = cfg
+        .session_marks
+        .get("riot")
+        .and_then(|marks| marks.get(profile_id))
+        .is_some_and(|mark| mark.state == SessionState::Expired);
+    marked
+        || find_profile(cfg, profile_id).is_some_and(|profile| {
+            app_profiles_root(app_handle).is_ok_and(|root| {
+                let now_ms = crate::platforms::now_unix_ms();
+                !expired_profile_ids_in(std::slice::from_ref(profile), &root, now_ms).is_empty()
+            })
+        })
+}

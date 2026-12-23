@@ -171,26 +171,62 @@ pub(super) enum OutgoingBackup {
     /// The live session is another account's: saving it would overwrite the
     /// profile's snapshot with the wrong account.
     IdentityMismatch,
+    /// Nobody can name the live session and the profile's own is expired:
+    /// whoever signed in since may be another account.
+    Unattributed,
 }
 
 /// The profile the live session belongs to, before it is replaced or cleared:
 /// the one whose account the client names, else the current one. The current
 /// profile is not proof: a cancelled setup leaves none, and an account can be
-/// signed in inside the client.
+/// signed in inside the client. Two profiles can hold the same account: the
+/// `target_id` of a switch comes first, so its own live session is never taken
+/// for another profile's, then the current one.
 pub(super) fn outgoing_profile_id(
     cfg: &config::AppConfig,
     eligible_states: &[&str],
     live: Option<&RiotDetectedIdentity>,
+    target_id: Option<&str>,
 ) -> String {
     let current_id = &cfg.riot.current_profile_id;
     let owns_live = |profile: &&RiotProfileConfig| {
         eligible_states.contains(&profile.snapshot_state.as_str())
             && check_live_identity(profile, live) == IdentityCheck::Match
     };
-    find_profile(cfg, current_id)
-        .filter(owns_live)
-        .or_else(|| cfg.riot.profiles.iter().find(owns_live))
+    target_id
+        .into_iter()
+        .chain([current_id.as_str()])
+        .filter_map(|id| find_profile(cfg, id))
+        .chain(&cfg.riot.profiles)
+        .find(owns_live)
         .map_or_else(|| current_id.clone(), |profile| profile.id.clone())
+}
+
+/// [`plan_outgoing_backup`] for a stored profile. An unnamed session is the
+/// profile's own most of the time, except when the profile is expired: a
+/// reconnect that was given up leaves it current, and any account may have
+/// signed in since.
+pub(super) fn plan_stored_backup(
+    app_handle: &dyn AppContext,
+    cfg: &config::AppConfig,
+    profile_id: &str,
+    eligible_states: &[&str],
+    has_live_tokens: bool,
+    live: Option<&RiotDetectedIdentity>,
+) -> OutgoingBackup {
+    let plan = plan_outgoing_backup(
+        find_profile(cfg, profile_id),
+        eligible_states,
+        has_live_tokens,
+        live,
+    );
+    let unnamed = OutgoingBackup::Backup {
+        adopt_identity: false,
+    };
+    if plan == unnamed && profile_reads_expired(app_handle, cfg, profile_id) {
+        return OutgoingBackup::Unattributed;
+    }
+    plan
 }
 
 pub(super) fn plan_outgoing_backup(

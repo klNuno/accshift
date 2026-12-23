@@ -621,7 +621,7 @@ pub fn begin_profile_setup(app_handle: AppCtx) -> Result<RiotProfileSetupStatus,
     // then we backup. Without this, the file contains pre-rotation tokens that
     // are invalid.
     let identity = detect_live_identity().ok();
-    let prev_id = outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, identity.as_ref());
+    let prev_id = outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, identity.as_ref(), None);
     let prev_needs_backup = !prev_id.is_empty()
         && find_profile(&cfg, &prev_id)
             .is_some_and(|p| SETUP_BACKUP_STATES.contains(&p.snapshot_state.as_str()));
@@ -677,8 +677,10 @@ pub(super) fn backup_before_setup(
     identity: Option<RiotDetectedIdentity>,
 ) -> Result<(), String> {
     let has_live_tokens = riot_settings_file_ready(install_dir).unwrap_or(false);
-    let plan = plan_outgoing_backup(
-        find_profile(cfg, prev_id),
+    let plan = plan_stored_backup(
+        app_handle,
+        cfg,
+        prev_id,
         SETUP_BACKUP_STATES,
         has_live_tokens,
         identity.as_ref(),
@@ -690,6 +692,15 @@ pub(super) fn backup_before_setup(
                 app_handle,
                 "riot.begin_setup",
                 "Skipped the backup before setup: the signed-in Riot account is not the current profile's",
+                format!("profile={}", crate::platforms::redact_id(prev_id)),
+            );
+            Ok(())
+        }
+        OutgoingBackup::Unattributed => {
+            log_platform_info(
+                app_handle,
+                "riot.begin_setup",
+                "Skipped the backup before setup: the profile is expired and the signed-in Riot account could not be read",
                 format!("profile={}", crate::platforms::redact_id(prev_id)),
             );
             Ok(())
