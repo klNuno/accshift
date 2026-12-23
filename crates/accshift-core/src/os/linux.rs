@@ -137,7 +137,7 @@ pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> super::Shutd
     // `steam -shutdown` forwards the request to the running instance through
     // the launcher script / Snap wrapper / Flatpak app, same resolution as
     // launch_steam.
-    let sent = super::detach_stdio(steam_launch_command(steam_path).arg("-shutdown")).spawn();
+    let sent = super::start_launcher(steam_launch_command(steam_path).arg("-shutdown"));
     super::ShutdownRequest {
         delivered: sent.is_ok(),
         through_uac: false,
@@ -149,10 +149,8 @@ pub fn launch_steam(
     _run_as_admin: bool,
     launch_options: &[String],
 ) -> Result<(), AppError> {
-    super::detach_stdio(steam_launch_command(steam_path).args(launch_options))
-        .spawn()
-        .map_err(|e| AppError::ProcessStart(e.to_string()))?;
-    Ok(())
+    super::start_launcher(steam_launch_command(steam_path).args(launch_options))
+        .map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
 // Builds the base command to launch/signal Steam for the install `steam_path`

@@ -424,11 +424,7 @@ pub fn launch_steam(
         shell_execute("runas", &steam_exe.to_string_lossy(), &args)
     } else {
         spawn_or_elevate(
-            || {
-                super::detach_stdio(hidden_command(&steam_exe).args(launch_options))
-                    .spawn()
-                    .map(drop)
-            },
+            || super::start_launcher(hidden_command(&steam_exe).args(launch_options)),
             || {
                 let args = quote_windows_args(launch_options);
                 shell_execute("runas", &steam_exe.to_string_lossy(), &args)

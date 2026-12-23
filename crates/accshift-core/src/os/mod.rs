@@ -2,6 +2,8 @@ use crate::error::AppError;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(any(not(target_os = "windows"), test))]
+mod appimage;
 mod common;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -15,6 +17,8 @@ pub mod registry;
 mod secrets;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod steam_registry;
+#[cfg(not(target_os = "windows"))]
+mod unix;
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod unsupported;
 #[cfg(target_os = "windows")]
@@ -85,16 +89,28 @@ pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Com
     std::process::Command::new(program)
 }
 
-/// Give a launcher (Steam, Riot Client, Battle.net, a descriptor's binary) no
-/// stdio of ours. It outlives the accshift process that starts it, and a
-/// script reading `accshift switch` through a pipe would otherwise wait for
-/// the launcher to exit before its read ends.
-pub fn detach_stdio(command: &mut std::process::Command) -> &mut std::process::Command {
+/// Give a launcher no stdio of ours. It outlives the accshift process that
+/// starts it, and a script reading `accshift switch` through a pipe would
+/// otherwise wait for the launcher to exit before its read ends.
+fn detach_stdio(command: &mut std::process::Command) -> &mut std::process::Command {
     use std::process::Stdio;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+}
+
+/// Start a launcher (Steam, Riot Client, Battle.net, a descriptor's binary),
+/// which outlives accshift and must take nothing of it along.
+#[cfg(target_os = "windows")]
+pub fn start_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
+    detach_stdio(command).spawn().map(drop)
+}
+
+/// See the Windows variant above.
+#[cfg(not(target_os = "windows"))]
+pub fn start_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
+    unix::start_apart(command).map(drop)
 }
 
 /// Keep this process's standard handles out of every child it starts. Call

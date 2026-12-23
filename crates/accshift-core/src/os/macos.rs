@@ -157,10 +157,8 @@ pub fn launch_steam(
     let binary = steam_path
         .join("Steam.AppBundle/Steam/Contents/MacOS")
         .join(steam_executable_name());
-    super::detach_stdio(Command::new(binary).args(launch_options))
-        .spawn()
-        .map_err(|e| AppError::ProcessStart(e.to_string()))?;
-    Ok(())
+    super::start_launcher(Command::new(binary).args(launch_options))
+        .map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
 pub use super::picker::{select_file, select_folder};
