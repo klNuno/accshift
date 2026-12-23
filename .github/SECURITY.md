@@ -42,7 +42,8 @@ Out of scope:
 
 - Vulnerabilities in the game launchers or their services (Steam, Riot Games,
   Battle.net, Epic Games, Ubisoft Connect, Roblox, GOG Galaxy, Jagex Launcher,
-  Discord, EA app, Rockstar Games Launcher). Report those to the vendor.
+  Discord, EA app, Rockstar Games Launcher, Claude, Antigravity). Report those to
+  the vendor.
 - Social engineering, phishing, or physical access attacks.
 - Anything that requires an already compromised machine, an attacker with an
   interactive session as the same user, or malware already running with the
@@ -57,9 +58,10 @@ accshift never asks for or stores passwords. It snapshots the session state the
 launcher already keeps on disk, so switching accounts restores a local session
 rather than reauthenticating. Sensitive material (Steam Web API key, Roblox
 login cookie, session snapshots for Riot Games, Ubisoft Connect, Epic Games, GOG
-Galaxy, Jagex Launcher, Discord, the EA app and Rockstar Games Launcher, and the
-optional CS2 bridge token) is encrypted at rest with OS-backed protection: DPAPI
-on Windows, Secret Service via the `keyring` crate on Linux, Keychain on macOS.
+Galaxy, Jagex Launcher, Discord, the EA app, Rockstar Games Launcher, Claude and
+Antigravity, and the optional CS2 bridge token) is encrypted at rest with
+OS-backed protection: DPAPI on Windows, Secret Service via the `keyring` crate on
+Linux, Keychain on macOS.
 Snapshots are decrypted only while staging or restoring the selected session.
 Secrets are bound to your OS user session, so copying the config to another
 machine or user does not yield decryptable secrets. Battle.net does not use the

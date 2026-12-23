@@ -55,6 +55,8 @@ The command-line tool, checksums and older versions are on the
 | Discord         |  Beta   |       |       |
 | EA app          |  Beta   |       |       |
 | Rockstar Games  |  Beta   |       |       |
+| Claude          |  Beta   |       |       |
+| Antigravity     |  Beta   |       |       |
 
 Beta means built and working, but too few users have reported back to call it
 stable. [Open an issue](https://github.com/klNuno/accshift/issues/new/choose)
@@ -146,5 +148,5 @@ server/             # the telemetry worker
 ## License
 
 [MIT](LICENSE). Not affiliated with Valve, Blizzard, Riot Games, Epic Games,
-Ubisoft, Roblox Corporation, CD PROJEKT, Jagex, Discord, Electronic Arts
-or Rockstar Games. Use at your own risk.
+Ubisoft, Roblox Corporation, CD PROJEKT, Jagex, Discord, Electronic Arts,
+Rockstar Games, Anthropic or Google. Use at your own risk.

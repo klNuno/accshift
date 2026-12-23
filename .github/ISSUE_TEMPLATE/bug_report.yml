@@ -56,6 +56,8 @@ body:
         - Discord
         - EA app
         - Rockstar Games Launcher
+        - Claude
+        - Antigravity
         - Other
     validations:
       required: true
