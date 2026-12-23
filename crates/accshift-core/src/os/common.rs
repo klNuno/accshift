@@ -23,9 +23,9 @@ fn system_mutex() -> &'static Mutex<System> {
     })
 }
 
-/// Shared `System` instance. Rebuilding one per call re-allocates the whole
-/// process table; `wait_for_process_exit` polls every 100ms so this path is
-/// hot during switches. Refreshing in place reuses the allocations.
+/// Shared `System` instance, refreshed in place on Windows to reuse its
+/// allocations. On unix every call reads a new process table, so that a process
+/// has the name its last `exec` gave it.
 ///
 /// A full `ProcessesToUpdate::All` scan walks every process on the box. The
 /// hot polling path only cares about a handful of tracked pids, so it uses
