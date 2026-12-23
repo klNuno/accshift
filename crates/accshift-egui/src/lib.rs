@@ -183,7 +183,7 @@ impl Shell {
             let _ = rx.recv_timeout(accshift_app::lifecycle::GEOMETRY_SAVE_WAIT);
         }
         if let Screen::App(app) = &mut self.screen {
-            if let Err(error) = app.flush_app_state() {
+            if let Err(error) = app.flush_on_close() {
                 let _ = accshift_core::logging::append_app_log(
                     host.backend().context(),
                     "error",
@@ -646,6 +646,78 @@ mod tests {
             }
             drop(shell);
             let _ = std::fs::remove_dir_all(&dir.0);
+        }
+
+        /// A shell over a real app on `dir`, with "close to tray" just
+        /// turned on and not written yet.
+        fn shell_with_an_unsaved_setting(dir: &Arc<Scratch>) -> (Shell, Arc<RealBackend>) {
+            let backend = Arc::new(RealBackend::with_context(dir.clone()));
+            let ctx = egui::Context::default();
+            let mut app = crate::AppModel::real(&ctx, backend.clone(), None, None);
+            app.wait_boot(&ctx).expect("boot on scratch dir");
+            backend.boot_state().mark_completed();
+            app.flush_app_state().expect("the boot's own writes");
+            let stores = &mut app.booted_mut().expect("booted").stores;
+            let mut next = stores.settings().clone();
+            next.close_to_tray = true;
+            stores.save_settings(&next);
+            let shell = Shell::new(Screen::App(Box::new(app)), None)
+                .with_window(Host::new(backend.clone(), 0));
+            (shell, backend)
+        }
+
+        #[test]
+        fn a_close_during_a_switch_waits_for_it_and_keeps_the_edit() {
+            // Regression: the last writes waited 2 s for a switch that takes
+            // longer, then were dropped with the process.
+            use accshift_app::backend::Backend;
+            use accshift_app::storage::CLIENT_STORE_SETTINGS;
+            use std::time::Duration;
+
+            let dir = scratch("close-during-switch");
+            let (mut shell, backend) = shell_with_an_unsaved_setting(&dir);
+            let (held, wait) = std::sync::mpsc::channel();
+            let ctx = dir.clone();
+            let switch = std::thread::spawn(move || {
+                let timeout = Duration::from_millis(500);
+                let _guard = accshift_core::lock::acquire_exclusive(&*ctx, timeout).unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(3500));
+            });
+            wait.recv().unwrap();
+
+            let mut hidden_first = false;
+            shell.close(None, || hidden_first = !switch.is_finished());
+            assert!(hidden_first, "the window stayed up during the wait");
+            switch.join().unwrap();
+            let snapshot = backend.load_client_storage_snapshot().unwrap();
+            let settings = snapshot.stores.get(CLIENT_STORE_SETTINGS);
+            assert_eq!(
+                settings.and_then(|s| s.get("closeToTray")),
+                Some(&serde_json::json!(true)),
+                "the edit never reached the disk"
+            );
+        }
+
+        #[test]
+        fn a_store_that_cannot_be_written_at_close_is_named_in_the_log() {
+            let dir = scratch("close-refused");
+            let (mut shell, _backend) = shell_with_an_unsaved_setting(&dir);
+            // No file can replace a folder that is not empty.
+            let store = accshift_core::storage::client_store_path(
+                dir.as_ref(),
+                accshift_core::storage::STORE_SETTINGS,
+            )
+            .unwrap();
+            let _ = std::fs::remove_file(&store);
+            std::fs::create_dir_all(store.join("held")).unwrap();
+            shell.close(None, || {});
+            let log = accshift_core::logging::log_file_path(dir.as_ref()).unwrap();
+            let log = std::fs::read_to_string(log).unwrap_or_default();
+            assert!(
+                log.contains("Failed to flush pending saves on close: client.settings: "),
+                "{log}"
+            );
         }
 
         /// The runner's path for a Unix termination signal, end to end: the
