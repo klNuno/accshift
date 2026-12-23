@@ -440,7 +440,7 @@
   "toast.switchSteamGame": "{game} est en cours et Steam doit se fermer. Quitte le jeu, puis réessaie.",
   "toast.addSteamRunning": "Ferme Steam et réessaie d'ajouter le compte.",
   "toast.switchTargetFailed": "Impossible de passer à {account} sur {platform}. Ouvre les logs pour voir la cause, puis réessaie.",
-  "toast.lockBusy": "Accshift termine encore une autre opération. Attends un instant, puis réessaie.",
+  "toast.lockBusy": "Accshift est encore en train de terminer une autre opération. Attends un instant, puis réessaie.",
   "toast.lockOtherInstance": "Un autre Accshift change déjà de compte. Attends qu'il ait fini ou ferme-le, puis réessaie.",
   "toast.openLogs": "Ouvrir les logs",
   "riot.switchSignInRequired": "Connecte-toi à {account} dans le client Riot, puis enregistre la session.",
