@@ -390,7 +390,18 @@ fn snapshot_platform_ids_cover_the_snapshot_platforms() {
     // over them would be dead work.
     assert_eq!(
         SNAPSHOT_PLATFORM_IDS,
-        &["riot", "ubisoft", "epic", "gog", "jagex", "discord", "ea", "rockstar", "claude"]
+        &[
+            "riot",
+            "ubisoft",
+            "epic",
+            "gog",
+            "jagex",
+            "discord",
+            "ea",
+            "rockstar",
+            "claude",
+            "antigravity"
+        ]
     );
 }
 

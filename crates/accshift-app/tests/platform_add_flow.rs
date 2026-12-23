@@ -449,6 +449,7 @@ fn a_shipped_launcher_without_texts_of_its_own_is_named_too() {
         ("ea", "EA app"),
         ("rockstar", "Rockstar Games Launcher"),
         ("claude", "Claude"),
+        ("antigravity", "Antigravity"),
     ] {
         for state in ["waiting_for_client", "waiting_for_login", "failed"] {
             let mut rig = Rig::new(id);

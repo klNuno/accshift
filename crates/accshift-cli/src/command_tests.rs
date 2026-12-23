@@ -397,6 +397,12 @@ fn real_payloads() -> Vec<RealPayload> {
             "Claude Main",
             "claude",
         ),
+        (
+            "antigravity",
+            "00112233445566778899aabbccddeeff",
+            "Antigravity Main",
+            "antigravity",
+        ),
         ("ea", "ea1", "EA Main", "ea"),
         (
             "ubisoft",

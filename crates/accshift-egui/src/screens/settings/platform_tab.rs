@@ -1,5 +1,5 @@
 //! The per-platform tabs: the path tabs (Riot, Battle.net, Ubisoft, Epic,
-//! GOG, Jagex, Discord, EA, Rockstar, Claude) and the Roblox tab.
+//! GOG, Jagex, Discord, EA, Rockstar, Claude, Antigravity) and the Roblox tab.
 //!
 //! ```text
 //! .settings-grid
@@ -185,6 +185,13 @@ fn path_tab_for(id: &str) -> Option<PathTab> {
             true,
             "settings.claudePath",
             [Some("%LOCALAPPDATA%\\AnthropicClaude\\claude.exe"), None, None],
+        ),
+        "antigravity" => path_tab(
+            "settings.antigravity",
+            "settings.showAntigravityLastLogin",
+            true,
+            "settings.antigravityPath",
+            [Some("%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe"), None, None],
         ),
         _ => return None,
     })
@@ -599,6 +606,12 @@ mod tests {
                 "claude",
                 include_str!(
                     "../../../../accshift-core/src/platforms/descriptor/descriptors/claude.json"
+                ),
+            ),
+            (
+                "antigravity",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/antigravity.json"
                 ),
             ),
         ];

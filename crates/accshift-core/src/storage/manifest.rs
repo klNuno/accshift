@@ -108,6 +108,10 @@ pub(super) fn non_store_manifest_targets(
             TARGET_CLAUDE_SNAPSHOTS.to_string(),
             ManifestTarget::Dir(platform_snapshots_dir(app_handle, "claude")?, 1),
         ),
+        (
+            TARGET_ANTIGRAVITY_SNAPSHOTS.to_string(),
+            ManifestTarget::Dir(platform_snapshots_dir(app_handle, "antigravity")?, 1),
+        ),
     ];
 
     Ok(targets)

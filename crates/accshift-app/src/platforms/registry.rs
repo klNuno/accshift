@@ -55,7 +55,7 @@ pub struct PlatformChrome {
 }
 
 /// The shipped platform ids in display order (`PLATFORM_CHROME` keys).
-pub const CHROME_ORDER: [&str; 12] = [
+pub const CHROME_ORDER: [&str; 13] = [
     "steam",
     "riot",
     "battle-net",
@@ -68,6 +68,7 @@ pub const CHROME_ORDER: [&str; 12] = [
     "ea",
     "rockstar",
     "claude",
+    "antigravity",
 ];
 
 fn per_os(entries: &[(RuntimeOs, &str)]) -> Option<PathPlaceholder> {
@@ -181,6 +182,11 @@ pub fn chrome(id: &str) -> Option<PlatformChrome> {
             Some("settings.rockstarPath"),
         ),
         "claude" => simple("#d97757", "settings.claude", Some("settings.claudePath")),
+        "antigravity" => simple(
+            "#4285f4",
+            "settings.antigravity",
+            Some("settings.antigravityPath"),
+        ),
         _ => return None,
     })
 }

@@ -366,7 +366,7 @@ pub fn extract_row(platform_id: &str, account: &Value) -> Option<AccountRow> {
                 storage_id: email,
             })
         }
-        // Epic, GOG, Jagex, Discord, Ubisoft, EA, Rockstar, Claude and user platforms: the
+        // Epic, GOG, Jagex, Discord, Ubisoft, EA, Rockstar, Claude, Antigravity and user platforms: the
         // descriptor engine's `DescriptorAccount`.
         _ => {
             let account_id = nonempty(get("accountId"))?;
@@ -438,7 +438,7 @@ fn primary_header_for(platform_id: &str) -> &'static str {
         "steam" => "NAME",
         "roblox" => "DISPLAY NAME",
         "riot" | "ubisoft" | "epic" | "gog" | "jagex" | "discord" | "ea" | "rockstar"
-        | "claude" => "LABEL",
+        | "claude" | "antigravity" => "LABEL",
         "battle-net" => "BATTLETAG",
         _ => "LABEL",
     }

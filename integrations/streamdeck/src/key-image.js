@@ -18,6 +18,7 @@ const TILE_COLORS = {
   ea: "#ff4747",
   rockstar: "#b57a00",
   claude: "#c6613f",
+  antigravity: "#1a73e8",
 };
 const DEFAULT_TILE = "#a855f7";
 

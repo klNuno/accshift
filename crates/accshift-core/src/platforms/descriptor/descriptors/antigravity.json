@@ -1,0 +1,117 @@
+{
+  "id": "antigravity",
+  "schemaVersion": 1,
+  "name": "Antigravity",
+  "shortName": "Antigravity",
+  "os": {
+    "windows": {
+      "roots": {
+        "credentials": [
+          "gemini:antigravity",
+          "gemini:antigravity-unified"
+        ]
+      },
+      "detect": {
+        "executableResolves": true
+      },
+      "executable": {
+        "fileName": "Antigravity.exe",
+        "candidates": [
+          {
+            "kind": "path",
+            "template": "${LOCALAPPDATA}/Programs/antigravity/Antigravity.exe"
+          }
+        ]
+      },
+      "identity": {
+        "source": {
+          "kind": "synthetic"
+        },
+        "format": {
+          "charset": "alphanumeric",
+          "maxLength": 64
+        },
+        "current": "config"
+      },
+      "state": {
+        "credentials": [
+          {
+            "target": "gemini:antigravity",
+            "snapshot": "credential.json",
+            "snapshotMarker": true,
+            "clearOnSetup": true
+          },
+          {
+            "target": "gemini:antigravity-unified",
+            "snapshot": "credential-unified.json",
+            "snapshotMarker": true,
+            "clearOnSetup": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "credentialPresent",
+                "target": "gemini:antigravity-unified"
+              },
+              {
+                "kind": "credentialPresent",
+                "target": "gemini:antigravity"
+              }
+            ]
+          }
+        ]
+      },
+      "close": {
+        "processes": [
+          "Antigravity.exe",
+          "language_server.exe"
+        ],
+        "insideInstallDir": [
+          "Antigravity.exe",
+          "language_server.exe"
+        ],
+        "timeoutMs": 8000,
+        "settleMs": 1000,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "credentialPresent",
+                "target": "gemini:antigravity-unified"
+              },
+              {
+                "kind": "credentialPresent",
+                "target": "gemini:antigravity"
+              }
+            ]
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "credentialPresent",
+                "target": "gemini:antigravity-unified"
+              },
+              {
+                "kind": "credentialPresent",
+                "target": "gemini:antigravity"
+              }
+            ]
+          }
+        ],
+        "displayNameFromId": false,
+        "missingSnapshotHint": "Add this account through setup first."
+      }
+    }
+  }
+}

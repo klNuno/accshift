@@ -37,6 +37,7 @@ export const PLATFORM_NAMES = Object.freeze({
   ea: "EA app",
   rockstar: "Rockstar Games Launcher",
   claude: "Claude",
+  antigravity: "Antigravity",
 });
 
 /**
@@ -199,7 +200,7 @@ export function normalizeAccount(platformId, raw) {
     }
     default:
       // Descriptor platforms (epic, gog, ubisoft, jagex, discord, ea,
-      // rockstar, claude, user ones).
+      // rockstar, claude, antigravity, user ones).
       id = first(raw, "accountId", "uuid", "id", "userId", "email", "username");
       name = first(raw, "label", "displayName", "personaName", "username");
   }
