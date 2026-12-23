@@ -59,9 +59,15 @@ pub fn preview_file(
 }
 
 fn read_text(path: &Path) -> Result<String, DescriptorError> {
-    std::fs::read_to_string(path).map_err(|e| {
-        DescriptorError::new(display_name(path), "", format!("could not be read: {e}"))
-    })
+    std::fs::read_to_string(path).map_err(|e| unreadable(path, e))
+}
+
+fn unreadable(path: &Path, error: std::io::Error) -> DescriptorError {
+    DescriptorError::new(
+        display_name(path),
+        "",
+        format!("could not be read: {error}"),
+    )
 }
 
 /// The preview of `body`, the text read from `path`.
@@ -101,10 +107,12 @@ fn preview_text(
 /// this is the step that makes the app run it. Returns the name it was written
 /// under.
 pub fn install_file(app: &dyn AppContext, path: &Path, digest: &str) -> Result<String, String> {
-    let body = read_text(path).map_err(|e| e.to_string())?;
-    if crate::storage::digest_of(body.as_bytes()) != digest {
+    let bytes = std::fs::read(path).map_err(|e| unreadable(path, e).to_string())?;
+    if crate::storage::digest_of(&bytes) != digest {
         return Err(CHANGED_SINCE_PREVIEW.to_string());
     }
+    // Always text: the digest is the one of a text.
+    let body = String::from_utf8(bytes).map_err(|_| CHANGED_SINCE_PREVIEW)?;
     let preview = preview_text(app, path, &body).map_err(|e| e.to_string())?;
     if !preview.blocked.is_empty() {
         return Err(preview.blocked);
@@ -329,10 +337,12 @@ mod tests {
 
         assert_eq!(result, Err(CHANGED_SINCE_PREVIEW.to_string()));
         assert!(!user_dir(&ctx).unwrap().join("acme.json").exists());
-        // One that no longer validates says the same thing.
-        write(&root, "acme.json", "{");
-        let result = install_file(&ctx, &picked, &digest);
-        assert_eq!(result, Err(CHANGED_SINCE_PREVIEW.to_string()));
+        // One that no longer validates, or is no text, says the same thing.
+        for changed in [b"{".as_slice(), b"\xff\xfe"] {
+            std::fs::write(&picked, changed).unwrap();
+            let result = install_file(&ctx, &picked, &digest);
+            assert_eq!(result, Err(CHANGED_SINCE_PREVIEW.to_string()));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -30,7 +30,8 @@ pub(super) fn remove_captured(path: &Path, item: &DirItem) -> Result<(), String>
         left
     }
     let ignored: Vec<&str> = item.ignored_names.iter().map(String::as_str).collect();
-    if ignored.is_empty() || !path.is_dir() {
+    // A link goes alone: what it leads to may be outside the declared roots.
+    if ignored.is_empty() || !path.is_dir() || path.is_symlink() {
         return remove(path);
     }
     let cleared = clear(path, &ignored);
