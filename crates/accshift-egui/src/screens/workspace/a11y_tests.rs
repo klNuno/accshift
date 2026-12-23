@@ -30,13 +30,14 @@ fn nodes(run: &mut Run) -> Vec<Node> {
     nodes.into_iter().map(|(_, node)| node).collect()
 }
 
-/// The node of `role` named `name`; the value names a `Label`.
+/// The node of `role` named `name`; the value names a `Label`. The name stays
+/// out of the message: it may be an account's.
+#[track_caller]
 fn find(nodes: &[Node], role: Role, name: &str) -> Node {
     let named =
         |n: &&Node| n.role() == role && (n.label() == Some(name) || n.value() == Some(name));
     let node = nodes.iter().find(named);
-    node.unwrap_or_else(|| panic!("no {role:?} named {name:?}"))
-        .clone()
+    node.expect("a node of that role and name").clone()
 }
 
 #[test]
