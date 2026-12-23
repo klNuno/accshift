@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use accshift_theme::contrast::{blend, contrast_ratio, parse_color};
 use accshift_theme::schema::{IssueLevel, ThemeIssueCode};
 use accshift_theme::tokens::is_essential_token;
 use accshift_theme::{
@@ -698,6 +699,45 @@ mod themes {
                     .filter(|issue| issue.level == IssueLevel::Error)
                     .collect();
             assert!(errors.is_empty(), "{}: {errors:?}", theme.id);
+        }
+    }
+
+    /// The editor flags nothing in a built-in theme, and its faint text (hints,
+    /// placeholders) reads at the 4.5:1 of small text on the window and on a card.
+    #[test]
+    fn built_in_themes_pass_their_own_contrast_checks() {
+        let registry = ThemeRegistry::new();
+        for theme in registry.built_in_themes() {
+            let resolved =
+                resolve_theme_tokens(&theme.document, |id| registry.document(id), root_tokens());
+            let card_alpha = resolve_theme_surface_opacities(&theme, 100.0, true).card_opacity;
+            let issues: Vec<_> =
+                validate_theme_document(&theme.document, &resolved, Some(card_alpha))
+                    .into_iter()
+                    .filter(|issue| issue.code == ThemeIssueCode::Contrast)
+                    // White on the accent and the accent on this card cannot
+                    // both pass: Liquid Glass keeps its white button labels.
+                    .filter(|issue| !(theme.liquid && issue.token == Some(TokenKey::Accent)))
+                    .collect();
+            assert!(issues.is_empty(), "{}: {issues:?}", theme.id);
+
+            let color = |key: TokenKey| parse_color(theme.tokens.get(key)).unwrap();
+            let window = color(TokenKey::BgRgb);
+            let card = blend(color(TokenKey::BgCard), card_alpha, window);
+            for (name, surface) in [("window", window), ("card", card)] {
+                let ratio = contrast_ratio(color(TokenKey::FgSubtle), surface);
+                assert!(
+                    ratio >= 4.5,
+                    "{}: faint text on the {name}: {ratio:.2}",
+                    theme.id
+                );
+                let muted = contrast_ratio(color(TokenKey::FgMuted), surface);
+                assert!(
+                    muted > ratio,
+                    "{}: faint text outshines muted text",
+                    theme.id
+                );
+            }
         }
     }
 

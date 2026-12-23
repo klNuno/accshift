@@ -200,7 +200,7 @@ impl Toolbar<'_> {
 
 /// A centred column of lines in the muted colour, 48 px of room above and
 /// below, under an optional spinner. A plain line is 16 px on 24; a small
-/// one is 14 px on 20, 4 px under the line above it, at 70 % opacity
+/// one is 14 px on 20, 4 px under the line above it, in the faint colour
 /// unless under the spinner. Returns the height.
 pub(super) fn center_message(ui: &mut Ui, f: &Frame, top: f32, message: &Message) -> f32 {
     let v = f.v;
@@ -216,8 +216,12 @@ pub(super) fn center_message(ui: &mut Ui, f: &Frame, top: f32, message: &Message
     }
     for (i, (line, small)) in message.lines.iter().enumerate() {
         let (size, line_h, color) = if *small {
-            let opacity = if message.spinner { 1.0 } else { 0.7 };
-            (14.0, 20.0, v.fg_muted.alpha(v.fg_muted.a * opacity))
+            let color = if message.spinner {
+                v.fg_muted
+            } else {
+                v.fg_subtle
+            };
+            (14.0, 20.0, color)
         } else {
             (16.0, 24.0, v.fg_muted)
         };

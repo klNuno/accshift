@@ -152,12 +152,11 @@ pub(super) fn search_field(
         pos2(cancel_rect.left() - 1.0, rect.bottom()),
     )));
     if next.is_empty() {
-        let color = v.fg_subtle.mix(0.55, Rgba::TRANSPARENT);
         text::paint(
             &painter,
             text_rect,
             placeholder,
-            &style.clone().color(color.to_color32()),
+            &style.clone().color(v.fg_subtle.to_color32()),
         );
     } else {
         if let Some(sel) = view.selection_rect(text_rect).filter(|_| focused) {
