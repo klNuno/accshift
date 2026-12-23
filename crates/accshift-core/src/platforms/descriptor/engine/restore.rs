@@ -157,6 +157,22 @@ impl Undo {
             Undo::Value { .. } => None,
         }
     }
+
+    /// Whether the copy it names is one a restore makes, beside its item.
+    pub(super) fn backup_is_ours(&self) -> bool {
+        let (Some(live), Some(backup)) = (self.live(), self.backup()) else {
+            return true;
+        };
+        let name = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        let ours = name(&first_backup_path(live));
+        backup.parent() == live.parent()
+            && name(backup)
+                .zip(ours)
+                .is_some_and(|(name, ours)| name.starts_with(&ours))
+    }
 }
 
 pub(super) fn apply_restore_step(step: &RestoreStep, undo: &Undo) -> Result<(), String> {
@@ -237,20 +253,24 @@ pub(super) fn remove(path: &Path) -> Result<(), String> {
 /// either goes through or is undone. A copy no journal accounts for may be the
 /// last one of a session, so its name is not reused.
 fn free_backup_path(live: &Path) -> PathBuf {
-    let mut name = live.file_name().unwrap_or_default().to_os_string();
-    name.push(".accshift-restore-old");
-    let first = live.with_file_name(&name);
+    let first = first_backup_path(live);
     if !first.exists() {
         return first;
     }
     (2u32..)
         .map(|n| {
-            let mut numbered = name.clone();
+            let mut numbered = first.file_name().unwrap_or_default().to_os_string();
             numbered.push(format!("-{n}"));
             live.with_file_name(numbered)
         })
         .find(|path| !path.exists())
         .unwrap_or(first)
+}
+
+fn first_backup_path(live: &Path) -> PathBuf {
+    let mut name = live.file_name().unwrap_or_default().to_os_string();
+    name.push(".accshift-restore-old");
+    live.with_file_name(name)
 }
 
 /// Moves a live file or directory to `backup`. Nothing to do without one:
