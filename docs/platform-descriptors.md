@@ -148,9 +148,12 @@ the launcher is captured under the account accshift last put in place. The captu
 it replaces is therefore kept, once, inside the account's snapshot, and the account's
 menu offers to bring it back. A session is what the items flagged both
 `snapshotMarker` and `clearOnSetup` hold: when it is unchanged nothing new is kept,
-and a signed-out capture never takes the place of the session already kept. Set
-`beforeCapture` too, so a switch refused because the launcher stays open captures
-nothing.
+and neither a signed-out capture nor what a sign-out leaves behind takes the place
+of the session already kept. A restore first captures the live session over the
+account's latest capture: asked right after a sign-in from the launcher, with no
+switch in between, it brings back the older of the two captures and drops the newer.
+Set `beforeCapture` too, so a switch refused because the launcher stays open
+captures nothing.
 
 ### `state`: what is captured and restored
 
