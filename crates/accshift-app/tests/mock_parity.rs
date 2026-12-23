@@ -454,6 +454,16 @@ fn a_pin_locks_the_switch_until_unlocked() {
         .platform_switch_account("steam", "76561198100000001", &json!({}))
         .unwrap_err()
         .is_pin_locked());
+    // The PIN answers before the running game, which a refused call leaves
+    // alone.
+    mock.run_steam_game("Hades");
+    let switch = |params: Value| {
+        mock.platform_switch_account("steam", "76561198100000001", &params)
+            .unwrap_err()
+    };
+    assert!(switch(json!({ "closeGame": "Hades" })).is_pin_locked());
+    mock.pin_unlock("1234").unwrap();
+    assert_eq!(switch(json!({})).running_game(), Some("Hades"));
     // No PIN in the scenario: nothing to unlock.
     let open = load("empty").pin_unlock("1234").unwrap();
     assert_eq!(open.status, "not_configured");

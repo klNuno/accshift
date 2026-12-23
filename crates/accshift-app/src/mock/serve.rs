@@ -31,8 +31,14 @@ fn holds(args: &Value, want: &Value) -> bool {
 
 impl MockBackend {
     /// The running game refuses what closes Steam, until a call says to close
-    /// it.
+    /// it. A locked switch never gets that far.
     fn refuse_running_game(&self, command: &str, args: &Value) -> BackendResult<()> {
+        if matches!(
+            command,
+            "platform_switch_account" | "steam_switch_account_and_launch_game"
+        ) {
+            self.pin_gate()?;
+        }
         let options = match command {
             "platform_switch_account" | "platform_begin_setup" if args["platformId"] == "steam" => {
                 &args["params"]
@@ -295,15 +301,18 @@ impl MockBackend {
             .unwrap_or(Value::Null)
     }
 
+    fn pin_gate(&self) -> Result<(), BackendError> {
+        let state = self.lock();
+        if !state.pin_unlocked && !state.pin_hash.is_empty() {
+            return Err(BackendError::new(PIN_LOCKED_MESSAGE));
+        }
+        Ok(())
+    }
+
     /// The switch: PIN gate, the scenario's delay, then the new current
     /// account.
     fn switch(&self, platform: &str, account_id: Option<String>) -> Result<(), BackendError> {
-        {
-            let state = self.lock();
-            if !state.pin_unlocked && !state.pin_hash.is_empty() {
-                return Err(BackendError::new(PIN_LOCKED_MESSAGE));
-            }
-        }
+        self.pin_gate()?;
         std::thread::sleep(Duration::from_millis(self.spec.switch_delay_ms));
         if let Some(account_id) = account_id {
             if matches!(platform, "steam" | "riot" | "roblox") {
