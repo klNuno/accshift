@@ -53,10 +53,14 @@ The app could POST to PostHog itself. It does not, for four reasons:
 
 ## Data handling
 
-- Raw IP addresses are never stored and never leave Cloudflare. They are
-  processed in memory to derive `country` and, for Mode A events, a daily HMAC
-  of the IP address and User-Agent; Cloudflare also uses the IP as a 60-second
-  rate-limit key. The only address PostHog could observe is this Worker's, and
+- This Worker never writes a raw IP address anywhere, and none leaves
+  Cloudflare. Addresses are processed in memory to derive `country` and, for
+  Mode A events, a daily HMAC of the IP address and User-Agent; Cloudflare also
+  uses the IP as a 60-second rate-limit key. Workers Logs keep the error lines
+  the code prints, with UUIDs masked in what PostHog answers. The invocation
+  logs, which hold the headers of every request and so `cf-connecting-ip`, are
+  off in `wrangler.toml` (`invocation_logs = false`), and a test keeps them off.
+  The only address PostHog could observe is this Worker's, and
   every forwarded event overwrites `$ip` with `0.0.0.0` and carries
   `$geoip_disable`, so no address is recorded and no location is inferred.
 

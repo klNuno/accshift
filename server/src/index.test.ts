@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import clientSource from "../../crates/accshift-core/src/telemetry/client.rs?raw";
 import eventsSource from "../../crates/accshift-core/src/telemetry/events.rs?raw";
 import platformsSource from "../../crates/accshift-core/src/platforms/mod.rs?raw";
+import wranglerConfig from "../wrangler.toml?raw";
 import worker, {
   ANIMATION_MODES,
   buildBatch,
@@ -408,6 +409,30 @@ describe("maskIp", () => {
   it("never returns an address for an empty or unparseable input", () => {
     expect(maskIp("")).toBe("unknown");
     expect(maskIp("not-an-ip")).toBe("unknown");
+  });
+});
+
+describe("wrangler.toml", () => {
+  /** The `key = value` lines of one TOML table, comments removed. */
+  function table(name: string): Record<string, string> {
+    const lines = wranglerConfig.split(/\r?\n/);
+    const start = lines.indexOf(`[${name}]`);
+    if (start < 0) return {};
+    const end = lines.findIndex((line, i) => i > start && line.startsWith("["));
+    const pairs = lines
+      .slice(start + 1, end < 0 ? undefined : end)
+      .map((line) => line.replace(/#.*$/, "").split("="))
+      .filter((pair) => pair.length === 2)
+      .map(([key, value]) => [key!.trim(), value!.trim()] as const);
+    return Object.fromEntries(pairs);
+  }
+
+  it("logs errors without the request headers, which carry the client IP", () => {
+    expect(table("observability.logs")).toEqual({ enabled: "true", invocation_logs: "false" });
+    // The switch above the logs also covers what Cloudflare adds later
+    // (traces), so nothing but the logs is turned on.
+    expect(table("observability")).toEqual({});
+    expect(table("observability.traces")).toEqual({});
   });
 });
 
