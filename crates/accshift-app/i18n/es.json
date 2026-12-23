@@ -802,6 +802,7 @@
   "toast.renameAccountFailed": "Falló el cambio de nombre: {error}",
   "toast.copyFailed": "No se pudo copiar al portapapeles",
   "toast.refreshFailed": "Falló la actualización. Revisa los registros de la app para más detalles.",
+  "toast.changesNotSaved": "Tus últimos cambios aún no se han guardado. {error}",
   "dialog.deleteFolderTitle": "¿Eliminar \"{name}\"?",
   "dialog.deleteFolderMessage": "Las subcarpetas también se eliminan. Las cuentas que hay dentro suben un nivel, no se borran.",
   "personas.switchConfirmTitle": "Cambiar de identidad",

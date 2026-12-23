@@ -802,6 +802,7 @@
   "toast.renameAccountFailed": "Falha ao renomear: {error}",
   "toast.copyFailed": "Não foi possível copiar para a área de transferência",
   "toast.refreshFailed": "Falha ao atualizar. Veja os logs do app para mais detalhes.",
+  "toast.changesNotSaved": "Suas últimas alterações ainda não foram salvas. {error}",
   "dialog.deleteFolderTitle": "Excluir \"{name}\"?",
   "dialog.deleteFolderMessage": "As subpastas também são excluídas. As contas de dentro sobem um nível, não são removidas.",
   "personas.switchConfirmTitle": "Trocar de persona",
