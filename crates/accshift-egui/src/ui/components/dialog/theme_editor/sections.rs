@@ -368,9 +368,10 @@ fn meta_grid(
         vec2(CHECK, CHECK),
     );
     let mut glass = editor.glass;
-    checkbox(ui, check, id.with(("meta", 5)), &mut glass, props);
-    editor.glass = glass;
     let label = i18n::translate(locale, "themeEditor.glass");
+    let check_id = id.with(("meta", 5));
+    checkbox(ui, check, check_id, &mut glass, &label, props);
+    editor.glass = glass;
     let label_w = snap::content_width(text::measure(&ctx, &label, &s.label).unwrap_or(0.0), ppp)
         .min(c.width());
     let label_rect = Rect::from_min_size(

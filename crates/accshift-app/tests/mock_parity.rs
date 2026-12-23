@@ -297,6 +297,18 @@ fn a_one_shot_failure_fails_one_matching_call() {
 }
 
 #[test]
+fn an_install_of_a_file_other_than_the_previewed_one_is_refused() {
+    let mock = load_edited("dev", |data| {
+        data["commands"]["descriptor_preview_file"][0]["result"]["digest"] = json!("abc");
+    });
+    let path = mock.descriptor_select_file().unwrap();
+    assert_eq!(mock.descriptor_preview_file(&path).unwrap().digest, "abc");
+    mock.descriptor_install_file(&path, "abc").unwrap();
+    let error = mock.descriptor_install_file(&path, "def").unwrap_err();
+    assert!(error.message.contains("changed since its preview"));
+}
+
+#[test]
 fn a_restore_of_a_file_other_than_the_previewed_one_is_refused() {
     // Regression (MOCK_DIGEST): the mock dropped the digest, so a restore
     // with the wrong one answered as recorded.

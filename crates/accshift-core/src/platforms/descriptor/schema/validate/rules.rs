@@ -115,6 +115,41 @@ pub(super) fn validate_registry_key(
     }
 }
 
+pub(super) fn validate_in_credential_roots(
+    source: &str,
+    field: &str,
+    target: &str,
+    roots: &Roots,
+) -> Result<(), DescriptorError> {
+    if roots.credentials.iter().any(|root| root == target) {
+        return Ok(());
+    }
+    Err(DescriptorError::new(
+        source,
+        field,
+        format!(
+            "expected one of the declared credentials ({}), found `{target}`",
+            roots.credentials.join(", ")
+        ),
+    ))
+}
+
+/// Member names joined by dots.
+pub(super) fn validate_json_key(
+    source: &str,
+    field: &str,
+    key: &str,
+) -> Result<(), DescriptorError> {
+    if key.split('.').all(|name| !name.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(DescriptorError::new(
+        source,
+        field,
+        format!("expected member names joined by dots, found `{key}`"),
+    ))
+}
+
 /// Placeholders a root may be written with, per OS.
 ///
 /// The list is deliberately short: a root is a well-known per-user or

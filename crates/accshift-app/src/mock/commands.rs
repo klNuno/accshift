@@ -3,8 +3,9 @@
 
 use super::MockBackend;
 use crate::backend::Backend;
-use crate::error::BackendResult;
+use crate::error::{BackendError, BackendResult};
 use crate::types::*;
+use accshift_core::platforms::descriptor::library::CHANGED_SINCE_PREVIEW;
 use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -199,8 +200,19 @@ impl Backend for MockBackend {
     fn descriptor_preview_file(&self, path: &str) -> BackendResult<DescriptorPreview> {
         self.call("descriptor_preview_file", json!({ "path": path }))
     }
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport> {
-        self.call("descriptor_install_file", json!({ "path": path }))
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport> {
+        let answer = self.call(
+            "descriptor_install_file",
+            json!({ "path": path, "digest": digest }),
+        );
+        if self.changed_since("descriptor_preview_file", path, digest) {
+            return Err(BackendError::new(CHANGED_SINCE_PREVIEW));
+        }
+        answer
     }
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport> {
         self.call("descriptor_remove", json!({ "platformId": platform_id }))
@@ -230,17 +242,7 @@ impl Backend for MockBackend {
     /// not the one the preview of `path` answered, when it answered one.
     fn backup_restore(&self, path: &str, digest: &str) -> Result<BackupReport, RestoreError> {
         let answer = self.call("backup_restore", json!({ "path": path }));
-        let previewed = self
-            .recorded_for("backup_preview", &json!({ "path": path }))
-            .and_then(Result::ok)
-            .and_then(|preview| {
-                preview
-                    .get("digest")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-            })
-            .filter(|previewed| !previewed.is_empty());
-        if previewed.is_some_and(|previewed| previewed != digest) {
+        if self.changed_since("backup_preview", path, digest) {
             return Err(RestoreError {
                 message: format!(
                     "{path} changed since its preview: open it again to see what it holds"
@@ -261,6 +263,13 @@ impl Backend for MockBackend {
     }
     fn open_logs_folder(&self) -> BackendResult<()> {
         self.call("open_logs_folder", json!({}))
+    }
+    /// An invented folder: a scene shows no real one.
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        Some(r"C:\Users\Demo\AppData\Roaming\com.accshift.desktop\user".into())
+    }
+    fn open_settings_folder(&self) -> BackendResult<()> {
+        self.call("open_settings_folder", json!({}))
     }
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>> {
         self.call("get_desktop_wallpaper", json!({}))

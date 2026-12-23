@@ -76,7 +76,9 @@ copy: an empty `identity.source` or `detect` is refused.
 Every read and every write the engine performs must land inside one of these
 roots. A path that resolves outside them is refused at run time, and a template
 containing a `..` segment is refused at load time. `roots.registry` does the same
-for registry keys, as `{ "root": "HKCU", "key": "Software\\Acme" }`.
+for registry keys, as `{ "root": "HKCU", "key": "Software\\Acme" }`, and
+`roots.credentials` for the Windows Credential Manager, as the full names of the
+generic entries the profile may read and write.
 
 A root is written against a short list of placeholders: `${installDir}` plus the
 well-known per-user and machine-wide directories of the OS the profile targets
@@ -100,13 +102,17 @@ never report itself installed is a mistake, not a choice.
 ### `executable`: finding the binary
 
 `fileName` is appended when a candidate resolves to a directory. `candidates`
-are tried in order and the user's own path override always wins:
+are tried in order, after the user's own path override (see `successor` for the one
+exception):
 
 | `kind`           | Fields                                                 |
 | ---------------- | ------------------------------------------------------ |
 | `path`           | `template`                                             |
 | `registry`       | `root`, `key`, `value`                                 |
 | `uninstallEntry` | `displayName`, `value` (defaults to `InstallLocation`) |
+
+`uninstallEntry` finds the launcher by the name it is listed under in the
+installed apps, for this user first, then for the whole machine.
 
 `relativeProbes` covers launchers shipping per-architecture binaries
 (`Binaries/Win64`), and `selectFilter` is the filter of the "choose the
@@ -126,7 +132,29 @@ unfiltered.
 | `registry`   | `root`, `key`, `value`.                                                                                             |
 | `synthetic`  | Nothing: the launcher exposes no id, so one is minted at capture.                                                   |
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
-| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot` and `discord`. |
+| `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
+| `iniFile`    | `path`, `section`, `key`. Without `section`, the lines above the first one. Names match in any case.                |
+| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord` and `epic`. |
+
+`jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
+`live` location of one of the `state.files`, written the same way. A file that a
+switch leaves behind would keep naming the account that left, and the next capture
+would go under it. Give that item `clearOnSetup`, so that an add never takes the
+account that was there for the new one:
+
+```json
+"identity": {
+  "source": {
+    "kind": "jsonFile",
+    "path": "${LOCALAPPDATA}/Acme/session.json",
+    "key": "user.id"
+  },
+  "format": { "charset": "digits", "maxLength": 20 },
+  "current": "identity"
+}
+```
+
+A value that does not fit `format` names nobody.
 
 `format` is `charset` (`digits`, `hex`, `alphanumeric`, `uuid`), `maxLength`,
 `minLength`, `lowercase` and an optional `invalidMessage`. Account ids are joined
@@ -149,25 +177,33 @@ it replaces is therefore kept, once, inside the account's snapshot, and the acco
 menu offers to bring it back. A session is what the items flagged `snapshotMarker`
 hold, only those also flagged `clearOnSetup` when there are some. When it is
 unchanged nothing new is kept, and neither a signed-out capture nor what a sign-out
-leaves behind takes the place of the session already kept. A restore first captures the live session over the
-account's latest capture: asked right after a sign-in from the launcher, with no
-switch in between, it brings back the older of the two captures and drops the newer.
+leaves behind takes the place of the session already kept. A restore first captures
+the live session over the account's latest capture: asked right after a sign-in from
+the launcher, with no switch in between, it brings back the older of the two captures
+and drops the newer.
 Set `beforeCapture` too, so a switch refused because the launcher stays open
 captures nothing.
+
+`nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
+`current` set to `identity`, when `captureWhen` finds a session that does not say
+whose it is, a switch or an add stops there and asks the user to sign out, or to
+sign back in when that is already done, rather than replace it with no copy kept.
 
 ### `state`: what is captured and restored
 
 `files`, `directories` and `registryValues` each pair a `live` location with a
-`snapshot` name inside the account's encrypted snapshot directory. The flags that
-matter:
+`snapshot` name inside the account's encrypted snapshot directory. `credentials`
+does the same for a whole entry of the Windows Credential Manager, named by its
+`target`: `{ "target": "acme.session", "snapshot": "credential.json" }`. The flags
+that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
-- `clearOnSetup`: deleted when a setup flow clears the live session.
+- `clearOnSetup`: deleted when a setup flow clears the live session. When it cannot
+  be, the setup stops there and adds nothing.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
   truncated in place on Windows.
-- `clearSnapshotWhenSourceMissing` (default true), on files, directories and
-  registry values alike: drops a stale snapshot when the live source is gone at
+- `clearSnapshotWhenSourceMissing` (default true), on every kind of item: drops a stale snapshot when the live source is gone at
   capture time, so a later restore cannot resurrect another account's session.
   Set it to false where a missing source means the launcher has not written it
   back yet rather than the account signing out, or the capture throws away the
@@ -180,7 +216,7 @@ stopped halfway. If the launcher wrote any item of the state in between, nothing
 undone: the live session stays as it is, no account is shown as signed in, and no
 snapshot already stored is replaced by it.
 
-`caches` are wiped after the incoming session is in place and never captured, and
+`caches`, files or folders, are wiped after the incoming session is in place and never captured, and
 `captureWhen` guards the capture itself: a session the user signed out of by hand
 would otherwise overwrite a good snapshot with an empty one.
 
@@ -205,11 +241,41 @@ gets its hand-off argument without confusing the real client.
 
 `trigger` is polled while the user signs in; once every condition holds the
 launcher is closed so it flushes, and `confirm` is re-checked before anything is
-captured. Conditions are `newIdentity`, `identityPresent`, `pathNonEmpty`,
-`pathFresh`, `anyOf` and `sinceStart`.
+captured. `captureWhen` takes the same conditions:
+
+| `kind`              | Holds when                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `newIdentity`       | The user signed in to an account that has nothing captured yet.                                   |
+| `identityPresent`   | The identity source gives an id.                                                                  |
+| `pathNonEmpty`      | `path` has content. `recursive` also looks in the folders below.                                  |
+| `pathFresh`         | `path` has content written in the last `windowMs`.                                                |
+| `jsonValue`         | The JSON file at `path` holds something at `key`, member names joined by dots: `session.tokens`.  |
+| `credentialPresent` | The Credential Manager holds `target`, or cannot say.                                             |
+| `anyOf`             | One of `conditions` does.                                                                         |
+| `sinceStart`        | `ms` have passed since the add started.                                                           |
 
 `adoptSignedIn` takes the session already on the machine as the new account,
 instead of wiping it and asking the user to sign in again.
+
+### `successor`: a launcher that was replaced
+
+Some makers replace their launcher with one that keeps its session elsewhere, and
+move users over a few at a time. `successor` holds a second profile, whole, for the
+new one. It is used instead of the outer profile as soon as its own `executable` is
+found, whether or not the old binary is still there.
+
+Both share the accounts, so `identity.format` must be the same. A capture works only
+in the launcher it was made in: `snapshot` names must differ, an account that has
+only an old capture is asked to sign in once, and each capture is kept in case the
+user goes back. A `successor` cannot have one of its own.
+
+The user's path override may date from the old launcher, whose binary can still be
+there. For the new one it comes first only when it leads to a place its `executable`
+lists, and last otherwise.
+
+A launcher that updates itself is gone for a moment, and the other one then looks
+installed. An operation that sees the launcher change stops before it replaces the
+live session.
 
 ## Path templates
 
@@ -246,7 +312,7 @@ no descriptor to point into yet:
 ```
 Invalid platform descriptor acme.json: field `line 14 column 27` could not be
   read: unknown variant `file`, expected one of `registry`, `synthetic`,
-  `logTail`, `nativeHook`
+  `logTail`, `jsonFile`, `iniFile`, `nativeHook`
 ```
 
 There is no silent failure at run time: a field the engine does not understand is
@@ -262,9 +328,11 @@ that did not load, with the message above, next to the ones that did.
 Two ways to see what a descriptor would do before it does it.
 
 **In the app.** "Add from a file" reads the file, validates it and shows the
-sandbox roots and every file, registry value and process a switch would read,
-copy, write or close. Nothing is written until the file is actually added, and a
-descriptor whose id is already shipped says so instead of offering a button.
+sandbox roots and every file, registry value, credential and process a switch would
+read, copy, write or close, for the launcher and its `successor`. Nothing is
+written until the file is actually added, and only what the preview showed is: a
+file that changed in between has to be previewed again. A descriptor whose id is
+already shipped says so instead of offering a button.
 
 **From the CLI**, for a platform that is already installed:
 

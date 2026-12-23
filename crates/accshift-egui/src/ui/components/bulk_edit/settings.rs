@@ -49,7 +49,7 @@ fn input_style(ctx: &Context, v: &Vars) -> FieldStyle {
         background: v.bg_solid,
         border_color: v.border,
         border_focus: v.fg_muted.mix(0.55, v.border),
-        placeholder: v.fg_subtle.mix(0.55, Rgba::TRANSPARENT),
+        placeholder: v.fg_subtle,
         caret_height: caret,
         caret_scaled: true,
         border_transition: false,

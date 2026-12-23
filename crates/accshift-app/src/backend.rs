@@ -186,7 +186,13 @@ pub trait Backend: Send + Sync {
     /// Opens a file picker. Cancelling is an error.
     fn descriptor_select_file(&self) -> BackendResult<String>;
     fn descriptor_preview_file(&self, path: &str) -> BackendResult<DescriptorPreview>;
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport>;
+    /// Installs the file whose preview answered `digest`; an error when it no
+    /// longer holds the same text.
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport>;
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport>;
     fn open_descriptors_folder(&self) -> BackendResult<()>;
 
@@ -215,6 +221,11 @@ pub trait Backend: Send + Sync {
 
     fn open_url(&self, url: &str) -> BackendResult<()>;
     fn open_logs_folder(&self) -> BackendResult<()>;
+    /// The folder of `settings.json`, for the lock screen to show.
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn open_settings_folder(&self) -> BackendResult<()>;
     /// `None` when there is nothing to capture (and always from the mock).
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>>;
 

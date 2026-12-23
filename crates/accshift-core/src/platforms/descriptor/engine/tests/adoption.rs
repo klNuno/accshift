@@ -148,8 +148,17 @@ fn an_account_stored_under_an_id_we_minted_is_not_added_a_second_time() {
     let kept = listed(&service, &ctx);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].0, MINTED);
-    let status = service.begin_setup(ctx.clone(), Value::Null).unwrap();
-    assert_eq!(status.state, "waiting_for_client");
+    let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    assert_eq!(started.state, "waiting_for_client");
+
+    // Signing back in to it adds nobody either.
+    seed_store(&live, SNOWFLAKE, Some("sample-user"));
+    let status = service.setup_status(&*ctx, &started.setup_id).unwrap();
+    let kept = listed(&service, &ctx);
+    assert_eq!(
+        (status.state.as_str(), kept.len()),
+        ("waiting_for_client", 1)
+    );
 
     // The decrypted copy the comparison reads never stays on disk.
     let left = fs::read_dir(crate::storage::platform_snapshots_dir(&*ctx, "discord").unwrap())

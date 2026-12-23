@@ -14,7 +14,7 @@
 
 use accshift_app::i18n::{translate_with, Locale, TranslationValue};
 use accshift_app::shortcuts::{RowStatus, ShortcutTarget};
-use egui::{pos2, vec2, Context, Id, LayerId, Order, Rect, Ui};
+use egui::{pos2, vec2, Context, Id, LayerId, Order, Pos2, Rect, Ui, Vec2};
 
 use super::{field_label_style, hint_style, measure, tr, CardSpec, Control, Ctx, FIELD_GAP};
 use crate::app::settings_panel::SettingsAction;
@@ -496,8 +496,22 @@ fn heading(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, title: &str, info: Option<&str
     tooltip(ui, rect, id.with("tip"), info, shown, v);
 }
 
-/// A small box under `anchor`, right-aligned to it, wrapped at 240 px.
+/// A tip under `anchor`, right-aligned to it.
 fn tooltip(ui: &Ui, anchor: Rect, id: Id, text: &str, shown: bool, v: &Vars) {
+    tip(ui, id, text, shown, v, |size| {
+        pos2(anchor.right() - size.x, anchor.bottom() + 6.0)
+    });
+}
+
+/// A small box wrapped at 240 px, its corner where `place` puts its size.
+pub(super) fn tip(
+    ui: &Ui,
+    id: Id,
+    text: &str,
+    shown: bool,
+    v: &Vars,
+    place: impl Fn(Vec2) -> Pos2,
+) {
     let ctx = ui.ctx();
     let spec = if shown { TIP_IN } else { TIP_OUT };
     let opacity = anim::transition(ctx, id, if shown { 1.0f32 } else { 0.0 }, &spec);
@@ -512,7 +526,7 @@ fn tooltip(ui: &Ui, anchor: Rect, id: Id, text: &str, shown: bool, v: &Vars) {
     let text_w = one_line.min(TIP_W);
     let text_h = measure::wrapped_height(ctx, text, &style, text_w);
     let size = vec2(text_w + 16.0 + 2.0 * border, text_h + 10.0 + 2.0 * border);
-    let rect = Rect::from_min_size(pos2(anchor.right() - size.x, anchor.bottom() + 6.0), size);
+    let rect = Rect::from_min_size(place(size), size);
     let mut painter = ctx.layer_painter(LayerId::new(Order::Foreground, id));
     painter.multiply_opacity(opacity);
     BoxStyle {

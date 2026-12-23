@@ -413,6 +413,16 @@ impl AppModel {
             }
             self.apply_host(ctx, host);
         }
+        // egui read the arrows as the pass began and would move the focus of
+        // the card once more.
+        let arrow = |event: &Event| {
+            use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+            matches!(event, Event::Key { key, .. }
+                if [ArrowDown, ArrowLeft, ArrowRight, ArrowUp].contains(key))
+        };
+        if events.iter().zip(&taken).any(|(e, t)| *t && arrow(e)) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         if taken.iter().any(|t| *t) {
             ctx.input_mut(|i| {
                 let mut n = 0;
@@ -456,6 +466,10 @@ impl AppModel {
             if let Some(b) = self.booted.as_mut() {
                 b.workspace.kb_focus = host.focused.clone();
                 b.workspace.kb_reveal = true;
+                // egui's own focus follows, so a screen reader does too.
+                if let Some(card) = b.workspace.kb_widget() {
+                    ctx.memory_mut(|m| m.request_focus(card));
+                }
             }
             ctx.request_repaint();
         }
@@ -476,8 +490,11 @@ impl AppModel {
         }
     }
 
-    fn clear_card_focus(&mut self) {
+    fn clear_card_focus(&mut self, ctx: &Context) {
         if let Some(b) = self.booted.as_mut() {
+            if let Some(card) = b.workspace.kb_widget() {
+                ctx.memory_mut(|m| m.surrender_focus(card));
+            }
             b.workspace.kb_focus = None;
             b.workspace.kb_reveal = false;
         }
@@ -485,8 +502,8 @@ impl AppModel {
 
     /// What drops the card focus besides Escape, run before the keys: a
     /// change of tab, folder, query, view mode or settings panel, a pointer
-    /// press anywhere and real focus landing outside the grid (both only in
-    /// the scopes the grid takes keys in).
+    /// press anywhere and real focus landing off the card (both only in the
+    /// scopes the grid takes keys in).
     pub(super) fn track_card_focus(&mut self, ctx: &Context) {
         let scope = self.key_scope();
         let Some(b) = self.booted.as_mut() else {
@@ -527,9 +544,15 @@ impl AppModel {
                 .iter()
                 .any(|e| matches!(e, Event::PointerButton { pressed: true, .. }))
         });
-        let outside = focus_moved && focused.is_some_and(|id| !ws.owns(id));
-        if pressed || outside {
+        let card = ws.kb_widget();
+        // Tab leaves the card, for another one too: Enter is then that one's.
+        let left = focus_moved && focused.is_some() && focused != card;
+        if pressed || left {
             ws.kb_focus = None;
+        } else if let (None, Some(card)) = (focused, card) {
+            // A menu or a dialog closed, or the card mounted anew.
+            ctx.memory_mut(|m| m.request_focus(card));
+            self.card_focus_widget = Some(card);
         }
     }
 
@@ -662,7 +685,7 @@ impl AppModel {
                     b.accounts.set_search("", Instant::now());
                 }
             }
-            KeyAction::ClearCardFocus => self.clear_card_focus(),
+            KeyAction::ClearCardFocus => self.clear_card_focus(ctx),
             KeyAction::BlurSearch => ctx.memory_mut(|m| m.surrender_focus(Id::unique(SEARCH_ID))),
             KeyAction::FocusSearch => ctx.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID))),
             // The settings panel has no search field yet.

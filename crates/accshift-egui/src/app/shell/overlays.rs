@@ -1,6 +1,7 @@
 //! What draws over the stage: the onboarding, then the screen overlays
 //! (the AFK cover, the streamer overlay and the PIN lock).
 
+use accshift_app::Backend;
 use egui::{Rect, Ui, UiBuilder};
 
 use super::super::onboarding::OnboardingView;
@@ -9,7 +10,7 @@ use super::super::{Action, Booted};
 use super::FrameView;
 use crate::overlay_output::OverlayA11y;
 use crate::ui::components::onboarding::{self, OnboardingProps};
-use crate::ui::components::secure_overlays::{self, AfkProps, PinProps, StreamerProps};
+use crate::ui::components::secure_overlays::{self, AfkProps, PinHelp, PinProps, StreamerProps};
 
 /// What the AFK cover draws this frame.
 pub(super) struct AfkView {
@@ -33,6 +34,9 @@ pub(super) struct PinView {
     input_enabled: bool,
     unlocking: bool,
     code_len: usize,
+    help_offered: bool,
+    /// The open help: the settings folder and why it did not open.
+    help: Option<(String, Option<String>)>,
 }
 
 /// The secure screen and streamer mode this frame.
@@ -48,7 +52,7 @@ pub(super) struct SecureView {
 }
 
 impl SecureView {
-    pub(super) fn read(b: &Booted) -> SecureView {
+    pub(super) fn read(b: &Booted, backend: &dyn Backend) -> SecureView {
         let s = &b.secure;
         let afk = (!s.render_suspended()).then(|| AfkView {
             visible: s.afk_overlay_visible(),
@@ -62,6 +66,12 @@ impl SecureView {
             input_enabled: s.pin_input_enabled(),
             unlocking: s.is_pin_unlocking(),
             code_len: s.pin_code_length(),
+            help_offered: s.pin_help_offered(),
+            help: s.pin_help_open().then(|| {
+                let folder = backend.settings_dir().unwrap_or_default();
+                let error = s.pin_help_error().map(|t| t.resolve(b.locale));
+                (folder.display().to_string(), error)
+            }),
         });
         let streamer = StreamerView {
             active: b.streamer.active(),
@@ -299,6 +309,12 @@ fn draw_screen_overlays(
             unlocking: pin.unlocking,
             focus: pin_focus,
             code_len: pin.code_len,
+            help_offered: pin.help_offered,
+            help: pin.help.as_ref().map(|(folder, error)| PinHelp {
+                folder,
+                error: error.as_deref(),
+            }),
+            focus_visible: fv.focus_visible,
             dark: fv.dark,
         };
         actions.extend(

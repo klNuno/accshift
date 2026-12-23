@@ -365,11 +365,7 @@ fn an_added_account_ends_the_doubt() {
     let _config = config_guard();
     let machine = in_doubt();
     let [outgoing, incoming, unknown] = machine.launcher.ids;
-    let BeginOutcome::AwaitSignIn(_) = machine
-        .service
-        .begin_steps(&machine.ctx, &mut false)
-        .unwrap()
-    else {
+    let BeginOutcome::AwaitSignIn(_) = begin(&machine.service, &machine.ctx).unwrap() else {
         panic!("adopted an account that is already listed");
     };
     assert!(machine.capture_is(incoming, "good"));
@@ -383,4 +379,21 @@ fn an_added_account_ends_the_doubt() {
     machine.sign_in(unknown, "next", None);
     machine.service.switch(&machine.ctx, outgoing).unwrap();
     assert!(machine.capture_is(unknown, "next"));
+}
+
+/// What a clear left behind is still nobody's whole session.
+#[cfg(windows)]
+#[test]
+fn an_add_that_cannot_clear_the_session_keeps_the_doubt() {
+    let _config = config_guard();
+    let machine = in_doubt();
+    let [outgoing, incoming, _] = machine.launcher.ids;
+    let held = super::clearing::hold(&machine.live.join(TOKEN.0));
+    let added = begin(&machine.service, &machine.ctx);
+    drop(held);
+    assert!(added.is_err());
+    assert!(machine.service.live_in_doubt(&machine.ctx));
+
+    machine.service.switch(&machine.ctx, outgoing).unwrap();
+    assert!(machine.capture_is(incoming, "good"));
 }
