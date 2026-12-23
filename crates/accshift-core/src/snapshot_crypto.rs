@@ -119,6 +119,8 @@ fn capture_sibling(path: &Path, suffix: &str) -> PathBuf {
 /// copied as it is. A missing `source` is a no-op.
 pub fn duplicate_snapshot(source: &Path, dest: &Path) -> Result<(), String> {
     if source.is_dir() {
+        fs::create_dir_all(dest)
+            .map_err(|e| format!("Could not create directory {}: {e}", dest.display()))?;
         let entries = fs::read_dir(source)
             .map_err(|e| format!("Could not read {}: {e}", source.display()))?;
         for entry in entries {
@@ -162,15 +164,14 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Ends a swap stopped between its two renames. Without a `dest`, the
 /// directory set aside is the only capture left: put it back.
-fn settle_swap(dest: &Path, aside: &Path) {
-    if !aside.exists() {
-        return;
-    }
+fn settle_swap(dest: &Path, aside: &Path) -> Result<(), String> {
     if dest.exists() {
         discard_dir(aside);
-    } else {
-        let _ = rename_with_retry(aside, dest);
+    } else if aside.exists() {
+        rename_with_retry(aside, dest)
+            .map_err(|e| format!("Could not put back the snapshot {}: {e}", dest.display()))?;
     }
+    Ok(())
 }
 
 /// Settle every capture directly under `root` that [`replace_dir_with`] did
@@ -181,15 +182,16 @@ pub fn settle_interrupted_captures(root: &Path) -> Result<(), String> {
     }
     let entries =
         fs::read_dir(root).map_err(|e| format!("Could not read {}: {e}", root.display()))?;
+    let mut settled = Ok(());
     for path in entries.flatten().map(|entry| entry.path()) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if let Some(account) = name.strip_suffix(CAPTURE_OLD_SUFFIX) {
-            settle_swap(&root.join(account), &path);
+            settled = settled.and(settle_swap(&root.join(account), &path));
         } else if name.ends_with(CAPTURE_TMP_SUFFIX) {
             discard_dir(&path);
         }
     }
-    Ok(())
+    settled
 }
 
 /// Replace the capture directory `dest` with whatever `stage` writes in the
@@ -208,7 +210,7 @@ pub fn replace_dir_with(
     let staged = capture_sibling(dest, CAPTURE_TMP_SUFFIX);
     let aside = capture_sibling(dest, CAPTURE_OLD_SUFFIX);
     discard_dir(&staged);
-    settle_swap(dest, &aside);
+    settle_swap(dest, &aside)?;
 
     if let Err(error) = stage(&staged) {
         discard_dir(&staged);

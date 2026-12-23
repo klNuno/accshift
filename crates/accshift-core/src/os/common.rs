@@ -359,7 +359,7 @@ pub fn quit_processes_and_wait(
     let mut closed_any = false;
     // Scanned again after each round: a helper may start another one while
     // the client goes down.
-    let stuck = loop {
+    let timed_out = loop {
         let watched: Vec<Pid> = with_refreshed_system(|system| {
             system
                 .processes()
@@ -372,34 +372,40 @@ pub fn quit_processes_and_wait(
                 .collect()
         });
         if watched.is_empty() {
-            break Vec::new();
+            break false;
         }
         closed_any = true;
         while pids_alive(&watched) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
         }
         if Instant::now() >= deadline {
-            break own_live_matches(&matchers);
+            break true;
         }
     };
     if closed_any && !settle.is_zero() {
         std::thread::sleep(settle);
     }
-    stuck
+    if timed_out {
+        own_live_matches(&matchers)
+    } else {
+        Vec::new()
+    }
 }
 
 fn is_own_match(system: &System, process: &sysinfo::Process, matchers: &[NameMatcher]) -> bool {
     is_live(process) && matchers.iter().any(|m| m.matches(process)) && is_own(system, process)
 }
 
-/// The name of every live process of this session one of `matchers` names.
+/// The entry of `matchers` behind every live process of this session: the name
+/// as the caller wrote it, which the system may cut short.
 fn own_live_matches(matchers: &[NameMatcher]) -> Vec<String> {
     with_refreshed_system(|system| {
         system
             .processes()
             .values()
             .filter(|p| is_own_match(system, p, matchers))
-            .map(|p| p.name().to_string_lossy().into_owned())
+            .filter_map(|p| matchers.iter().find(|m| m.matches(p)))
+            .map(|m| m.target.to_string())
             .collect()
     })
 }
@@ -493,6 +499,28 @@ mod tests {
         assert!(!child.wait().unwrap().success());
         assert!(quit_processes_and_wait(&[&name], 8_000, Duration::ZERO).is_empty());
         let _ = std::fs::remove_file(&exe);
+    }
+
+    // Regression: the kernel cuts a name at 15 bytes, and the caller compares
+    // what comes back with its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_long_name_is_reported_as_it_was_asked_for() {
+        use std::os::unix::process::CommandExt;
+
+        let name = format!("accshift-long-name-{}", std::process::id());
+        let exe = std::env::temp_dir().join(&name);
+        std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .arg0("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let found = super::own_live_matches(&[super::NameMatcher::new(&name)]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(found, [name]);
     }
 
     // `services.exe` only runs in the session of the system.

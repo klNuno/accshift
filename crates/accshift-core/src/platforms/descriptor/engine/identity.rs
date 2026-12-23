@@ -139,6 +139,7 @@ impl DescriptorService {
             .rev()
             .filter(|line| line.contains(line_contains.as_str()))
             .find_map(|line| self.extract_id(line, prefix, near_word, width))
+            .map(|id| self.normalise_id(&id))
     }
 
     /// Identity lines that begin at or after `offset`.
