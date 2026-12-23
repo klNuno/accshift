@@ -198,6 +198,9 @@ impl AppModel {
         let tab = b.nav.active_tab.clone();
         let adding = b.accounts.add_settling();
         if !adding {
+            if self.refuse_while_switching() {
+                return SwitchStart::Refused;
+            }
             self.settle_forget(&tab, &[id]);
         }
         if adding || self.undo.forgetting() {

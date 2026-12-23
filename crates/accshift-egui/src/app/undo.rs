@@ -384,6 +384,11 @@ impl AppModel {
             self.drop_from_lists(&forget.platform, &forget.account);
         }
         self.sync_hidden();
+        let reading = |b: &Booted| b.accounts.loading.loader.loading();
+        if forgotten && self.booted.as_ref().is_some_and(reading) {
+            // That read may still list the account: a new one replaces it.
+            self.reconcile_active(&forget.platform);
+        }
     }
 
     /// The lists read before the account was forgotten, which the removal

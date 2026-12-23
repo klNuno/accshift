@@ -538,6 +538,24 @@ fn a_refresh_keeps_the_account_hidden() {
     assert_eq!(mock.seen(FORGET), 0);
 }
 
+// A read started before the forget still listed the account, and its card came
+// back once the forget had ended.
+#[test]
+fn a_forget_replaces_the_read_under_way() {
+    let ctx = Context::default();
+    let (mut app, mock) = app(&ctx);
+    forget(&mut app, &ctx, OTHER);
+    let mut held = HeldCommands::new(&mock);
+    held.hold(READ);
+    app.apply_one(&ctx, Action::Refresh);
+    wait(&mut app, &ctx, |_| mock.waiting(READ) == 1);
+    run_out(&mut app, &ctx);
+    wait(&mut app, &ctx, |app| !app.undo.forgetting());
+    assert_eq!(mock.seen(FORGET), 1);
+    // The answer of the older of the two is dropped.
+    wait(&mut app, &ctx, |_| mock.waiting(READ) == 2);
+}
+
 #[test]
 fn a_hidden_account_is_chosen_nowhere() {
     let ctx = Context::default();
@@ -671,6 +689,22 @@ fn a_forget_waits_for_the_operation_under_way() {
         wait(&mut app, &ctx, |app| !app.undo.forgetting());
         assert_eq!(mock.seen(FORGET), 1, "{name}");
     }
+}
+
+#[test]
+fn a_switch_refused_as_busy_leaves_the_offer() {
+    let ctx = Context::default();
+    let (mut app, mock) = app(&ctx);
+    let mut held = HeldCommands::new(&mock);
+    held.hold(SWITCH);
+    let persona = persona(&mut app, THIRD);
+    app.start_persona(persona);
+    wait(&mut app, &ctx, |_| mock.waiting(SWITCH) == 1);
+    forget(&mut app, &ctx, OTHER);
+    let start = app.switch_loaded_account(&ctx, CURRENT);
+    assert!(matches!(start, SwitchStart::Refused));
+    undo_toast(&app);
+    assert!(app.waiting_switch.is_none());
 }
 
 #[test]
