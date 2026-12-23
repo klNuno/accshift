@@ -81,6 +81,14 @@ pub(super) fn setup_launch_still_wanted(cfg: &config::AppConfig, profile_id: &st
             .is_some_and(|profile| profile.snapshot_state == "setup_pending")
 }
 
+/// Whether the setup was cancelled before its launch ran and nothing replaced
+/// it since: no profile is current, and the live session is untouched.
+fn setup_cancelled_before_launch(cfg: &config::AppConfig, profile_id: &str) -> bool {
+    setup_launch(profile_id).is_none()
+        && cfg.riot.current_profile_id.is_empty()
+        && find_profile(cfg, profile_id).is_none()
+}
+
 /// Body of the detached setup launch: take the operation lock, check the
 /// setup still wants its launch, run it, record the outcome.
 ///
@@ -90,9 +98,10 @@ pub(super) fn setup_launch_still_wanted(cfg: &config::AppConfig, profile_id: &st
 /// so the setup poll (which takes the same lock) never sees a stale state.
 ///
 /// Until the session is cleared, the account signed in is still the previous
-/// profile's: a failure before that gives the current mark back to it.
-/// `reopen` starts the client again when the setup had closed it and the
-/// lock never came.
+/// profile's: a failure or a cancel before that gives the current mark back to
+/// it. `reopen` starts the client again when the setup had closed it and its
+/// launch never ran, under the lock only: the operation that holds it may be
+/// closing or starting the client itself.
 pub(super) fn run_riot_setup_launch(
     app_handle: &dyn AppContext,
     profile_id: &str,
@@ -101,8 +110,23 @@ pub(super) fn run_riot_setup_launch(
     launch: impl FnOnce() -> Result<(), CloseError>,
     reopen: Option<&dyn Fn() -> Result<(), String>>,
 ) {
+    let give_back = || {
+        restore_previous_profile(app_handle, profile_id, previous_profile_id);
+        if let Some(Err(error)) = reopen.map(|reopen| reopen()) {
+            log_platform_error(
+                app_handle,
+                "riot.setup_launch",
+                "Could not relaunch Riot Client after a setup that never started",
+                error,
+            );
+        }
+    };
     let outcome = crate::lock::with_exclusive(app_handle, lock_timeout, || {
         let cfg = config::load_config(app_handle);
+        if setup_cancelled_before_launch(&cfg, profile_id) {
+            give_back();
+            return Ok(());
+        }
         if !setup_launch_still_wanted(&cfg, profile_id) {
             forget_setup_launch(profile_id);
             return Ok(());
@@ -122,17 +146,21 @@ pub(super) fn run_riot_setup_launch(
         Ok(Ok(())) => return,
         Ok(Err(error)) => error,
         Err(lock_error) => {
-            let error = format!("Could not start the Riot account setup: {lock_error}");
-            if let Some(Err(launch_error)) = reopen.map(|reopen| reopen()) {
-                log_platform_error(
-                    app_handle,
-                    "riot.setup_launch",
-                    "Could not relaunch Riot Client after a setup that never started",
-                    launch_error,
-                );
+            let mut error = format!("Could not start the Riot account setup: {lock_error}");
+            let given_back = crate::lock::with_exclusive(app_handle, lock_timeout, || {
+                let cfg = config::load_config(app_handle);
+                if setup_launch_still_wanted(&cfg, profile_id)
+                    || setup_cancelled_before_launch(&cfg, profile_id)
+                {
+                    give_back();
+                }
+                finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
+            });
+            if let Err(lock_error) = given_back {
+                restore_previous_profile(app_handle, profile_id, previous_profile_id);
+                finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
+                error = format!("{error}; the client was left as it is: {lock_error}");
             }
-            restore_previous_profile(app_handle, profile_id, previous_profile_id);
-            finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
             error
         }
     };
@@ -147,7 +175,8 @@ pub(super) fn run_riot_setup_launch(
 /// A setup launch that failed before it cleared the session: the account
 /// signed in is still the previous profile's. Make that profile current
 /// again, or a cancel of the setup leaves the live session with no profile,
-/// and the next setup skips its backup.
+/// and the next setup skips its backup. After a cancel that came first, no
+/// profile is current any more.
 pub(super) fn restore_previous_profile(
     app_handle: &dyn AppContext,
     profile_id: &str,
@@ -158,9 +187,10 @@ pub(super) fn restore_previous_profile(
     }
     // Not always under the operation lock: read and saved in one step.
     let restored = config::update_config(app_handle, |cfg| {
-        if cfg.riot.current_profile_id == profile_id
-            && find_profile(cfg, previous_profile_id).is_some()
-        {
+        let current_id = &cfg.riot.current_profile_id;
+        let still_ours = current_id == profile_id
+            || (current_id.is_empty() && find_profile(cfg, profile_id).is_none());
+        if still_ours && find_profile(cfg, previous_profile_id).is_some() {
             cfg.riot.current_profile_id = previous_profile_id.to_string();
         }
     });
@@ -299,6 +329,9 @@ pub(super) fn prepare_clean_riot_launch(install_dir: Option<&Path>) -> Result<()
     clear_live_riot_setup_state(install_dir).map_err(CloseError::AfterClear)
 }
 
+/// What [`spawn_riot_setup_launch`] runs in the background.
+pub(super) type SetupLaunchJob = Box<dyn FnOnce() + Send>;
+
 /// Quit the client, clear its session and relaunch it on the login screen, in
 /// the background. The setup poll refuses to capture until this records that
 /// its own launch finished, so the previous account's session can never be
@@ -310,11 +343,18 @@ pub(super) fn spawn_riot_setup_launch(
     previous_profile_id: String,
     client_path: PathBuf,
     client_closed: bool,
+    spawn: impl FnOnce(SetupLaunchJob) -> std::io::Result<()>,
+    launch_client: fn(&Path) -> Result<(), String>,
 ) {
     set_setup_launch(&profile_id, SetupLaunch::Running);
-    let failed_profile_id = profile_id.clone();
-    let spawned = crate::platforms::spawn_setup_launch(move || {
-        let reopen = || launch_riot_client(&client_path);
+    let (ctx, failed_id, previous_id, path) = (
+        app_handle.clone(),
+        profile_id.clone(),
+        previous_profile_id.clone(),
+        client_path.clone(),
+    );
+    let spawned = spawn(Box::new(move || {
+        let reopen = || launch_client(&client_path);
         run_riot_setup_launch(
             &app_handle,
             &profile_id,
@@ -327,8 +367,7 @@ pub(super) fn spawn_riot_setup_launch(
                 // Relaunch even when the clear stopped halfway, so the client
                 // is not left closed. The failure still fails the setup. A
                 // guard refusal closed nothing: the client keeps running.
-                let launched =
-                    relaunch_unless_refused(prepared, || launch_riot_client(&client_path));
+                let launched = relaunch_unless_refused(prepared, || launch_client(&client_path));
                 // The poll's `lockfile=true` line then dates the new client's
                 // start.
                 log_platform_info(
@@ -345,10 +384,22 @@ pub(super) fn spawn_riot_setup_launch(
             },
             client_closed.then_some(&reopen as &dyn Fn() -> Result<(), String>),
         );
-    });
+    }));
+    // Still inside the operation that starts the setup, which has the lock.
     if let Err(error) = spawned {
+        restore_previous_profile(&ctx, &failed_id, &previous_id);
+        if client_closed {
+            if let Err(error) = launch_client(&path) {
+                log_platform_error(
+                    &ctx,
+                    "riot.setup_launch",
+                    "Could not relaunch Riot Client after a setup that never started",
+                    error,
+                );
+            }
+        }
         finish_setup_launch(
-            &failed_profile_id,
+            &failed_id,
             SetupLaunch::Failed(format!("Could not start the Riot account setup: {error}")),
         );
     }
@@ -750,6 +801,8 @@ pub(super) fn start_setup_profile(
             previous_profile_id,
             client_path.to_path_buf(),
             client_closed,
+            crate::platforms::spawn_setup_launch,
+            launch_riot_client,
         );
         return Ok(make_setup_status(&existing, "waiting_for_client", ""));
     }
@@ -778,6 +831,8 @@ pub(super) fn start_setup_profile(
         previous_profile_id,
         client_path.to_path_buf(),
         client_closed,
+        crate::platforms::spawn_setup_launch,
+        launch_riot_client,
     );
     let created = find_profile(cfg, &profile_id)
         .cloned()
