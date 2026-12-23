@@ -295,15 +295,19 @@ pub fn persona_menu(persona: &Persona) -> Vec<AppMenuEntry> {
     ]
 }
 
-fn switching_platform(b: &Booted) -> Option<&str> {
+fn platform_name(b: &Booted, id: &str) -> String {
+    b.accounts
+        .registry
+        .definition(id)
+        .map_or_else(|| id.to_owned(), |def| def.name.clone())
+}
+
+/// The tab's switch, or one that outlived its tab.
+fn switching_platform(b: &Booted) -> Option<String> {
     let loading = &b.accounts.loading;
-    loading.switching_platform().or_else(|| {
-        loading.loader.switching().then(|| {
-            b.accounts
-                .registry
-                .definition(&b.nav.active_tab)
-                .map_or(b.nav.active_tab.as_str(), |def| def.name.as_str())
-        })
+    loading.switching_platform().map(str::to_owned).or_else(|| {
+        let switching = loading.loader.switching();
+        switching.then(|| platform_name(b, &b.nav.active_tab))
     })
 }
 
@@ -380,6 +384,9 @@ impl AppModel {
             let platforms = persona_platforms(b);
             let effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
             self.apply_effects(ctx, effects);
+            for assignment in &persona.assignments {
+                self.reconcile_active(&assignment.platform_id);
+            }
         } else if b.personas.switching() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -420,19 +427,31 @@ impl AppModel {
         if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
             return true;
         }
-        if let Some(platform) = switching_platform(b)
-            .or_else(|| self.menu_switch.as_ref().map(|(platform, _)| *platform))
-        {
-            self.toasts.push(
-                Toast::new(
-                    Text::with("personas.switchBusy", [("platform", platform)]),
-                    ToastKind::Info,
-                ),
-                std::time::Instant::now(),
-            );
-            return true;
-        }
-        b.personas.switching()
+        self.refuse_while_switching()
+    }
+
+    /// Toasts which platforms a running switch holds, whichever part of the
+    /// app started it. False when none runs.
+    pub(super) fn refuse_while_switching(&mut self) -> bool {
+        let Some(b) = self.booted.as_ref() else {
+            return false;
+        };
+        let persona = b.personas.switching_persona().map(|persona| {
+            let ids = persona.assignments.iter().map(|a| &a.platform_id);
+            let names: Vec<String> = ids.map(|id| platform_name(b, id)).collect();
+            names.join(", ")
+        });
+        let menu = self.menu_switch.as_ref();
+        let Some(platform) = switching_platform(b)
+            .or_else(|| menu.map(|(id, _)| platform_name(b, id)))
+            .or(persona)
+        else {
+            return false;
+        };
+        let text = Text::with("personas.switchBusy", [("platform", platform)]);
+        self.toasts
+            .push(Toast::new(text, ToastKind::Info), std::time::Instant::now());
+        true
     }
 
     fn persona_plan(&self, persona: Persona) -> Option<PersonaPlan> {

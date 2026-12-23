@@ -106,6 +106,20 @@ impl AppModel {
         b.accounts.load(&self.jobs, &mut b.stores, &tab, options);
     }
 
+    /// Reads the current account of `platform_id` again when its tab shows.
+    /// Every operation that can change the launcher's account outside the
+    /// visible grid ends here, whether it succeeded or not: a failed switch
+    /// may have signed the old account out.
+    pub(super) fn reconcile_active(&mut self, platform_id: &str) {
+        if self
+            .booted
+            .as_ref()
+            .is_some_and(|b| b.nav.active_tab == platform_id)
+        {
+            self.load_accounts(load_options(true, false, false, false));
+        }
+    }
+
     /// Re-reads the open folder's items from the stores.
     fn refresh_current_items(&mut self) {
         if let Some(b) = self.booted.as_mut() {
@@ -179,8 +193,8 @@ impl AppModel {
         let platform = match &task {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
-            | PlatformTask::SteamRunGame { .. } => Some("Steam"),
-            PlatformTask::RiotRunGame { .. } => Some("Riot Games"),
+            | PlatformTask::SteamRunGame { .. } => Some("steam"),
+            PlatformTask::RiotRunGame { .. } => Some("riot"),
             _ => None,
         };
         if platform.is_some()
@@ -220,16 +234,27 @@ impl AppModel {
     /// order it reported them.
     pub(super) fn pump_tasks(&mut self, ctx: &Context) {
         let mut outcomes = take_finished(&mut self.task_jobs);
+        let mut switched = None;
         if let Some((platform, mut job)) = self.menu_switch.take() {
             match job.poll() {
                 Poll::Waiting => self.menu_switch = Some((platform, job)),
-                Poll::Ready(outcome) => outcomes.push(outcome),
-                Poll::Gone => {}
+                Poll::Ready(mut outcome) => {
+                    // The reload below is this tab's, whatever the task asks.
+                    outcome
+                        .effects
+                        .retain(|effect| !matches!(effect, TaskEffect::RefreshAccounts));
+                    outcomes.push(outcome);
+                    switched = Some(platform);
+                }
+                Poll::Gone => switched = Some(platform),
             }
         }
         let renames = take_finished(&mut self.rename_jobs);
         for effect in outcomes.into_iter().flat_map(|o| o.effects) {
             self.apply_task_effect(effect);
+        }
+        if let Some(platform) = switched {
+            self.reconcile_active(platform);
         }
         for result in renames {
             self.apply_effects(ctx, finish_rename_account(result));
@@ -337,7 +362,14 @@ impl AppModel {
                 }
                 LoadingEvent::DismissToast(text) => self.toasts.remove_text(&text),
                 LoadingEvent::MinimizeWindow => self.apply_one(ctx, Action::Minimize),
-                LoadingEvent::SwitchFinished(report) => self.deep_link_switch_finished(ctx, report),
+                LoadingEvent::SwitchFinished(report) => {
+                    // The grid that started it is gone, but its tab may show
+                    // again, loaded before the switch ended.
+                    if !report.applied {
+                        self.reconcile_active(&report.platform_id);
+                    }
+                    self.deep_link_switch_finished(ctx, report);
+                }
                 LoadingEvent::AddFlowStarted { .. }
                 | LoadingEvent::AccountsLoaded { .. }
                 | LoadingEvent::Cs2Check { .. } => {}

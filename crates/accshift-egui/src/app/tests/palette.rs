@@ -3,7 +3,7 @@ use accshift_app::actions::palette::{CommandPalette, PaletteAction, PaletteComma
 use accshift_app::display::AccountField;
 use serde_json::json;
 
-fn fixture(ctx: &Context) -> AppModel {
+pub(super) fn fixture(ctx: &Context) -> AppModel {
     let mut data: Value =
         serde_json::from_str(include_str!("../../../parity/data/dev.json")).unwrap();
     data["spec"]["switchDelayMs"] = json!(0);
@@ -31,7 +31,7 @@ fn fixture(ctx: &Context) -> AppModel {
     app
 }
 
-fn frame(app: &mut AppModel, ctx: &Context) {
+pub(super) fn frame(app: &mut AppModel, ctx: &Context) {
     frame_with(app, ctx, vec![]);
 }
 
@@ -49,13 +49,13 @@ fn frame_with(app: &mut AppModel, ctx: &Context, events: Vec<egui::Event>) {
     output.textures_delta.clear();
 }
 
-fn settle(app: &mut AppModel, ctx: &Context) {
+pub(super) fn settle(app: &mut AppModel, ctx: &Context) {
     pump::until(app, ctx, frame, |app| {
         app.booted().unwrap().accounts.settled()
     });
 }
 
-fn results(app: &AppModel, query: &str) -> Vec<PaletteCommand> {
+pub(super) fn results(app: &AppModel, query: &str) -> Vec<PaletteCommand> {
     let commands = app.palette_commands().commands;
     let mut palette = CommandPalette::new();
     palette.set_query(query);
