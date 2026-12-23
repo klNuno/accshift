@@ -253,6 +253,23 @@ pub struct Booted {
     secure_in_settings: bool,
 }
 
+/// What became of a switch that was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchStart {
+    Started,
+    /// An add still holds the launcher: it runs once that is over.
+    Waiting,
+    Refused,
+}
+
+/// A switch asked while an add still held its launcher.
+struct WaitingSwitch {
+    platform: String,
+    account: String,
+    /// An external link leaves the open setup alone.
+    keeps_setup: bool,
+}
+
 type SubmenuJob = Pending<BackendResult<Vec<AppMenuEntry>>>;
 
 /// The application model. See the module documentation.
@@ -305,6 +322,9 @@ pub struct AppModel {
     task_jobs: Vec<Pending<TaskOutcome>>,
     /// A menu switch owns the same launchers as a grid or persona switch.
     menu_switch: Option<effects::MenuSwitch>,
+    waiting_switch: Option<WaitingSwitch>,
+    /// The logs folder opening from a toast.
+    logs_job: Option<Pending<BackendResult<()>>>,
     /// The switch a running Steam game held back, while its confirm shows.
     running_game: running_game::Pending,
     rename_jobs: Vec<Pending<BackendResult<()>>>,
@@ -422,6 +442,14 @@ impl AppModel {
         self.booted
             .as_ref()
             .is_some_and(|b| b.stores.settings().close_to_tray)
+    }
+
+    /// The window is about to hide: covers the grid for its last frame when
+    /// streamer mode may need it. True when that frame is owed.
+    pub fn cover_to_hide(&mut self) -> bool {
+        self.booted
+            .as_mut()
+            .is_some_and(|b| b.streamer.cover_to_hide(std::time::Instant::now()))
     }
 
     /// The active UI locale, English until booted.

@@ -1,8 +1,9 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::platform::is_shortcut_press;
+use super::platform::{is_shortcut_press, is_stray_repeat};
 use super::present::{frame_buffer, holds_last_frame, Faults, Present, LOGGED_FAULTS};
+use super::window_ops::{hide_covered, take_minimize};
 
 #[test]
 fn shortcut_capture_ignores_synthetic_focus_presses() {
@@ -10,6 +11,24 @@ fn shortcut_capture_ignores_synthetic_focus_presses() {
     assert!(!is_shortcut_press(true, true, false));
     assert!(!is_shortcut_press(false, false, false));
     assert!(is_shortcut_press(true, false, false));
+}
+
+#[test]
+fn a_repeat_pressed_in_another_window_confirms_nothing() {
+    use egui_winit::winit::keyboard::{Key, NamedKey};
+    let (enter, space) = (Key::Named(NamedKey::Enter), Key::Named(NamedKey::Space));
+    let up = |_| false;
+    assert!(is_stray_repeat(&enter, true, true, up));
+    assert!(is_stray_repeat(&space, true, true, up));
+    assert!(is_stray_repeat(&enter, true, true, |key| {
+        key == egui::Key::Space
+    }));
+    // Pressed here, a first press or a release: egui reads those right.
+    assert!(!is_stray_repeat(&enter, true, true, |_| true));
+    assert!(!is_stray_repeat(&enter, true, false, up));
+    assert!(!is_stray_repeat(&enter, false, true, up));
+    let arrow = Key::Named(NamedKey::ArrowDown);
+    assert!(!is_stray_repeat(&arrow, true, true, up));
 }
 
 /// A presenter whose buffer fails a given number of times.
@@ -91,12 +110,19 @@ struct Stage {
 
 impl Stage {
     fn new(scene: &str, scale: f32) -> Stage {
+        Self::of(&Self::scene(scene), scale)
+    }
+
+    fn scene(name: &str) -> crate::harness::Scene {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("parity/scenes")
-            .join(format!("{scene}.json"));
-        let scene = crate::harness::load(&path).unwrap();
+            .join(format!("{name}.json"));
+        crate::harness::load(&path).unwrap()
+    }
+
+    fn of(scene: &crate::harness::Scene, scale: f32) -> Stage {
         let ctx = egui::Context::default();
-        let screen = crate::Screen::for_scene(&ctx, &scene).unwrap();
+        let screen = crate::Screen::for_scene(&ctx, scene).unwrap();
         let mut stage = Stage {
             ctx,
             shell: crate::Shell::new(screen, None),
@@ -182,6 +208,88 @@ fn present(
     textures.clear();
     let mut buffer = egui_software_backend::BufferMutRef::new(window, w, h);
     render.copy_canvas_to_buffer(&mut buffer, full)
+}
+
+/// The window hides after its last frame: with streamer mode on and nothing
+/// streaming, that frame is covered, so what Windows shows first when the
+/// window comes back is not the grid. With it off nothing more is drawn.
+#[test]
+fn the_window_hides_after_a_covered_frame() {
+    let at = egui::pos2(430.0, 300.0);
+    for auto in [true, false] {
+        let mut scene = Stage::scene("streamer-glass-dark-100");
+        scene.streaming = false;
+        if !auto {
+            scene.seed = None;
+        }
+        let mut stage = Stage::of(&scene, 1.0);
+        let size = stage.pixels();
+        let mut render = renderer();
+        let mut window = vec![[0u8; 4]; size[0] * size[1]];
+        for _ in 0..3 {
+            let frame = stage.frame(at);
+            present(
+                &mut render,
+                &mut window,
+                size,
+                &frame,
+                &mut stage.textures,
+                true,
+            );
+        }
+        let clear = window.clone();
+        let mut done = (stage, Vec::new());
+        hide_covered(
+            &mut done,
+            |(stage, _)| stage.shell.cover_to_hide(),
+            |(stage, log)| {
+                let frame = stage.frame(at);
+                let textures = &mut stage.textures;
+                present(&mut render, &mut window, size, &frame, textures, true);
+                log.push("frame");
+            },
+            |(_, log)| log.push("hide"),
+        );
+        let changed = clear
+            .iter()
+            .zip(&window)
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 8))
+            .count();
+        println!("auto {auto}: {:?}, {changed} pixels changed", done.1);
+        if let Some(dir) = std::env::var_os("ACCSHIFT_TEST_SHOTS") {
+            for (name, pixels) in [("clear", &clear), ("last", &window)] {
+                let rgba: Vec<u8> = pixels
+                    .iter()
+                    .flat_map(|p| [p[2], p[1], p[0], 255])
+                    .collect();
+                let file = std::path::Path::new(&dir).join(format!("hide-{auto}-{name}.png"));
+                image::save_buffer(
+                    file,
+                    &rgba,
+                    size[0] as u32,
+                    size[1] as u32,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+        }
+        if auto {
+            assert_eq!(done.1, ["frame", "hide"], "HIDES_CLEAR: no covered frame");
+            // The blur spreads every edge of the grid.
+            assert!(changed > window.len() / 20, "{changed} pixels changed");
+        } else {
+            assert_eq!(done.1, ["hide"]);
+        }
+    }
+}
+
+#[test]
+fn a_minimize_leaves_the_frames_commands_and_a_restore_stays() {
+    use egui::ViewportCommand::{Focus, Minimized};
+    let mut commands = vec![Focus, Minimized(true), Minimized(false)];
+    assert!(take_minimize(&mut commands));
+    assert_eq!(commands, [Focus, Minimized(false)]);
+    assert!(!take_minimize(&mut commands));
 }
 
 /// The cards the `cardext` scenes hover, with the title bar in between.

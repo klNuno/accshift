@@ -13,6 +13,8 @@ use crate::ui::text::{self, LineHeight, TextStyle};
 
 /// The search field's height.
 pub(super) const SEARCH_H: f32 = 30.0;
+/// The least room between the placeholder and the shortcut.
+const HINT_GAP: f32 = 12.0;
 /// The caret's blink half period.
 const CARET_BLINK: f64 = 0.5;
 
@@ -28,6 +30,8 @@ pub(super) struct Search {
 pub(super) struct SearchProps<'a> {
     pub value: &'a str,
     pub placeholder: &'a str,
+    /// The palette's shortcut, on the right of the empty field.
+    pub hint: &'a str,
     /// Dark form controls, for the clear button's bitmap.
     pub dark: bool,
     pub now: f64,
@@ -44,6 +48,7 @@ pub(super) fn search_field(
     let SearchProps {
         value,
         placeholder,
+        hint,
         dark,
         now,
     } = props;
@@ -152,12 +157,21 @@ pub(super) fn search_field(
         pos2(cancel_rect.left() - 1.0, rect.bottom()),
     )));
     if next.is_empty() {
-        text::paint(
-            &painter,
-            text_rect,
-            placeholder,
-            &style.clone().color(v.fg_subtle.to_color32()),
-        );
+        let quiet = style.clone().color(v.fg_subtle.to_color32());
+        text::paint(&painter, text_rect, placeholder, &quiet);
+        let width = |s: &str| text::measure(&ctx, s, &style).unwrap_or(0.0).ceil();
+        let hint_w = width(hint);
+        if width(placeholder) + HINT_GAP + hint_w <= editor_rect.width() {
+            text::paint(
+                ui.painter(),
+                Rect::from_min_max(
+                    pos2(text_rect.right() - hint_w, text_rect.top()),
+                    text_rect.max,
+                ),
+                hint,
+                &quiet,
+            );
+        }
     } else {
         if let Some(sel) = view.selection_rect(text_rect).filter(|_| focused) {
             // The selection: the accent at 45 %.

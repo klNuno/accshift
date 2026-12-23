@@ -173,6 +173,8 @@ pub struct Accounts {
     /// The selected ids while the bulk edit mode is open: the cards
     /// turn accent when selected and switch on one click.
     pub bulk_selection: Option<BTreeSet<String>>,
+    /// The account of this tab whose switch waits for an add to end.
+    pub waiting_switch: Option<String>,
     /// The account whose Reconnect is closing and opening its launcher.
     pub busy_account: Option<String>,
     /// The card being pressed or dragged.
@@ -252,6 +254,7 @@ impl Accounts {
             cs2: Cs2Cards::default(),
             tour: None,
             bulk_selection: None,
+            waiting_switch: None,
             busy_account: None,
             drag: DragManager::default(),
             drag_order: Vec::new(),
@@ -387,6 +390,12 @@ impl Accounts {
         self.with_add_flow(jobs, tab, Instant::now(), |flow, ctx| {
             flow.cancel_if_conflicting(ctx, platform_id, account_id)
         });
+    }
+
+    /// An add or its cancel still talks to its launcher: a switch would
+    /// find it taken.
+    pub fn add_settling(&self) -> bool {
+        self.loading.adding() || self.add_flow.is_cancelling()
     }
 
     /// True when `account_id` is the pending setup card's.
@@ -638,6 +647,7 @@ impl Accounts {
             active_tab: tab,
             pending_setup_account: self.setup.as_ref().map(|(account, _)| account),
             bulk_selection: self.bulk_selection.as_ref(),
+            waiting_switch: self.waiting_switch.as_deref(),
             busy_account: self.busy_account.as_deref(),
             drag_item: self.drag.drag_item(),
             collapsed_sections: self.pipeline.collapsed_sections(),

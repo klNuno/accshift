@@ -126,6 +126,8 @@ pub struct AccountCardProps<'a> {
     pub glass: bool,
     /// The card the arrow keys moved to.
     pub kb_focus: bool,
+    /// Enter came for the card the arrow keys moved to: a press like a click.
+    pub kb_press: bool,
     /// A drag runs on the grid: a hovered card stays in place.
     pub grid_dragging: bool,
     /// The drag ghost: its own shadow replaces the card's.
@@ -202,6 +204,14 @@ struct State {
 fn state(ctx: &Context, id: Id) -> State {
     ctx.data(|d| d.get_temp::<State>(id.with("card-state")))
         .unwrap_or_default()
+}
+
+/// Takes back the first press of the card `id`, when it waits for a second.
+pub(crate) fn disarm(ctx: &Context, id: Id) {
+    let mut st = state(ctx, id);
+    if std::mem::take(&mut st.confirm) {
+        set_state(ctx, id, st);
+    }
 }
 
 fn set_state(ctx: &Context, id: Id, s: State) {

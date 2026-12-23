@@ -184,7 +184,9 @@ impl From<AppError> for PlatformError {
 impl From<crate::lock::LockError> for PlatformError {
     fn from(e: crate::lock::LockError) -> Self {
         let kind = match &e {
-            crate::lock::LockError::Contended => PlatformErrorKind::LockContended,
+            crate::lock::LockError::Contended | crate::lock::LockError::Busy => {
+                PlatformErrorKind::LockContended
+            }
             crate::lock::LockError::Io(_) => PlatformErrorKind::Io,
         };
         Self::new(kind, e.to_string())

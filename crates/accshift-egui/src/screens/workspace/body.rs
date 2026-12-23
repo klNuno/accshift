@@ -2,6 +2,7 @@
 //! messages, the toolbar row and the error banner; then the list view, or
 //! the grid laid out for the card pass.
 
+use accshift_app::actions::keyboard::{shortcut_label, KeyCommand};
 use accshift_app::display::{AccountCardItem, DisplayBody, DisplayItem};
 use accshift_app::folders::FolderSection;
 use accshift_app::i18n::{translate, Locale};
@@ -176,6 +177,7 @@ impl Toolbar<'_> {
         let props = SearchProps {
             value: self.query,
             placeholder: &translate(f.locale, "app.searchPlaceholder"),
+            hint: &shortcut_label(KeyCommand::OpenPalette, f.is_mac).unwrap_or_default(),
             dark: f.dark,
             now: f.now,
         };

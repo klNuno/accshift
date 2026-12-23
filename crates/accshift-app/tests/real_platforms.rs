@@ -131,14 +131,14 @@ fn hold_lock(scratch: &Arc<Scratch>) -> mpsc::Sender<()> {
     assert!(
         matches!(
             accshift_core::lock::acquire_exclusive(&**scratch, Duration::from_millis(100)),
-            Err(accshift_core::lock::LockError::Contended)
+            Err(accshift_core::lock::LockError::Busy)
         ),
         "the held lock must refuse a second handle in this process"
     );
     release
 }
 
-const CONTENDED: &str = "Another accshift instance is holding the lock";
+const CONTENDED: &str = "Another accshift operation is still running";
 
 // ---------------------------------------------------------------- registry
 

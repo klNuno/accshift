@@ -42,11 +42,8 @@ impl AccountLoader {
                     return AddOutcome::GameRunning(game.to_string());
                 }
                 let message = error.message;
-                let text = if is_client_missing(&message) {
-                    Text::with(
-                        "toast.addAccountClientMissing",
-                        [("platform", platform_name)],
-                    )
+                let text = if let Some(text) = known_cause_toast(&message, platform_name) {
+                    text
                 } else if ticket.platform_id == "steam" && message == "Steam is still running" {
                     Text::key("toast.addSteamRunning")
                 } else {

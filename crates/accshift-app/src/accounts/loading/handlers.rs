@@ -49,6 +49,19 @@ impl AccountLoading {
         Some(jobs.run(move |backend| adapter.load_accounts(backend)))
     }
 
+    /// The same read when nobody asked for it: a failure leaves the support
+    /// diagnostic of the last one the user met.
+    pub fn load_platform_accounts_quietly(
+        jobs: &Jobs,
+        registry: &PlatformRegistry,
+        platform_id: &str,
+    ) -> Option<Pending<BackendResult<Vec<PlatformAccount>>>> {
+        let adapter = registry.adapter(platform_id)?;
+        Some(jobs.run(move |backend| {
+            crate::backend::without_diagnostic(|| adapter.load_accounts(backend))
+        }))
+    }
+
     /// The refresh button: a visible reload that checks bans.
     pub fn handle_refresh_click(&mut self, ctx: &mut LoadingContext<'_>) -> bool {
         self.load_accounts(

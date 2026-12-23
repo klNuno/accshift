@@ -3,7 +3,7 @@ use accshift_app::actions::palette::{CommandPalette, PaletteAction, PaletteComma
 use accshift_app::display::AccountField;
 use serde_json::json;
 
-fn fixture(ctx: &Context) -> AppModel {
+pub(super) fn fixture(ctx: &Context) -> AppModel {
     let mut data: Value =
         serde_json::from_str(include_str!("../../../parity/data/dev.json")).unwrap();
     data["spec"]["switchDelayMs"] = json!(0);
@@ -31,11 +31,11 @@ fn fixture(ctx: &Context) -> AppModel {
     app
 }
 
-fn frame(app: &mut AppModel, ctx: &Context) {
+pub(super) fn frame(app: &mut AppModel, ctx: &Context) {
     frame_with(app, ctx, vec![]);
 }
 
-fn frame_with(app: &mut AppModel, ctx: &Context, events: Vec<egui::Event>) {
+pub(super) fn frame_with(app: &mut AppModel, ctx: &Context, events: Vec<egui::Event>) {
     let input = egui::RawInput {
         events,
         focused: true,
@@ -49,13 +49,13 @@ fn frame_with(app: &mut AppModel, ctx: &Context, events: Vec<egui::Event>) {
     output.textures_delta.clear();
 }
 
-fn settle(app: &mut AppModel, ctx: &Context) {
+pub(super) fn settle(app: &mut AppModel, ctx: &Context) {
     pump::until(app, ctx, frame, |app| {
         app.booted().unwrap().accounts.settled()
     });
 }
 
-fn results(app: &AppModel, query: &str) -> Vec<PaletteCommand> {
+pub(super) fn results(app: &AppModel, query: &str) -> Vec<PaletteCommand> {
     let commands = app.palette_commands().commands;
     let mut palette = CommandPalette::new();
     palette.set_query(query);
@@ -332,10 +332,110 @@ fn palette_uses_persona_lists_and_rejects_disabled_or_locked_targets() {
     assert_eq!(b.nav.active_tab, "roblox");
     assert!(b.accounts.loading.loader.loading());
     b.secure.handle_backend_locked();
-    app.finish_palette_switch();
+    app.finish_palette_switch(&ctx);
     settle(&mut app, &ctx);
     assert_eq!(
         app.mock.as_ref().unwrap().seen("platform_switch_account"),
         0
     );
+}
+
+#[test]
+fn palette_commands_on_the_grid_leave_settings_and_personas() {
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let switch = results(&app, "76561198100000002")[0].action.clone();
+    for action in [
+        switch,
+        PaletteAction::AddAccount,
+        PaletteAction::RefreshAccounts,
+        PaletteAction::NewFolder,
+        PaletteAction::ToggleViewMode,
+        PaletteAction::ToggleBulkEdit,
+    ] {
+        for personas in [false, true] {
+            let b = app.booted.as_mut().unwrap();
+            b.nav.show_settings = !personas;
+            b.nav.show_personas = personas;
+            assert!(results(&app, "bulk edit")
+                .iter()
+                .any(|c| c.action == PaletteAction::ToggleBulkEdit));
+            app.run_palette(&ctx, action.clone(), "");
+            let nav = &app.booted().unwrap().nav;
+            assert!(!nav.show_settings && !nav.show_personas, "{action:?}");
+            assert_eq!(nav.active_tab, "steam");
+            settle(&mut app, &ctx);
+        }
+    }
+}
+
+#[test]
+fn palette_reads_the_lists_it_lacks_when_it_opens() {
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let mock = app.mock.clone().unwrap();
+    assert!(results(&app, "hiddenstar").is_empty());
+    assert_eq!(app.palette_commands().missing, ["Roblox"]);
+    app.set_palette_open(&ctx, true);
+    pump::until(&mut app, &ctx, frame, |app| {
+        !results(app, "hiddenstar").is_empty()
+    });
+    assert!(app.palette_commands().missing.is_empty());
+    app.set_palette_open(&ctx, false);
+    app.set_palette_open(&ctx, true);
+    frame(&mut app, &ctx);
+    assert_eq!(mock.seen("platform_get_accounts"), 1);
+    assert_eq!(app.booted().unwrap().nav.active_tab, "steam");
+}
+
+#[test]
+fn palette_keeps_a_list_newer_than_its_own_read() {
+    // Regression: a list the open palette had asked for landed over the one
+    // another screen read meanwhile.
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let mock = app.mock.clone().unwrap();
+    let mut held = held::HeldCommands::new(&mock);
+    held.hold("platform_get_accounts");
+    app.set_palette_open(&ctx, true);
+    pump::until(&mut app, &ctx, frame, |_| {
+        mock.waiting("platform_get_accounts") == 1
+    });
+    let mut newer = app.booted().unwrap().accounts.loading.loader.accounts()[0].clone();
+    newer.id = "67890".into();
+    newer.username = "newerlogin".into();
+    let b = app.booted.as_mut().unwrap();
+    b.accounts.palette_lists.remember("roblox", &[newer]);
+    held.release("platform_get_accounts");
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.booted().unwrap().accounts.palette_lists.reading()
+    });
+    assert_eq!(
+        (
+            results(&app, "newerlogin").len(),
+            results(&app, "hiddenstar").len()
+        ),
+        (1, 0),
+        "OLD_LIST: the older read replaced the newer list"
+    );
+}
+
+#[test]
+fn palette_says_no_result_before_every_list_is_read() {
+    let ctx = Context::default();
+    let app = fixture(&ctx);
+    let commands = app.palette_commands().commands;
+    let mut palette = CommandPalette::new();
+    palette.set_query("zzz");
+    let rows = palette.rows(&commands, Locale::En);
+    assert_eq!(rows[0], PaletteRow::NoResults);
+    // The list that is not read yet can still be searched on its tab.
+    assert_eq!(
+        palette.enter(&commands, Locale::En),
+        Some(PaletteAction::SearchPlatform("roblox".into()))
+    );
+    palette.set_query("76561198100000002");
+    assert!(!palette
+        .rows(&commands, Locale::En)
+        .contains(&PaletteRow::NoResults));
 }

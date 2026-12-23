@@ -11,9 +11,11 @@ use accshift_core::AppContext;
 
 use super::*;
 
+mod active_account;
 mod backup_restore;
 mod early_boot;
 mod held;
+mod keyboard;
 mod native_regressions;
 mod palette;
 mod pump;
@@ -22,6 +24,7 @@ mod rest;
 mod saves;
 mod shortcuts;
 mod steam_close;
+mod switch_feedback;
 mod telemetry;
 mod updates;
 mod zoom;

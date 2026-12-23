@@ -50,6 +50,7 @@ pub(super) fn css_field(
     let mut moved = false;
     let mut page = false;
     if focused {
+        crate::ui::components::focus::mark_text_area(&ctx, id);
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 id,

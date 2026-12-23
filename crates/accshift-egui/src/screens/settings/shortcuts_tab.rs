@@ -1,5 +1,5 @@
-//! The Shortcuts tab: the two app actions, then the accounts and personas
-//! with a binding and the picker that adds one.
+//! The Shortcuts tab: the two app actions, the accounts and personas with a
+//! binding and the picker that adds one, then the app's own shortcuts.
 //!
 //! ```text
 //! card     title, an "i" when closing the app stops the shortcuts
@@ -35,6 +35,8 @@ const CLEAR_W: f32 = 20.0;
 const CLEAR_GAP: f32 = 6.0;
 /// Between the row and its conflict line.
 const NOTE_GAP: f32 = 4.0;
+/// Between the lines of the read-only list.
+const IN_APP_GAP: f32 = 6.0;
 /// The "i" and its tooltip, which fades in after 300 ms.
 const INFO_W: f32 = 18.0;
 const TIP_W: f32 = 240.0;
@@ -54,6 +56,8 @@ pub struct ShortcutsView {
     pub unusable: bool,
     /// The accounts and personas without a binding, label first.
     pub picker: Vec<(String, ShortcutTarget)>,
+    /// The app's own shortcuts, read-only: each name's key and its combos.
+    pub in_app: Vec<(&'static str, String)>,
 }
 
 impl Default for ShortcutsView {
@@ -64,6 +68,7 @@ impl Default for ShortcutsView {
             rows: Vec::new(),
             unusable: false,
             picker: Vec::new(),
+            in_app: Vec::new(),
         }
     }
 }
@@ -96,6 +101,8 @@ pub(super) enum Item {
     Heading { title: String, info: Option<String> },
     /// A row of [`ShortcutsView::rows`], by index.
     Row(usize),
+    /// A row of [`ShortcutsView::in_app`], by index.
+    InApp(usize),
 }
 
 fn is_action(target: &ShortcutTarget) -> bool {
@@ -153,6 +160,13 @@ pub(super) fn cards(c: &Ctx) -> Vec<CardSpec> {
             },
         });
     }
+    let in_app = (0..view.in_app.len())
+        .map(|i| super::Item::Shortcuts(Item::InApp(i)))
+        .collect();
+    let third = vec![
+        super::Item::Title(t("settings.shortcutsInApp")),
+        super::Item::Stack(IN_APP_GAP, in_app),
+    ];
     vec![
         CardSpec {
             wide: true,
@@ -161,6 +175,10 @@ pub(super) fn cards(c: &Ctx) -> Vec<CardSpec> {
         CardSpec {
             wide: true,
             items: second,
+        },
+        CardSpec {
+            wide: true,
+            items: third,
         },
     ]
 }
@@ -217,6 +235,7 @@ pub(super) fn height(ctx: &Context, c: &Ctx, item: &Item, width: f32) -> f32 {
     let ppp = ctx.pixels_per_point();
     match item {
         Item::Heading { .. } => card::title_height(ppp),
+        Item::InApp(_) => LABEL_H,
         Item::Row(i) => {
             let Some(row) = c.view.shortcuts.rows.get(*i) else {
                 return 0.0;
@@ -244,6 +263,12 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
             heading(ui, r, id, c, title, info.as_deref());
             Vec::new()
         }
+        Item::InApp(i) => {
+            if let Some((key, combos)) = c.view.shortcuts.in_app.get(*i) {
+                paint_in_app(ui, r, c, &tr(c.locale, key), combos);
+            }
+            Vec::new()
+        }
         Item::Row(i) => c
             .view
             .shortcuts
@@ -252,6 +277,29 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
             .map(|row| paint_row(ui, r, id, c, row))
             .unwrap_or_default(),
     }
+}
+
+/// The name on the left, its combos on the right.
+fn paint_in_app(ui: &Ui, r: Rect, c: &Ctx, name: &str, combos: &str) {
+    let v = &c.view.vars;
+    let style = detail_style(v).color(v.fg.to_color32());
+    let width = text::measure(ui.ctx(), combos, &style)
+        .unwrap_or(0.0)
+        .ceil()
+        .min(r.width());
+    let split = r.right() - width;
+    text::paint(
+        ui.painter(),
+        Rect::from_min_max(pos2(split, r.top()), r.max),
+        combos,
+        &style,
+    );
+    text::paint(
+        ui.painter(),
+        Rect::from_min_max(r.min, pos2(split - 12.0, r.bottom())),
+        name,
+        &detail_style(v).color(v.fg_muted.to_color32()),
+    );
 }
 
 fn detail_style(v: &Vars) -> TextStyle {

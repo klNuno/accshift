@@ -296,15 +296,19 @@ pub fn persona_menu(persona: &Persona) -> Vec<AppMenuEntry> {
     ]
 }
 
-pub(super) fn switching_platform(b: &Booted) -> Option<&str> {
+fn platform_name(b: &Booted, id: &str) -> String {
+    b.accounts
+        .registry
+        .definition(id)
+        .map_or_else(|| id.to_owned(), |def| def.name.clone())
+}
+
+/// The tab's switch, or one that outlived its tab.
+pub(super) fn switching_platform(b: &Booted) -> Option<String> {
     let loading = &b.accounts.loading;
-    loading.switching_platform().or_else(|| {
-        loading.loader.switching().then(|| {
-            b.accounts
-                .registry
-                .definition(&b.nav.active_tab)
-                .map_or(b.nav.active_tab.as_str(), |def| def.name.as_str())
-        })
+    loading.switching_platform().map(str::to_owned).or_else(|| {
+        let switching = loading.loader.switching();
+        switching.then(|| platform_name(b, &b.nav.active_tab))
     })
 }
 
@@ -395,6 +399,9 @@ impl AppModel {
                 }
             }
             self.apply_effects(ctx, effects);
+            for assignment in &persona.assignments {
+                self.reconcile_active(&assignment.platform_id);
+            }
         } else if b.personas.switching() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -428,40 +435,6 @@ impl AppModel {
         }
     }
 
-    /// The platform of the running switch: a grid, menu or persona one.
-    fn busy_platform(&self) -> Option<String> {
-        let b = self.booted.as_ref()?;
-        if let Some(platform) = self.switch_platform() {
-            return Some(platform);
-        }
-        let id = b.personas.switching_persona_id()?;
-        let persona = b.personas.personas().iter().find(|p| p.id == id)?;
-        let platform_id = &persona.assignments.first()?.platform_id;
-        let def = b.accounts.registry.definition(platform_id);
-        Some(def.map_or_else(|| platform_id.clone(), |def| def.name.clone()))
-    }
-
-    /// [`Self::busy_platform`] without the persona switches.
-    fn switch_platform(&self) -> Option<String> {
-        switching_platform(self.booted.as_ref()?)
-            .or_else(|| self.menu_switch.as_ref().map(|switch| switch.platform))
-            .map(str::to_string)
-    }
-
-    /// Says which platform's switch refused a new one.
-    pub(super) fn toast_switch_busy(&mut self) {
-        let Some(platform) = self.busy_platform() else {
-            return;
-        };
-        self.toasts.push(
-            Toast::new(
-                Text::with("personas.switchBusy", [("platform", platform)]),
-                ToastKind::Info,
-            ),
-            std::time::Instant::now(),
-        );
-    }
-
     fn persona_blocked(&mut self) -> bool {
         let Some(b) = self.booted.as_ref() else {
             return true;
@@ -469,12 +442,43 @@ impl AppModel {
         if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
             return true;
         }
-        let persona_switching = b.personas.switching();
-        if self.switch_platform().is_some() {
-            self.toast_switch_busy();
-            return true;
-        }
-        persona_switching
+        self.refuse_while_switching()
+    }
+
+    /// Toasts which platforms a running switch holds, whichever part of the
+    /// app started it. False when none runs.
+    pub(super) fn refuse_while_switching(&mut self) -> bool {
+        let Some(b) = self.booted.as_ref() else {
+            return false;
+        };
+        let persona = b.personas.switching_persona().map(|persona| {
+            let ids = persona.assignments.iter().map(|a| &a.platform_id);
+            let names: Vec<String> = ids.map(|id| platform_name(b, id)).collect();
+            names.join(", ")
+        });
+        let menu = self.menu_switch.as_ref();
+        let Some(platform) = switching_platform(b)
+            .or_else(|| menu.map(|switch| platform_name(b, switch.platform)))
+            .or(persona)
+        else {
+            return false;
+        };
+        let text = Text::with("personas.switchBusy", [("platform", platform)]);
+        self.toasts
+            .push(Toast::new(text, ToastKind::Info), std::time::Instant::now());
+        true
+    }
+
+    /// The same toast for a switch that still waits for an add.
+    pub(super) fn refuse_while_waiting(&mut self) -> bool {
+        let (Some(b), Some(waiting)) = (self.booted.as_ref(), self.waiting_switch.as_ref()) else {
+            return false;
+        };
+        let platform = platform_name(b, &waiting.platform);
+        let text = Text::with("personas.switchBusy", [("platform", platform)]);
+        self.toasts
+            .push(Toast::new(text, ToastKind::Info), std::time::Instant::now());
+        true
     }
 
     fn persona_plan(&self, persona: Persona) -> Option<PersonaPlan> {

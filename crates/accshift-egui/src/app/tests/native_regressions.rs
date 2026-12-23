@@ -960,3 +960,37 @@ fn copying_the_diagnostic_uses_only_the_visible_preview() {
         .iter()
         .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &shown)));
 }
+
+#[test]
+fn a_reopened_window_is_covered_on_its_first_frame_and_clears_at_once() {
+    let ctx = Context::default();
+    let (mut app, mock) = external_app_with(&ctx, |fixture| {
+        for (command, stores) in [
+            ("get_boot_payload", "/storageSnapshot/stores"),
+            ("load_client_storage_snapshot", "/stores"),
+        ] {
+            let result = &mut fixture["commands"][command][0]["result"];
+            let settings = result.pointer_mut(stores).unwrap();
+            settings["client.settings"]["streamerMode"] = json!("auto");
+            settings["client.settings"]["animations"] = json!("on");
+        }
+    });
+    let cover = |ctx: &Context| {
+        let id = egui::Id::unique("app-shell/obscured");
+        crate::ui::anim::peek::<f32>(ctx, id).unwrap_or(0.0)
+    };
+    let checking = |app: &AppModel| app.booted().unwrap().streamer.checking();
+    pump_until(&mut app, &ctx, |app| {
+        let streamer = &app.booted().unwrap().streamer;
+        streamer.is_running() && !streamer.is_busy()
+    });
+    let mut held = super::held::HeldCommands::new(&mock);
+    frame(&mut app, &ctx, false, true);
+    held.hold("detect_streaming_software");
+    frame(&mut app, &ctx, true, false);
+    assert!(checking(&app));
+    assert_eq!(cover(&ctx), 1.0);
+    held.release("detect_streaming_software");
+    pump_until(&mut app, &ctx, |app| !checking(app));
+    assert_eq!(cover(&ctx), 0.0);
+}

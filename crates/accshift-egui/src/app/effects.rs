@@ -5,8 +5,8 @@
 use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::time::Instant;
 
-use accshift_app::accounts::loader::LoadOptions;
-use accshift_app::accounts::LoadingEvent;
+use accshift_app::accounts::loader::{LoadOptions, CLIENT_MISSING_KEY};
+use accshift_app::accounts::{LoadingEvent, Toast, ToastKind};
 use accshift_app::actions::dialogs::{finish_rename_account, rename_account_blocking};
 use accshift_app::actions::toasts::AddToastOptions;
 use accshift_app::actions::{card_actions, load_options, toasts, AppEffect};
@@ -23,7 +23,7 @@ use crate::ui::components::controls::field_menu;
 
 /// A menu task that closes and opens a launcher, on the job pool.
 pub(super) struct MenuSwitch {
-    /// The launcher's platform, as a toast names it.
+    /// The id of the launcher's platform.
     pub(super) platform: &'static str,
     /// The account whose card shows the task running, if it has one.
     pub(super) account_id: Option<String>,
@@ -86,7 +86,7 @@ impl AppModel {
                     self.settle_backup_restore(ticket, allowed);
                     self.settle_persona_confirm(ticket, allowed);
                     self.settle_deep_link_confirm(ctx, ticket, allowed);
-                    self.settle_running_game(ticket, allowed);
+                    self.settle_running_game(ctx, ticket, allowed);
                 }
                 AppEffect::CustomMenu(id) => {
                     if let Some(target) = accshift_app::shortcuts::parse_account_menu_id(&id) {
@@ -118,6 +118,20 @@ impl AppModel {
         };
         let tab = b.nav.active_tab.clone();
         b.accounts.load(&self.jobs, &mut b.stores, &tab, options);
+    }
+
+    /// Reads the current account of `platform_id` again when its tab shows.
+    /// Every operation that can change the launcher's account outside the
+    /// visible grid ends here, whether it succeeded or not: a failed switch
+    /// may have signed the old account out.
+    pub(super) fn reconcile_active(&mut self, platform_id: &str) {
+        if self
+            .booted
+            .as_ref()
+            .is_some_and(|b| b.nav.active_tab == platform_id)
+        {
+            self.load_accounts(load_options(true, false, false, false));
+        }
     }
 
     /// Re-reads the open folder's items from the stores.
@@ -195,28 +209,20 @@ impl AppModel {
         let platform = match &task {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
-            | PlatformTask::SteamRunGame { .. } => Some("Steam"),
-            PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => {
-                Some("Riot Games")
-            }
+            | PlatformTask::SteamRunGame { .. } => Some("steam"),
+            PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => Some("riot"),
             _ => None,
         };
-        if platform.is_some()
-            && (self.menu_switch.is_some()
-                || b.personas.switching()
-                || b.accounts.loading.switching_platform().is_some())
-        {
-            // Its menu entry promises a dialog: say why none comes.
-            if matches!(task, PlatformTask::RiotOpenClient { .. }) {
-                self.toast_switch_busy();
-            }
+        if platform.is_some() && self.refuse_while_switching() {
             return false;
         }
         let account_id = match &task {
             PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
             _ => None,
         };
-        let settings = b.stores.settings().clone();
+        let Some(settings) = self.booted.as_ref().map(|b| b.stores.settings().clone()) else {
+            return false;
+        };
         let job = self
             .jobs
             .run(move |backend| adapter.run_task(&task, backend, &settings, &close_game));
@@ -251,16 +257,38 @@ impl AppModel {
     /// order it reported them.
     pub(super) fn pump_tasks(&mut self, ctx: &Context) {
         let mut outcomes = take_finished(&mut self.task_jobs);
+        let mut switched = None;
         if let Some(mut switch) = self.menu_switch.take() {
             match switch.job.poll() {
                 Poll::Waiting => self.menu_switch = Some(switch),
-                Poll::Ready(outcome) => outcomes.push(outcome),
-                Poll::Gone => {}
+                Poll::Ready(mut outcome) => {
+                    // The reload below is this tab's, whatever the task asks.
+                    outcome
+                        .effects
+                        .retain(|effect| !matches!(effect, TaskEffect::RefreshAccounts));
+                    outcomes.push(outcome);
+                    switched = Some(switch.platform);
+                }
+                Poll::Gone => switched = Some(switch.platform),
             }
         }
         let renames = take_finished(&mut self.rename_jobs);
+        if let Some(mut job) = self.logs_job.take() {
+            match job.poll() {
+                Poll::Waiting => self.logs_job = Some(job),
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(_)) | Poll::Gone => {
+                    let text = Text::key("settings.openLogsFailed");
+                    self.toasts
+                        .push(Toast::new(text, ToastKind::Error), Instant::now());
+                }
+            }
+        }
         for effect in outcomes.into_iter().flat_map(|o| o.effects) {
             self.apply_task_effect(ctx, effect);
+        }
+        if let Some(platform) = switched {
+            self.reconcile_active(platform);
         }
         for result in renames {
             self.apply_effects(ctx, finish_rename_account(result));
@@ -323,7 +351,7 @@ impl AppModel {
         account: &PlatformAccount,
         close_game: CloseGame,
     ) -> bool {
-        if self.menu_switch.is_some() {
+        if self.refuse_while_switching() {
             return false;
         }
         let Some(b) = self.booted.as_mut() else {
@@ -341,6 +369,33 @@ impl AppModel {
         )
     }
 
+    /// A failed switch: its cause, then what fixes it. A missing client leads
+    /// to its location, as for an add; anything else to a retry and the logs.
+    pub(super) fn switch_failed_toast(
+        &mut self,
+        toast: accshift_app::accounts::Toast,
+        retry: String,
+    ) {
+        if toast.text.key_str() == Some(CLIENT_MISSING_KEY) {
+            self.recovery_toast(toast, "settings.platforms", "platforms".into());
+            return;
+        }
+        let action = toasts::ToastAction {
+            label: Text::key("common.retry"),
+            id: retry,
+        };
+        self.toasts.add(
+            toast.text,
+            AddToastOptions {
+                kind: toast.kind.into(),
+                action: Some(action),
+                logs: true,
+                duration: toasts::DurationRequest::Sticky,
+            },
+            Instant::now(),
+        );
+    }
+
     pub(super) fn recovery_toast(
         &mut self,
         toast: accshift_app::accounts::Toast,
@@ -355,6 +410,7 @@ impl AppModel {
                     label: Text::key(key),
                     id,
                 }),
+                logs: false,
                 duration: toasts::DurationRequest::Sticky,
             },
             Instant::now(),
@@ -373,7 +429,7 @@ impl AppModel {
                     roblox_reconnect_id,
                     toast,
                 } => {
-                    if toast.text.key_str() == Some("toast.addAccountClientMissing") {
+                    if toast.text.key_str() == Some(CLIENT_MISSING_KEY) {
                         self.recovery_toast(toast, "settings.platforms", "platforms".into());
                     } else if let Some(id) = roblox_reconnect_id {
                         self.recovery_toast(
@@ -398,7 +454,14 @@ impl AppModel {
                 }
                 LoadingEvent::DismissToast(text) => self.toasts.remove_text(&text),
                 LoadingEvent::MinimizeWindow => self.apply_one(ctx, Action::Minimize),
-                LoadingEvent::SwitchFinished(report) => self.deep_link_switch_finished(ctx, report),
+                LoadingEvent::SwitchFinished(report) => {
+                    // The grid that started it is gone, but its tab may show
+                    // again, loaded before the switch ended.
+                    if !report.applied {
+                        self.reconcile_active(&report.platform_id);
+                    }
+                    self.deep_link_switch_finished(ctx, report);
+                }
                 LoadingEvent::AddFlowStarted { .. }
                 | LoadingEvent::AccountsLoaded { .. }
                 | LoadingEvent::Cs2Check { .. } => {}

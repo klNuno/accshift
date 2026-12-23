@@ -13,6 +13,7 @@ use crate::bench;
 use super::platform::resize_edge;
 use super::platform::{os_wants_full_paint, show_window};
 use super::present::{frame_buffer, holds_last_frame, read_pixels};
+use super::window_ops::{take_minimize, Away};
 use super::{Live, Runner, HIDDEN_FRAME_INTERVAL};
 
 impl Runner {
@@ -40,7 +41,7 @@ impl Runner {
 
         egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
         // In the tray: egui knows no hidden window, only a covered one.
-        live.info.occluded = Some(live.hidden());
+        live.info.occluded = Some(live.in_tray());
         let mut raw = live.state.take_egui_input(&live.window);
         raw.viewports.insert(ViewportId::ROOT, live.info.clone());
         live.info.events.clear();
@@ -142,7 +143,8 @@ impl Runner {
             || viewport_output
                 .as_ref()
                 .is_some_and(|v| v.repaint_delay.is_zero());
-        let commands = viewport_output.map(|v| v.commands).unwrap_or_default();
+        let mut commands = viewport_output.map(|v| v.commands).unwrap_or_default();
+        let minimize = take_minimize(&mut commands);
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         let overlay_active = overlay_draw.as_ref().is_some_and(|(p, _)| !p.is_empty());
         let tessellated = Instant::now();
@@ -430,6 +432,8 @@ impl Runner {
             .any(|e| matches!(e, ViewportEvent::Close))
         {
             self.request_close(event_loop);
+        } else if minimize {
+            self.send_away(event_loop, Away::Minimized);
         }
         if let Some(&next) = self.heal_due.first() {
             self.repaint_at(next);

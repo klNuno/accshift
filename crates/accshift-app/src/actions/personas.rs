@@ -201,9 +201,12 @@ impl PersonaController {
 
     /// The persona being switched to.
     pub fn switching_persona_id(&self) -> Option<&str> {
-        self.switching
-            .as_ref()
-            .map(|(persona, _)| persona.id.as_str())
+        self.switching_persona().map(|persona| persona.id.as_str())
+    }
+
+    /// The persona being switched to, as it was when the switch started.
+    pub fn switching_persona(&self) -> Option<&Persona> {
+        self.switching.as_ref().map(|(persona, _)| persona)
     }
 
     /// Whether a persona switch runs: updates and regular switches wait for

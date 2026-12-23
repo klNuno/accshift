@@ -59,6 +59,8 @@ pub struct AddToastOptions {
     pub kind: ToastType,
     pub duration: DurationRequest,
     pub action: Option<ToastAction>,
+    /// Also offers to open the logs folder, which leaves the toast up.
+    pub logs: bool,
 }
 
 impl AddToastOptions {
@@ -99,6 +101,7 @@ pub struct ToastEntry {
     pub duration_ms: Option<u64>,
     pub kind: ToastType,
     pub action: Option<ToastAction>,
+    pub logs: bool,
     /// Bumped when the same text is raised again; the countdown restarts.
     pub reset_key: u32,
     countdown: Countdown,
@@ -164,6 +167,7 @@ impl ToastQueue {
         if let Some(existing) = self.toasts.iter_mut().find(|toast| toast.text == text) {
             existing.kind = options.kind;
             existing.duration_ms = duration_ms;
+            existing.logs |= options.logs;
             if options.action.is_some() {
                 existing.action = options.action;
             }
@@ -178,6 +182,7 @@ impl ToastQueue {
             duration_ms,
             kind: options.kind,
             action: options.action,
+            logs: options.logs,
             reset_key: 0,
             countdown: Countdown::default(),
         };
@@ -201,6 +206,7 @@ impl ToastQueue {
             kind: toast.kind.into(),
             duration: DurationRequest::Sticky,
             action: None,
+            logs: false,
         };
         self.add(toast.text, options, now)
     }

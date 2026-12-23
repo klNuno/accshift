@@ -150,6 +150,59 @@ fn a_restore_whose_descriptors_do_not_all_read_asks_for_a_restart() {
 }
 
 #[test]
+fn the_palette_leaves_the_diagnostic_of_the_last_failure() {
+    // Regression: the palette reads the lists no tab has read, and one that
+    // failed took the place of the failure the user wants to report.
+    let scratch = scratch("palette-diagnostic");
+    let live = scratch.root.join("live").display().to_string();
+    let dir = accshift_core::platforms::descriptor::user_dir(scratch.as_ref()).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("egui-fixture.json"),
+        DESCRIPTOR.replace("${LIVE}", &live.replace('\\', "/")),
+    )
+    .unwrap();
+    save_client_store(
+        scratch.as_ref(),
+        STORE_SETTINGS,
+        &json!({"enabledPlatforms": ["egui-fixture", "steam"], "defaultPlatformId": "egui-fixture", "animations": "off"}),
+    )
+    .unwrap();
+    let steam = scratch.root.join("steam");
+    std::fs::create_dir_all(steam.join("config")).unwrap();
+    std::fs::write(steam.join("config/loginusers.vdf"), [0xff, 0xfe, 0xff]).unwrap();
+
+    let backend = Arc::new(RealBackend::with_context(scratch.clone()));
+    backend
+        .platform_set_path("steam", steam.to_str().unwrap())
+        .unwrap();
+    let ctx = Context::default();
+    let mut app = AppModel::with_backend(&ctx, backend.clone(), None, Clock::wall());
+    app.wait_boot(&ctx).expect("boot");
+    assert_eq!(app.booted().unwrap().nav.active_tab, "egui-fixture");
+    // Refused on its empty name, before anything is touched.
+    assert!(backend
+        .platform_switch_account("steam", "", &json!({}))
+        .is_err());
+    let last = || backend.support_diagnostic().unwrap().preview();
+    assert!(last().contains(" · steam · switch · "), "{}", last());
+
+    app.set_palette_open(&ctx, true);
+    assert!(app.booted().unwrap().accounts.palette_lists.reading());
+    pump_until(&mut app, &ctx, "the palette never read", |a| {
+        !a.booted().unwrap().accounts.palette_lists.reading()
+    });
+    assert!(
+        last().contains(" · steam · switch · "),
+        "PALETTE_DIAGNOSTIC: {}",
+        last()
+    );
+    // A load the user asked for still takes its place.
+    assert!(backend.platform_get_accounts("steam").is_err());
+    assert!(last().contains(" · steam · load · "), "{}", last());
+}
+
+#[test]
 fn a_theme_locked_at_boot_is_read_again_on_the_next_focus() {
     // Regression: the boot took a themes folder it could not read whole
     // for read, so with the folder unchanged no focus read the locked

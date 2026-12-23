@@ -96,7 +96,8 @@ fn reads(run: &mut Run, name: &str) {
 }
 
 /// The arrows give the card egui's own focus, so a screen reader follows
-/// them; Escape takes it back, and Enter still opens or switches at once.
+/// them; Escape takes it back. That focus does not count Enter twice: the
+/// first press arms the card and only the second switches.
 #[test]
 fn the_arrows_focus_the_card_itself() {
     let mut run = open("workspace-glass-dark-100");
@@ -115,14 +116,16 @@ fn the_arrows_focus_the_card_itself() {
     run.key(Key::ArrowRight);
     run.key(Key::ArrowRight);
     reads(&mut run, "bro's account");
-    run.key(Key::Enter);
-    match &run.screen {
-        Screen::App(app) => assert!(
-            app.booted().unwrap().accounts.loading.loader.switching(),
-            "Enter switches at once, without arming the card"
-        ),
+    let switching = |run: &Run| match &run.screen {
+        Screen::App(app) => app.booted().unwrap().accounts.loading.loader.switching(),
         _ => panic!("not the app"),
-    }
+    };
+    run.key(Key::Enter);
+    wait(&mut run, 400);
+    reads(&mut run, "Switch to bro's account");
+    assert!(!switching(&run), "one press switched");
+    run.key(Key::Enter);
+    assert!(switching(&run), "the second press did not switch");
 }
 
 /// The rows of the list mount under keys of their own.

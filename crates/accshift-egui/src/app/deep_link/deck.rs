@@ -35,7 +35,9 @@ impl AppModel {
         }
     }
 
-    fn reply_to_deck(&self, request: DeckRequest, result: DeckResult) {
+    fn reply_to_deck(&mut self, request: DeckRequest, result: DeckResult) {
+        #[cfg(test)]
+        self.deep_links.replies.push(result);
         if self.real_backend.is_some() {
             self.jobs.run(move |_| request.send(result));
         }

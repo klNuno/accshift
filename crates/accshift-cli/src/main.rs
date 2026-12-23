@@ -560,7 +560,7 @@ fn guard_switch(
 
     let lock = match acquire_exclusive(ctx, LOCK_TIMEOUT) {
         Ok(g) => g,
-        Err(LockError::Contended) => {
+        Err(LockError::Contended | LockError::Busy) => {
             emit_err(
                 format,
                 command,
