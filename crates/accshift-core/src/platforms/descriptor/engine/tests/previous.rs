@@ -4,11 +4,12 @@
 use super::super::snapshot::{session_items, DECRYPTED};
 use super::*;
 use crate::secrets::backend::entry_count;
+use crate::test_fs::TempDir;
 
 const ANNA: &str = "aaaa1111";
 const CARLA: &str = "cccc3333";
 
-fn setup(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
+fn setup(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     let root = scratch(tag);
     let live = root.join("live");
     let service = DescriptorService::new(
@@ -45,7 +46,7 @@ fn sign_out(live: &Path) {
 }
 
 /// Adds an account the way the setup does: its session is live and captured.
-fn add(service: &DescriptorService, ctx: &TempCtx, live: &Path, id: &str, session: &str) {
+fn add(service: &DescriptorService, ctx: &TempCtx<TempDir>, live: &Path, id: &str, session: &str) {
     seed_live_session(live, session.as_bytes());
     service.save_snapshot(ctx, id).unwrap();
     config_bridge::touch_account(ctx, "gog", id, 1).unwrap();
@@ -54,13 +55,13 @@ fn add(service: &DescriptorService, ctx: &TempCtx, live: &Path, id: &str, sessio
 
 /// Anna is in place, then someone signs in as Boris in the launcher itself and
 /// the next operation files his session under her name.
-fn overwritten(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
+fn overwritten(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     let (service, ctx, live) = setup(tag);
     overwrite(&service, &ctx, &live);
     (service, ctx, live)
 }
 
-fn overwrite(service: &DescriptorService, ctx: &TempCtx, live: &Path) {
+fn overwrite(service: &DescriptorService, ctx: &TempCtx<TempDir>, live: &Path) {
     add(service, ctx, live, ANNA, "anna");
     seed_live_session(live, b"boris");
     service.capture_current_account(ctx).unwrap();
@@ -79,13 +80,13 @@ fn live_session(live: &Path) -> String {
 }
 
 /// The account's latest capture and the one before it.
-fn captures(service: &DescriptorService, ctx: &TempCtx, id: &str) -> [String; 2] {
+fn captures(service: &DescriptorService, ctx: &TempCtx<TempDir>, id: &str) -> [String; 2] {
     let latest = service.snapshot_root(ctx, id).unwrap();
     [latest.clone(), latest.join(PREVIOUS_CAPTURE_DIR)]
         .map(|dir| session_in(&dir, read_decrypted_bytes))
 }
 
-fn offers_previous(service: &DescriptorService, ctx: &TempCtx, id: &str) -> bool {
+fn offers_previous(service: &DescriptorService, ctx: &TempCtx<TempDir>, id: &str) -> bool {
     let accounts = service.read_accounts(ctx).unwrap();
     accounts
         .iter()
@@ -95,7 +96,7 @@ fn offers_previous(service: &DescriptorService, ctx: &TempCtx, id: &str) -> bool
 }
 
 /// Names in the platform's snapshots folder.
-fn folders(service: &DescriptorService, ctx: &TempCtx) -> Vec<String> {
+fn folders(service: &DescriptorService, ctx: &TempCtx<TempDir>) -> Vec<String> {
     let root = service.snapshot_root(ctx, ANNA).unwrap();
     let mut names: Vec<String> = fs::read_dir(root.parent().unwrap())
         .unwrap()
@@ -202,7 +203,7 @@ fn a_capture_without_a_session_never_takes_the_place_of_the_previous_one() {
 fn what_a_sign_out_leaves_never_takes_the_place_of_the_previous_one() {
     let _config = config_guard();
     let (service, ctx, live) = setup("previous-partial");
-    let kept = |ctx: &TempCtx| {
+    let kept = |ctx: &TempCtx<TempDir>| {
         let latest = service.snapshot_root(ctx, ANNA).unwrap();
         let file = latest.join(PREVIOUS_CAPTURE_DIR).join("session.json");
         read_decrypted_bytes(&file).map(|data| String::from_utf8(data).unwrap())
@@ -324,7 +325,7 @@ fn a_launcher_that_does_not_start_is_told_from_a_failed_restore() {
 }
 
 /// [`overwritten`] on a launcher that accshift has to start.
-fn with_a_launcher(tag: &str) -> (DescriptorService, TempCtx, PathBuf) {
+fn with_a_launcher(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     let root = scratch(tag);
     let live = root.join("live");
     let service = launching_service(&live, serde_json::json!({}));
@@ -490,7 +491,7 @@ fn a_swap_cut_halfway_is_undone_while_the_launcher_runs() {
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
-fn cut_at(service: &DescriptorService, ctx: &TempCtx, step: usize) {
+fn cut_at(service: &DescriptorService, ctx: &TempCtx<TempDir>, step: usize) {
     *service.probes.power_cut_at.lock().unwrap() = Some(step);
     let dead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         service.restore_previous(ctx, ANNA)

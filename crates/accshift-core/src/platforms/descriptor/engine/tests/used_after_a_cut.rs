@@ -102,7 +102,7 @@ const LAUNCHERS: [Launcher; 4] = [
 struct Machine {
     launcher: &'static Launcher,
     service: DescriptorService,
-    ctx: TempCtx,
+    ctx: TempCtx<crate::test_fs::TempDir>,
     live: PathBuf,
     _registry: reg::fake::Installed,
 }

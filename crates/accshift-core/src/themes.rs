@@ -198,16 +198,8 @@ mod tests {
         }
     }
 
-    fn unique_test_root(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "accshift-themes-test-{}-{}-{:?}",
-            tag,
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
+    fn unique_test_root(tag: &str) -> crate::test_fs::TempDir {
+        crate::test_fs::TempDir::new(format!("accshift-themes-test-{tag}"))
     }
 
     #[test]
@@ -298,8 +290,6 @@ mod tests {
         let themes = list_custom_themes(&ctx).unwrap();
         assert_eq!(themes.len(), 1);
         assert_eq!(themes[0].id, "good");
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -333,8 +323,6 @@ mod tests {
         };
         save_custom_theme(&ctx, &theme).unwrap();
         assert_eq!(list_custom_themes(&ctx).unwrap().len(), 1);
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -367,7 +355,5 @@ mod tests {
         assert_eq!(ids(list_custom_themes(&ctx).unwrap()), ["mine", "other"]);
         // Files that are not themes leave the list whole.
         assert!(read_custom_themes(&ctx).unwrap().complete);
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

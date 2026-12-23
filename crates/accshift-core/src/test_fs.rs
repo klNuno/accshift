@@ -98,3 +98,52 @@ impl Drop for Unreadable {
         debug_assert!(fs::read(&self.path).is_ok_and(|bytes| bytes == self.body));
     }
 }
+
+/// A new empty folder under the temp directory, removed when dropped, also
+/// by a test that panics.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new(name: impl std::fmt::Display) -> Self {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{name}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_temp_dir_goes_with_a_test_that_panics() {
+    let made = std::sync::Mutex::new(None);
+    let test = std::panic::AssertUnwindSafe(|| {
+        let dir = TempDir::new("accshift-temp-dir");
+        fs::write(dir.join("file"), b"left").unwrap();
+        *made.lock().unwrap() = Some(dir.to_path_buf());
+        std::panic::resume_unwind(Box::new(()));
+    });
+    assert!(std::panic::catch_unwind(test).is_err());
+    let path = made.into_inner().unwrap().unwrap();
+    assert!(!path.exists(), "{} was left", path.display());
+}

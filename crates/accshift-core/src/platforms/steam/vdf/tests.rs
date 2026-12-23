@@ -247,12 +247,7 @@ fn set_persona_state_rewrites_an_inline_brace_layout() {
 
 #[test]
 fn set_persona_state_writes_the_file_and_returns_what_it_replaced() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-persona-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::test_fs::TempDir::new("accshift-persona");
     let path = localconfig_path(&root, 42);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let before = "\"UserLocalConfigStore\"
@@ -270,18 +265,12 @@ fn set_persona_state_writes_the_file_and_returns_what_it_replaced() {
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("\"PersonaState\"		\"7\""));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn set_persona_state_fails_when_localconfig_is_missing() {
     // Reporting success here would announce a mode that never applies.
-    let root = std::env::temp_dir().join(format!(
-        "accshift-persona-missing-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::test_fs::TempDir::new("accshift-persona-missing");
 
     let err = set_persona_state(&root, 42, "7").expect_err("nothing to write into");
     assert!(err.to_string().contains("localconfig.vdf"), "{err}");

@@ -354,12 +354,7 @@ fn read_protected_league_phase_probes_lcu_and_keeps_behaviour_when_unreadable() 
 
 #[test]
 fn league_lockfile_candidates_collects_metadata_sibling_and_default_unique() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-lcu-candidates-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::test_fs::TempDir::new("accshift-lcu-candidates");
     let metadata = root.join("Metadata");
     let live_dir = metadata.join("league_of_legends.live");
     let pbe_dir = metadata.join("league_of_legends.pbe");
@@ -403,19 +398,11 @@ fn league_lockfile_candidates_collects_metadata_sibling_and_default_unique() {
             default_lockfile.clone(),
         ]
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn detect_protected_league_phase_skips_missing_and_stale_lockfiles() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-lcu-detect-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-lcu-detect");
 
     let missing = root.join("missing-lockfile");
     let invalid = root.join("invalid-lockfile");
@@ -457,8 +444,6 @@ fn detect_protected_league_phase_skips_missing_and_stale_lockfiles() {
         detect_protected_league_phase_from_candidates(&[missing, invalid, stale, live]),
         Some("ChampSelect")
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

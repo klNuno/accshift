@@ -21,16 +21,8 @@ impl AppContext for TempCtx {
     }
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-rollback-test-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-riot-rollback-test-{tag}"))
 }
 
 /// The `RiotGamesPrivateSettings.yaml` entry: a required file item.
@@ -95,8 +87,6 @@ fn the_rollback_copy_is_encrypted_and_decrypts_back() {
     )
     .unwrap();
     assert_eq!(fs::read(restored.join("settings.yaml")).unwrap(), secret);
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -121,7 +111,6 @@ fn discarding_the_rollback_copy_frees_every_entry_it_owns() {
 
     assert!(!rollback.exists());
     assert_eq!(backend::entry_count(), before);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -156,7 +145,6 @@ fn the_sweep_removes_a_stale_rollback_copy_and_its_entries() {
     assert!(!stale.exists());
     assert!(!rollback_root.exists(), "the empty root goes too");
     assert_eq!(backend::entry_count(), before);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -175,7 +163,6 @@ fn a_clean_store_sweeps_silently() {
     assert_eq!(stats, RollbackSweepStats::default());
     assert!(!stats.touched_anything());
     assert!(reports.is_empty(), "{reports:?}");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

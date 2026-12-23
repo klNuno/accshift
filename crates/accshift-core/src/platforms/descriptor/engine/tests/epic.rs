@@ -20,18 +20,12 @@ enum Session {
 }
 
 struct Machine {
-    root: PathBuf,
+    root: crate::test_fs::TempDir,
     ctx: AppCtx,
     service: DescriptorService,
     _registry: reg::fake::Installed,
     _credentials: cred::fake::Installed,
     _config: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Drop for Machine {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 /// A machine with no launcher at all.

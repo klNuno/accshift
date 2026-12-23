@@ -309,17 +309,11 @@ impl AppContext for TestCtx {
 #[cfg(windows)]
 #[test]
 fn write_saved_accounts_succeeds_when_backup_copy_fails() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-test-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-battlenet-test");
     let ctx = TestCtx { root: root.clone() };
 
     let previous_appdata = std::env::var("APPDATA").ok();
-    std::env::set_var("APPDATA", &root);
+    std::env::set_var("APPDATA", root.as_path());
 
     // Seed an existing Battle.net.config so write_saved_accounts takes
     // the backup-before-overwrite branch.
@@ -350,18 +344,11 @@ fn write_saved_accounts_succeeds_when_backup_copy_fails() {
         content.contains("someone@example.com"),
         "live config must still be overwritten even though the backup copy failed"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn battle_net_path_override_must_name_the_launcher() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-path-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::test_fs::TempDir::new("accshift-battlenet-path");
     let bundle = root.join("Battle.net.app");
     std::fs::create_dir_all(&bundle).unwrap();
     let other_bundle = root.join("Calculator.app");
@@ -384,7 +371,6 @@ fn battle_net_path_override_must_name_the_launcher() {
     // An existing file or a plain folder is not a bundle `open` can launch.
     assert!(validate_macos_bundle_path(&exe).is_err());
     assert!(validate_macos_bundle_path(&root).is_err());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -392,13 +378,7 @@ fn a_setup_that_ends_without_a_cancel_hands_its_saved_list_to_the_next_switch() 
     let _guard = crate::config::config_io_test_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-setup-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-battlenet-setup");
     let ctx = TestCtx { root: root.clone() };
 
     let old = vec![
@@ -452,7 +432,6 @@ fn a_setup_that_ends_without_a_cancel_hands_its_saved_list_to_the_next_switch() 
         ]
     );
     settle_owed_saved_accounts(&ctx, &owed);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -478,11 +457,7 @@ fn owed_saved_accounts_persist_in_local_config() {
     let _guard = crate::config::config_io_test_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-owed-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let root = crate::test_fs::TempDir::new("accshift-battlenet-owed");
     let other_root = root.join("evict-cache");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&other_root).unwrap();
@@ -556,8 +531,6 @@ fn owed_saved_accounts_persist_in_local_config() {
     let _ = crate::config::load_config(&other_ctx);
     let (_, empty) = with_owed_saved_accounts(&ctx, Vec::new());
     assert!(empty.is_empty());
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -565,13 +538,7 @@ fn a_setup_saves_the_launcher_list_before_emptying_it() {
     let _guard = crate::config::config_io_test_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-handover-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-battlenet-handover");
     let ctx = TestCtx {
         root: root.join("ok"),
     };
@@ -617,8 +584,6 @@ fn a_setup_saves_the_launcher_list_before_emptying_it() {
         !emptied,
         "the launcher list was emptied without a saved copy"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -669,12 +634,7 @@ fn a_local_config_without_owed_names_still_loads() {
     let _guard = crate::config::config_io_test_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-owed-legacy-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::test_fs::TempDir::new("accshift-battlenet-owed-legacy");
     let ctx = TestCtx { root: root.clone() };
     // A local file as 2.0.1 leaves it with nothing owed (the field is skipped
     // when empty) or as 2.0.0 left it, before the field existed.
@@ -698,5 +658,4 @@ fn a_local_config_without_owed_names_still_loads() {
     let config = crate::config::load_config(&ctx);
     assert_eq!(config.battle_net.path_override, "D:/Games/Battle.net");
     assert_eq!(config.battle_net.owed_saved_accounts, ["old@example.com"]);
-    let _ = std::fs::remove_dir_all(&root);
 }

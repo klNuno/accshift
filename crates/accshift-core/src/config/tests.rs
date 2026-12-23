@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 struct TempCtx {
-    root: std::path::PathBuf,
+    root: crate::test_fs::TempDir,
 }
 
 impl AppContext for TempCtx {
@@ -21,14 +21,7 @@ impl AppContext for TempCtx {
 }
 
 fn tmp_ctx(tag: &str) -> Arc<TempCtx> {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-config-test-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new(format!("accshift-config-test-{tag}"));
     Arc::new(TempCtx { root })
 }
 
@@ -66,7 +59,6 @@ fn writer_waiting_for_file_lock_does_not_hold_config_mutex() {
 
     drop(outer);
     assert!(writer.join().unwrap().is_ok());
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -129,8 +121,6 @@ fn save_refuses_to_overwrite_unreadable_local_config() {
         save_config(&*ctx, &loaded).is_ok(),
         "save should succeed once the local read recovers"
     );
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -165,8 +155,6 @@ fn an_unreadable_portable_config_is_neither_cached_nor_overwritten() {
     crate::storage::write_json_atomic(&portable_path, &portable_config(&saved)).unwrap();
     assert_eq!(load_config(&*ctx).riot.profiles.len(), 1);
     assert!(!config_unreadable(&portable_path));
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -185,8 +173,6 @@ fn migrating_legacy_config_keeps_it_aside() {
     retired.push(".migrated");
     assert!(!legacy_path.exists());
     assert_eq!(std::fs::read(retired).unwrap(), b"{}");
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -235,7 +221,6 @@ fn a_corrupt_legacy_config_is_not_replaced_by_an_empty_save() {
     );
     assert!(save_config(&*fresh, &AppConfig::default()).is_ok());
 
-    let _ = std::fs::remove_dir_all(&ctx.root);
     let _ = std::fs::remove_dir_all(&fresh.root);
 }
 
@@ -286,8 +271,6 @@ fn a_portable_file_without_its_local_twin_does_not_retire_legacy() {
     let mut retired = legacy_path.clone().into_os_string();
     retired.push(".migrated");
     assert!(std::path::PathBuf::from(retired).exists());
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -312,8 +295,6 @@ fn a_corrupt_legacy_beside_one_split_file_poisons_saves() {
     assert!(update_config(&*ctx, |cfg| cfg.window_width = Some(900.0)).is_err());
     assert!(!local_path.exists());
     assert_eq!(std::fs::read(&legacy_path).unwrap(), corrupt);
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -337,8 +318,6 @@ fn a_size_only_save_preserves_other_config_fields() {
     assert_eq!(saved.steam.path_override, "D:\\Games\\Steam");
     assert_eq!(saved.window_width, Some(1280.0));
     assert_eq!(saved.window_height, Some(720.0));
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 // Regression for the launch-over-launch growth: the window reports a
@@ -390,8 +369,6 @@ fn window_size_round_trips_in_logical_pixels_at_scale_1_5() {
         load_window(&*ctx).size,
         Some((logical_width, logical_height))
     );
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -431,8 +408,6 @@ fn window_position_round_trips_and_survives_a_missing_field() {
     save_window_geometry(&*ctx, 1000.0, 600.0, None, None).unwrap();
     assert_eq!(load_window(&*ctx).position, Some((-1920.0, 240.0)));
     assert_eq!(load_window(&*ctx).size, Some((1000.0, 600.0)));
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -1081,6 +1056,4 @@ fn an_unreadable_split_half_is_not_replaced_from_legacy() {
     let loaded = load_config(&*ctx);
     assert!(loaded.steam.api_key.is_empty());
     assert!(config_unreadable(&local_path));
-
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }

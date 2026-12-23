@@ -21,17 +21,11 @@ fn utf16(text: &str) -> Vec<u8> {
 }
 
 struct Pc {
-    root: PathBuf,
+    root: crate::test_fs::TempDir,
     live: PathBuf,
     ctx: TempCtx,
     service: DescriptorService,
     _registry: reg::fake::Installed,
-}
-
-impl Drop for Pc {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 fn pc(tag: &str) -> Pc {

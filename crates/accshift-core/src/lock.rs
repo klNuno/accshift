@@ -196,11 +196,10 @@ pub fn with_exclusive<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use std::sync::Arc;
 
     struct TempCtx {
-        root: PathBuf,
+        root: crate::test_fs::TempDir,
     }
 
     impl AppContext for TempCtx {
@@ -219,14 +218,8 @@ mod tests {
     }
 
     fn tmp_ctx(tag: &str) -> Arc<TempCtx> {
-        let root =
-            std::env::temp_dir().join(format!("accshift-lock-test-{}-{}", tag, std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_fs::TempDir::new(format!("accshift-lock-test-{tag}"));
         Arc::new(TempCtx { root })
-    }
-
-    fn cleanup(root: &Path) {
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -234,7 +227,6 @@ mod tests {
         let ctx = tmp_ctx("uncontended");
         let guard = acquire_exclusive(&*ctx, Duration::from_millis(500)).unwrap();
         drop(guard);
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -245,7 +237,6 @@ mod tests {
         let message = second.err().unwrap().to_string();
         assert!(!message.contains("instance"), "{message}");
         drop(first);
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -275,7 +266,6 @@ mod tests {
             .into_iter()
             .map(|t| t.join().unwrap())
             .fold((0, 0), |(b, w), (busy, wrong)| (b + busy, w + wrong));
-        cleanup(&ctx.root);
         assert!(busy > 0, "the threads never met");
         assert_eq!(
             wrong,
@@ -294,7 +284,6 @@ mod tests {
         // Should now succeed.
         let again = acquire_exclusive(&*ctx, Duration::from_millis(500));
         assert!(again.is_ok());
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -306,7 +295,6 @@ mod tests {
         // deadlocking on a second handle.
         let nested = acquire_for_write(&*ctx, Duration::from_millis(50)).unwrap();
         assert!(matches!(nested, WriteGuard::Nested));
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -327,8 +315,6 @@ mod tests {
         });
         let result = handle.join().unwrap();
         assert!(result);
-
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -347,7 +333,6 @@ mod tests {
 
         assert!(!ran, "the work ran without the lock");
         assert!(result);
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -375,7 +360,6 @@ mod tests {
         assert!(contended_inside);
         // Released once the work returned.
         assert!(acquire_exclusive(&*ctx, Duration::from_millis(500)).is_ok());
-        cleanup(&ctx.root);
     }
 
     #[test]
@@ -393,6 +377,5 @@ mod tests {
         // After that thread finishes, the lock is free again.
         let again = acquire_exclusive(&*ctx, Duration::from_millis(500));
         assert!(again.is_ok());
-        cleanup(&ctx.root);
     }
 }

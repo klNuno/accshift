@@ -3,15 +3,8 @@
 
 use super::*;
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-games-test-{tag}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-riot-games-test-{tag}"))
 }
 
 /// Writes `<metadata>/<folder>/<folder>.product_settings.yaml` naming `install`.
@@ -95,7 +88,6 @@ fn only_known_live_products_with_an_existing_install_are_installed() {
     assert_eq!(ids, ["valorant", "league_of_legends"]);
 
     assert!(installed_games_in(&root.join("missing")).is_empty());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

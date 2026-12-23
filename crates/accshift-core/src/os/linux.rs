@@ -228,11 +228,7 @@ mod tests {
 
     #[test]
     fn steam_launch_command_uses_launcher_script_for_native_install() {
-        let root = std::env::temp_dir().join(format!(
-            "accshift-linux-launcher-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_fs::TempDir::new("accshift-linux-launcher-test");
         std::fs::write(root.join("steam.sh"), "#!/bin/sh\n").unwrap();
 
         let cmd = steam_launch_command(&root);
@@ -241,18 +237,14 @@ mod tests {
             cmd.get_program().to_str().unwrap(),
             expected.to_str().unwrap()
         );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn steam_launch_command_falls_back_to_bare_steam_when_script_missing() {
         // Non-existent dir: canonicalize fails, falls back to the literal
         // path, which also has no steam.sh next to it.
-        let root = std::env::temp_dir().join(format!(
-            "accshift-linux-launcher-missing-test-{}",
-            std::process::id()
-        ));
+        let dir = crate::test_fs::TempDir::new("accshift-linux-launcher-missing-test");
+        let root = dir.join("missing");
         let cmd = steam_launch_command(&root);
         assert_eq!(cmd.get_program().to_str().unwrap(), "steam");
     }

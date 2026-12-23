@@ -4,16 +4,10 @@ use super::*;
 use crate::platforms::descriptor::schema::{DescriptorError, Os};
 
 struct Pc {
-    root: PathBuf,
+    root: crate::test_fs::TempDir,
     file: PathBuf,
     ctx: TempCtx,
     service: DescriptorService,
-}
-
-impl Drop for Pc {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 fn os_key() -> &'static str {

@@ -20,35 +20,28 @@ mod previous;
 mod registry_values;
 mod used_after_a_cut;
 
-struct TempCtx {
-    root: PathBuf,
+/// Over a folder a test keeps, or its own.
+struct TempCtx<R = PathBuf> {
+    root: R,
 }
 
-impl AppContext for TempCtx {
+impl<R: AsRef<Path> + Send + Sync> AppContext for TempCtx<R> {
     fn app_config_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_data_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_local_data_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_cache_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-descriptor-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-descriptor-{tag}"))
 }
 
 /// A platform whose whole world is two directories under the scratch root:
@@ -171,7 +164,6 @@ fn account_ids_are_checked_against_the_declared_charset() {
         service.validate_account_id("  a3f0c2d1  ").unwrap(),
         "a3f0c2d1"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -185,7 +177,6 @@ fn detect_reads_the_declared_paths_rather_than_a_launcher() {
     assert!(!service.is_installed(ctx.clone()));
     fs::create_dir_all(&live).unwrap();
     assert!(service.is_installed(ctx));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -200,7 +191,6 @@ fn restoring_without_a_snapshot_names_the_account_and_the_way_out() {
         err,
         "No auth snapshot found for account a3f0c2d1. Add this account through setup first."
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -219,8 +209,6 @@ fn a_live_path_outside_the_roots_never_reaches_the_engine() {
     let err = Descriptor::parse("test", &json).unwrap_err();
     assert!(err.problem.contains("declared roots"), "{err}");
     assert!(err.field.ends_with("state.files[0].live"), "{err}");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -251,7 +239,6 @@ fn dry_run_lists_every_file_and_folder_without_writing_any() {
 
     // Nothing was captured: the account's snapshot directory is still absent.
     assert!(!service.snapshot_root(&ctx, "a3f0c2d1").unwrap().exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -265,7 +252,6 @@ fn dry_run_reports_the_roots_it_would_stay_inside() {
     let plan = service(&live).plan_switch(&ctx, "a3f0c2d1").unwrap();
     assert_eq!(plan.roots.len(), 1);
     assert!(plan.roots[0].to_lowercase().contains("live"));
-    let _ = fs::remove_dir_all(&root);
 }
 
 // The tests below capture a snapshot, which encrypts through the OS
@@ -298,7 +284,6 @@ fn capture_then_restore_brings_a_session_back_byte_for_byte() {
 
     service.restore_snapshot(&ctx, "bbbb2222").unwrap();
     assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-two");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -317,7 +302,6 @@ fn a_snapshot_never_holds_the_session_in_plaintext() {
     let stored = fs::read(snapshot.join("session.json")).unwrap();
     assert!(stored.starts_with(crate::snapshot_crypto::ENCRYPTED_HEADER));
     assert!(!stored.windows(18).any(|w| w == b"super-secret-token"));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -338,7 +322,6 @@ fn capture_drops_a_stale_snapshot_when_the_live_file_is_gone() {
 
     let snapshot = service.snapshot_root(&ctx, "aaaa1111").unwrap();
     assert!(!snapshot.join("session.json").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The variable a root is written against on the OS this build targets.
@@ -408,7 +391,6 @@ fn a_root_that_does_not_resolve_refuses_every_path_instead_of_allowing_all() {
     assert!(err.contains(&format!("${{{ROOT_VAR}}}/Demo")), "{err}");
     assert!(service.plan_switch(&ctx, "aaaa1111").is_err());
     assert!(service.read_accounts(&ctx).is_err());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -433,7 +415,6 @@ fn saved_accounts_stay_listed_when_the_roots_do_not_resolve() {
     assert_eq!(accounts[0].last_used_at, Some(1234));
     assert_eq!(current, None);
     assert!(service.plan_switch(&ctx, "aaaa1111").is_err());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -467,7 +448,6 @@ fn recapturing_frees_the_previous_capture_keyring_entries() {
         fs::read(live.join("auth").join("nested").join("token.bin")).unwrap(),
         b"second"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -498,7 +478,6 @@ fn a_missing_live_directory_keeps_the_previous_snapshot_when_told_to() {
         .join("nested")
         .join("token.bin")
         .exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -517,7 +496,6 @@ fn a_missing_live_directory_drops_the_snapshot_by_default() {
 
     let snapshot = service.snapshot_root(&ctx, "aaaa1111").unwrap();
     assert!(!snapshot.join("auth").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -538,7 +516,6 @@ fn clearing_the_live_state_removes_exactly_what_setup_declares() {
     assert!(!live.join("session.json").exists());
     assert!(!live.join("auth").exists());
     assert!(live.join("keep-me.txt").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -564,7 +541,6 @@ fn the_setup_plan_lists_what_adding_an_account_deletes_and_deletes_nothing() {
     assert!(deleted.iter().any(|t| t.ends_with("auth")));
     assert!(live.join("session.json").exists());
     assert!(live.join("auth").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The fixture with a launcher binary and launch arguments on this OS's
@@ -630,7 +606,6 @@ fn the_switch_plan_shows_the_arguments_the_launcher_gets() {
         serde_json::json!({ "args": ["--silent"], "argsOnlyFor": "Updater.exe" }),
     );
     assert_eq!(planned_launch_note(&stub_only, &ctx), "");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -671,7 +646,6 @@ fn a_candidate_inside_the_windows_directory_is_never_the_launcher() {
 
     fs::write(local.join("cmd.exe"), b"").unwrap();
     assert_eq!(service.locate_for_test().unwrap(), local.join("cmd.exe"));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -689,7 +663,6 @@ fn a_candidate_file_with_another_name_than_the_binary_is_not_launched() {
 
     assert_eq!(locate_binary(&other, &executable), None);
     assert_eq!(locate_binary(&named, &executable), Some(named.clone()));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -708,7 +681,6 @@ fn forgetting_an_account_removes_its_snapshot_directory() {
 
     service.forget(&ctx, "aaaa1111").unwrap();
     assert!(!snapshot.exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -725,7 +697,6 @@ fn restore_leaves_no_staging_directory_behind() {
     service.restore_snapshot(&ctx, "aaaa1111").unwrap();
 
     assert!(!live.join("auth.accshift-restore-tmp").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -748,7 +719,6 @@ fn accounts_list_what_the_config_holds_plus_anything_with_a_snapshot() {
     assert_eq!(accounts[0].account_id, "aaaa1111");
     assert!(accounts[0].snapshot_saved);
     assert_eq!(accounts[0].last_used_at, Some(1234));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -773,7 +743,6 @@ fn freshness_rejects_missing_empty_and_stale_files() {
         .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600))
         .unwrap();
     assert!(!file_is_fresh(&stale, 60_000));
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A platform that reads its account id out of a log, finds accounts by
@@ -866,7 +835,6 @@ fn the_account_id_comes_from_the_last_matching_line_of_the_log() {
 
     let service = log_service(&live);
     assert_eq!(service.read_identity(&ctx).as_deref(), Some(UUID_TWO));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -889,7 +857,6 @@ fn an_id_written_in_the_launchers_own_case_reads_back_as_one_account() {
     // and `lowercase` folds it to the one spelling the engine stores.
     let service = log_service(&live);
     assert_eq!(service.read_identity(&ctx).as_deref(), Some(UUID_ONE));
-    let _ = fs::remove_dir_all(&root);
 }
 
 fn write_log(live: &Path, id: &str, age: Duration) {
@@ -926,7 +893,6 @@ fn a_log_older_than_the_last_switch_does_not_name_the_current_account() {
     // The launcher wrote since: the log is the better witness again.
     write_log(&live, UUID_ONE, Duration::ZERO);
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_ONE));
-    let _ = fs::remove_dir_all(&root);
 }
 
 fn append_log(live: &Path, line: &str) {
@@ -1008,7 +974,6 @@ fn a_startup_line_after_a_switch_does_not_revive_the_previous_account() {
 
     fs::remove_file(&log).unwrap();
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_TWO));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1041,7 +1006,6 @@ fn a_rewritten_log_that_grew_past_the_offset_is_scanned_whole() {
         append_log(&live, "UbisoftConnect.cpp - heartbeat");
     }
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(third));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1078,7 +1042,6 @@ fn capturing_a_forgotten_account_does_not_put_it_back() {
         vec![UUID_ONE.to_string()]
     );
     assert!(!service.has_snapshot_in(snapshots.as_deref(), UUID_ONE));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1100,7 +1063,6 @@ fn a_switch_records_the_account_it_put_in_place() {
     // Nothing new in the log yet: the account is the one just put there,
     // so the next capture cannot file its session under the previous one.
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_TWO));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1116,7 +1078,6 @@ fn the_startup_read_resolves_the_launcher_and_reads_the_log_once() {
     assert_eq!(snapshot["currentAccount"], UUID_ONE);
     assert_eq!(count(&service.probes.runtimes), 1);
     assert_eq!(count(&service.probes.log_reads), 1);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1131,7 +1092,6 @@ fn a_platform_keeps_its_own_wording_for_a_bad_account_id() {
         service.validate_account_id("").unwrap_err(),
         "Invalid Test account UUID"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1169,7 +1129,6 @@ fn accounts_added_outside_the_app_are_discovered_and_stay_forgotten_once_forgott
     // Using it again is a clear statement that it should come back.
     config_bridge::touch_account(&ctx, "ubisoft", UUID_ONE, 1234).unwrap();
     assert_eq!(service.read_accounts(&ctx).unwrap().len(), 2);
-    let _ = fs::remove_dir_all(&root);
 }
 
 // The log still names the account that left: a folder is the first sign.
@@ -1204,7 +1163,6 @@ fn an_account_the_log_does_not_name_yet_is_added_from_its_folder() {
         (status.state.as_str(), status.account_id.as_str()),
         ("ready", UUID_TWO)
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 // Regression: only the profiles that ask for the blocklist read it back, while
@@ -1228,7 +1186,6 @@ fn a_forgotten_account_is_not_discovered_again_when_the_config_tracks_who_is_in(
 
     service.forget(&ctx, UUID_ONE).unwrap();
     assert_eq!(service.read_accounts(&ctx).unwrap().len(), 0);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1257,7 +1214,6 @@ fn a_path_with_several_candidates_uses_the_one_that_exists() {
         restored.iter().any(|t| t.contains("WindowsEditor")),
         "{restored:?}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1283,7 +1239,6 @@ fn a_path_with_several_candidates_falls_back_to_the_first_when_none_exist() {
             .any(|t| t.contains("Config") && !t.contains("WindowsEditor")),
         "{restored:?}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1326,7 +1281,6 @@ fn a_failed_restore_leaves_every_live_file_as_it_was() {
         b"outgoing"
     );
     assert!(!live.join("user.dat.accshift-restore-tmp").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1339,7 +1293,6 @@ fn non_empty_check_walks_into_subdirectories_only_when_asked() {
     fs::write(dir.join("nested").join("token.bin"), b"x").unwrap();
     assert!(path_has_content(&dir, true));
     assert!(!path_has_content(&dir, false));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1363,7 +1316,6 @@ fn a_directory_is_fresh_on_the_newest_file_below_it() {
 
     fs::write(store.join("000002.log"), b"data").unwrap();
     assert!(file_is_fresh(&store, 60_000));
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -----------------------------------------------------------------------
@@ -1459,7 +1411,6 @@ fn a_native_hook_reports_the_id_and_the_name_that_came_with_it() {
     let found = service.read_identity_detail(&runtime).unwrap();
     assert_eq!(found.id, SNOWFLAKE);
     assert_eq!(found.display_name.as_deref(), Some("sample-user"));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1479,7 +1430,6 @@ fn a_hook_only_ever_sees_the_paths_the_descriptor_declared() {
     .unwrap();
 
     assert!(hook_service(&live).read_identity(&ctx).is_none());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1497,7 +1447,6 @@ fn a_capture_gate_that_does_not_hold_stops_the_capture() {
 
     seed_store(&live, SNOWFLAKE, None);
     assert!(service.capture_worth_running(&runtime));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1517,7 +1466,6 @@ fn a_signed_out_session_never_overwrites_the_snapshot_it_would_replace() {
     fs::create_dir_all(live.join("Local Storage").join("leveldb")).unwrap();
     service.capture_current_account(&ctx).unwrap();
     assert!(snapshot.join("local_storage_leveldb").join("kept").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1549,7 +1497,6 @@ fn a_session_switched_inside_the_launcher_never_overwrites_the_marker_snapshot()
     service.capture_current_account(&ctx).unwrap();
     assert_eq!(fs::read(&kept).unwrap(), before);
     assert!(service.has_snapshot(&ctx, OTHER));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1564,7 +1511,6 @@ fn a_platform_we_track_ourselves_does_not_list_the_live_id_as_an_account() {
 
     let accounts = hook_service(&live).read_accounts(&ctx).unwrap();
     assert!(accounts.is_empty(), "{accounts:?}");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1598,7 +1544,6 @@ fn adding_an_account_adopts_the_session_already_signed_in() {
     let accounts = service.read_accounts(&*ctx).unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].label, "sample-user");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1619,7 +1564,6 @@ fn a_session_that_already_belongs_to_an_account_is_not_adopted_twice() {
     assert_eq!(status.state, "waiting_for_client");
     assert_eq!(service.read_accounts(&*ctx).unwrap().len(), 1);
     assert!(!live.join("Local Storage").join("leveldb").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -----------------------------------------------------------------------
@@ -1682,7 +1626,6 @@ fn a_file_the_account_never_had_is_removed_on_restore() {
     // The outgoing copies kept for an undo are gone once it went through.
     assert!(!live.join("session.json.accshift-restore-old").exists());
     assert!(!live.join("auth.accshift-restore-old").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1701,7 +1644,6 @@ fn a_registry_value_the_account_never_had_is_removed_on_restore() {
     reg::fake::set(RegistryHive::CurrentUser, TEST_KEY, "token", "outgoing");
     service.restore_snapshot(&ctx, "aaaa1111").unwrap();
     assert_eq!(test_value(), None);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1726,7 +1668,6 @@ fn a_registry_write_that_fails_fails_the_restore_and_undoes_the_files() {
     assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-two");
     assert_eq!(test_value().as_deref(), Some("outgoing"));
     assert!(!live.join("session.json.accshift-restore-old").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 // Regression: the undo read the old value as a trimmed string, so an empty
@@ -1773,7 +1714,6 @@ fn a_rollback_puts_back_an_empty_registry_value() {
         Some("")
     );
     assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-two");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1807,7 +1747,6 @@ fn a_directory_that_cannot_be_restored_leaves_every_file_as_it_was() {
     );
     assert!(!live.join("auth.accshift-restore-tmp").exists());
     assert!(!live.join("session.json.accshift-restore-tmp").exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -----------------------------------------------------------------------
@@ -1863,7 +1802,6 @@ fn switching_to_an_account_with_no_snapshot_changes_nothing() {
         Some("aaaa1111")
     );
     assert_eq!(launches(&service), 0);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1890,7 +1828,6 @@ fn a_switch_that_fails_after_closing_the_launcher_starts_it_again() {
     assert!(service.switch(&ctx, "bbbb2222").is_err());
     assert_eq!(launches(&service), 1);
     assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-one");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1913,7 +1850,6 @@ fn a_sign_in_that_does_not_confirm_starts_the_launcher_again() {
     let polled = service.setup_status(&ctx, &status.setup_id).unwrap();
     assert_eq!(polled.state, "waiting_for_login");
     assert_eq!(launches(&service), launched + 1);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(windows)]
@@ -1939,7 +1875,6 @@ fn an_empty_capture_leaves_no_snapshot_for_the_id_it_minted() {
         .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
     assert!(left.is_empty(), "{left:?}");
-    let _ = fs::remove_dir_all(&root);
 }
 
 // Regression: a capture failing half way kept the items it had already
@@ -1994,7 +1929,6 @@ fn a_failed_capture_leaves_no_partial_snapshot_for_a_new_real_id() {
     assert!(service.setup_status(&ctx, &status.setup_id).is_err());
     drop(held);
     assert!(!service.snapshot_root(&ctx, "12345").unwrap().exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -2020,5 +1954,4 @@ fn the_switch_id_a_caller_matches_is_the_one_the_engine_stores() {
         log_service(&live).normalize_account_id(&format!(" {} ", UUID_ONE.to_uppercase())),
         UUID_ONE
     );
-    let _ = fs::remove_dir_all(&root);
 }

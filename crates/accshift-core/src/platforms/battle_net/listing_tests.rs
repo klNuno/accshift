@@ -29,16 +29,8 @@ fn config_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-battlenet-listing-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-battlenet-listing-{tag}"))
 }
 
 /// Bytes of both config files, which is what a listing must leave alone.
@@ -85,7 +77,6 @@ fn listing_twice_writes_nothing_and_keeps_the_previous_last_used_at() {
     assert_eq!(first[0].last_login_at, Some(1_000));
     assert_eq!(second[0].last_login_at, Some(1_000));
     assert_eq!(config_bytes(&ctx), before, "listing rewrote the config");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -132,7 +123,6 @@ fn a_newly_discovered_email_is_recorded_without_a_timestamp() {
     )
     .unwrap();
     assert_eq!(config_bytes(&ctx), before);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -148,7 +138,6 @@ fn a_use_still_stamps_the_account() {
     let stored = config::load_config(&ctx);
     let stamped = stored.battle_net.accounts[0].last_used_at.unwrap();
     assert!(stamped > 1_000, "last_used_at was not refreshed: {stamped}");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

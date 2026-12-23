@@ -90,27 +90,24 @@ fn empty_registry_vdf() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs::TempDir;
     use std::path::PathBuf;
 
-    fn tmp_path(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "accshift-registry-test-{}-{}",
-            tag,
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("registry.vdf")
+    fn tmp_path(tag: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(format!("accshift-registry-test-{tag}"));
+        let path = dir.join("registry.vdf");
+        (dir, path)
     }
 
     #[test]
     fn get_on_missing_file_returns_empty() {
-        let path = tmp_path("missing").with_file_name("does-not-exist.vdf");
+        let (_dir, path) = tmp_path("missing");
         assert_eq!(get_auto_login_user(&path).unwrap(), "");
     }
 
     #[test]
     fn set_creates_file_from_template_and_reads_back() {
-        let path = tmp_path("create");
+        let (_dir, path) = tmp_path("create");
         let _ = std::fs::remove_file(&path);
         set_auto_login_user(&path, "alice").unwrap();
         assert_eq!(get_auto_login_user(&path).unwrap(), "alice");
@@ -119,7 +116,7 @@ mod tests {
 
     #[test]
     fn set_overwrites_existing_value() {
-        let path = tmp_path("overwrite");
+        let (_dir, path) = tmp_path("overwrite");
         set_auto_login_user(&path, "alice").unwrap();
         set_auto_login_user(&path, "bob").unwrap();
         assert_eq!(get_auto_login_user(&path).unwrap(), "bob");
@@ -131,7 +128,7 @@ mod tests {
 
     #[test]
     fn an_empty_file_is_rebuilt_from_the_template() {
-        let path = tmp_path("empty");
+        let (_dir, path) = tmp_path("empty");
         std::fs::write(&path, "\n").unwrap();
         clear_auto_login_user(&path).unwrap();
         set_auto_login_user(&path, "alice").unwrap();
@@ -141,7 +138,7 @@ mod tests {
 
     #[test]
     fn clear_round_trips_through_get() {
-        let path = tmp_path("clear");
+        let (_dir, path) = tmp_path("clear");
         set_auto_login_user(&path, "alice").unwrap();
         clear_auto_login_user(&path).unwrap();
         assert_eq!(get_auto_login_user(&path).unwrap(), "");
@@ -175,7 +172,7 @@ mod tests {
         // escape_vdf_string escapes the inner quote on write; the read side must
         // use the escape-aware tokenizer to get it back verbatim rather than
         // truncating at the escaped quote.
-        let path = tmp_path("quote");
+        let (_dir, path) = tmp_path("quote");
         set_auto_login_user(&path, "jo\"hn").unwrap();
         assert_eq!(get_auto_login_user(&path).unwrap(), "jo\"hn");
         let _ = std::fs::remove_file(&path);

@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-struct Ctx(PathBuf);
+struct Ctx(crate::test_fs::TempDir);
 
 impl AppContext for Ctx {
     fn app_config_dir(&self) -> Result<PathBuf, String> {
@@ -19,13 +19,7 @@ impl AppContext for Ctx {
 }
 
 fn ctx(tag: &str) -> Ctx {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-backup-test-{tag}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new(format!("accshift-backup-test-{tag}"));
     Ctx(root)
 }
 
@@ -1059,7 +1053,6 @@ fn an_export_refuses_two_files_a_restore_would_take_for_one() {
         result.unwrap();
         preview_backup(&target).unwrap();
     }
-    let _ = fs::remove_dir_all(&app.0);
 }
 
 #[test]
@@ -1102,8 +1095,6 @@ fn a_theme_at_the_loaders_size_limit_still_loads_once_restored() {
         ["big"],
         "THEME_LIMIT: the restored theme no longer loads"
     );
-    let _ = fs::remove_dir_all(&from.0);
-    let _ = fs::remove_dir_all(&to.0);
 }
 
 #[test]

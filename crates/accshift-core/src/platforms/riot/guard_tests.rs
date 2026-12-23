@@ -25,16 +25,8 @@ impl AppContext for TempCtx {
     }
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-guard-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-riot-guard-{tag}"))
 }
 
 fn champ_select_refusal() -> String {
@@ -239,7 +231,6 @@ fn a_refused_setup_capture_does_not_relaunch_the_client() {
         find_profile(&config::load_config(&ctx), &profile_id).map(|p| p.snapshot_state.as_str()),
         Some("setup_pending")
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -292,7 +283,6 @@ fn a_refused_setup_start_does_not_relaunch_the_client() {
     );
     assert_eq!(result, Err("backup failed".to_string()));
     assert_eq!(launched, 1);
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -- S3: a refused setup launch gives the current profile back -----------
@@ -334,7 +324,6 @@ fn a_refused_setup_launch_keeps_the_signed_in_profile_current_after_a_cancel() {
         saved.riot.current_profile_id, previous_id,
         "the still signed-in account lost its profile"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -366,7 +355,6 @@ fn a_setup_launch_that_failed_in_the_clear_keeps_the_pending_profile_current() {
         pending_id
     );
     forget_setup_launch(&pending_id);
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// A signed-in profile and the pending one a setup made current.
@@ -408,7 +396,6 @@ fn a_setup_launch_that_could_not_close_the_client_gives_the_profile_back() {
         previous_id,
         "the still signed-in account lost its profile"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The client starts of one test, counted on its own thread.
@@ -473,7 +460,6 @@ fn a_setup_launch_that_never_got_the_lock_reopens_the_client_once_it_is_free() {
         "the still signed-in account lost its profile"
     );
     forget_setup_launch(&pending_id);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -498,7 +484,6 @@ fn a_setup_launch_without_the_lock_leaves_the_client_to_the_switch_that_took_ove
         Some(SetupLaunch::Failed(_))
     ));
     forget_setup_launch(&pending_id);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -551,7 +536,6 @@ fn a_setup_cancelled_before_its_launch_gives_the_previous_profile_and_client_bac
             "{tag}"
         );
         forget_setup_launch(&pending_id);
-        let _ = fs::remove_dir_all(&root);
     }
 }
 
@@ -587,7 +571,6 @@ fn a_setup_whose_thread_cannot_start_gives_the_previous_profile_and_client_back(
         ));
         forget_setup_launch(&pending_id);
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -- S4: a running League game still gets the dedicated refusal ----------

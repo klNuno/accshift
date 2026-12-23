@@ -306,35 +306,27 @@ pub(crate) mod test_support {
     use std::path::Path;
 
     /// An app whose every root is one scratch directory.
-    pub struct TempCtx {
-        pub root: PathBuf,
+    pub struct TempCtx<R = PathBuf> {
+        pub root: R,
     }
 
-    impl AppContext for TempCtx {
+    impl<R: AsRef<Path> + Send + Sync> AppContext for TempCtx<R> {
         fn app_config_dir(&self) -> Result<PathBuf, String> {
-            Ok(self.root.clone())
+            Ok(self.root.as_ref().to_path_buf())
         }
         fn app_data_dir(&self) -> Result<PathBuf, String> {
-            Ok(self.root.clone())
+            Ok(self.root.as_ref().to_path_buf())
         }
         fn app_local_data_dir(&self) -> Result<PathBuf, String> {
-            Ok(self.root.clone())
+            Ok(self.root.as_ref().to_path_buf())
         }
         fn app_cache_dir(&self) -> Result<PathBuf, String> {
-            Ok(self.root.clone())
+            Ok(self.root.as_ref().to_path_buf())
         }
     }
 
-    pub fn scratch(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "accshift-user-descriptors-{}-{}-{:?}",
-            tag,
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
+    pub fn scratch(tag: &str) -> crate::test_fs::TempDir {
+        crate::test_fs::TempDir::new(format!("accshift-user-descriptors-{tag}"))
     }
 
     /// A descriptor for `id` that nothing on this machine can satisfy: it
@@ -401,7 +393,6 @@ mod tests {
 
         assert!(loaded.is_empty());
         assert!(errors.is_empty(), "{errors:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -416,7 +407,6 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].1.id, "acme");
         assert_eq!(loaded[0].0.file_name().unwrap(), "acme.json");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // Regression: a file the registry skips settled the journal of the platform
@@ -432,7 +422,6 @@ mod tests {
         let services = user_services(&ctx);
         let ids: Vec<&str> = services.iter().map(|service| service.id()).collect();
         assert_eq!(ids, ["acme"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -449,7 +438,6 @@ mod tests {
         assert_eq!(loaded.len(), 1, "the valid file still loads");
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].source, "broken.json");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -465,7 +453,6 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].field, "schemaVersion", "{}", errors[0]);
         assert!(errors[0].problem.contains('1'), "{}", errors[0]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -481,7 +468,6 @@ mod tests {
 
         assert!(loaded.is_empty());
         assert!(errors.is_empty(), "{errors:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -555,15 +541,11 @@ mod tests {
     // with nothing in the log to explain the missing platform.
     #[test]
     fn a_rejected_shipped_descriptor_is_logged() {
-        let root = std::env::temp_dir().join(format!(
-            "accshift-embedded-rejection-{}",
-            std::process::id()
-        ));
+        let root = crate::test_fs::TempDir::new("accshift-embedded-rejection");
         let app = test_support::TempCtx { root: root.clone() };
         log_embedded_rejections(&app, &["gog.json: identity.format: too long".to_string()]);
         let log = std::fs::read_to_string(crate::logging::log_file_path(&app).unwrap()).unwrap();
         assert!(log.contains("gog.json: identity.format: too long"), "{log}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
