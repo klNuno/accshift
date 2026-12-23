@@ -239,7 +239,7 @@ fn steam_lists_the_fixture_accounts_and_its_path_override() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(value[0]["app_id"], "730", "{value}");
+    assert_eq!(value[0]["app_id"], "730");
 }
 
 #[test]
