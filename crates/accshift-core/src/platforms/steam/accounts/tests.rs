@@ -609,7 +609,7 @@ fn a_game_with_only_saves_has_no_settings_to_copy() {
     write_game_file(&source, "remotecache.vdf", "index");
 
     let offered = || get_copyable_games(&root, FROM_ID).unwrap();
-    assert!(offered().is_empty(), "{:?}", offered());
+    assert_eq!(offered().len(), 0);
     let result = copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
     assert_eq!((result.copied, result.total), (0, 0));
     assert!(!game_folder(&root, "2").exists());
