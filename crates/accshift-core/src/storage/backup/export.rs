@@ -42,7 +42,7 @@ pub fn export_backup(app: &dyn AppContext, target: &Path) -> Result<BackupReport
         ));
     }
     let backup = build_backup(app, now_s())?;
-    let digest = write_backup(&backup, target)?;
+    let digest = write_backup(app, &backup, target)?;
     let mut preview = preview_of(&backup, target);
     preview.digest = digest;
     Ok(BackupReport {
@@ -124,10 +124,16 @@ fn managed_file_at(app: &dyn AppContext, target: &Path) -> Result<Option<&'stati
 /// checks [`read_backup`] makes run first, so settings that are not an
 /// object, or two files only a case-sensitive folder keeps apart (`A.json`,
 /// `a.json`), fail the export rather than make a backup no restore reads,
-/// even on this PC. Answers the digest of the bytes written. The file is
+/// even on this PC. The encoded bytes are then read back as an import reads
+/// them: a store the app reads can be nested too deep to read inside a
+/// backup. Answers the digest of the bytes written. The file is
 /// renamed over `target` and nothing else: a `.bak` beside it is the
 /// user's, not a recovery copy.
-pub(super) fn write_backup(backup: &BackupFile, target: &Path) -> Result<String, String> {
+pub(super) fn write_backup(
+    app: &dyn AppContext,
+    backup: &BackupFile,
+    target: &Path,
+) -> Result<String, String> {
     check_contents(backup).map_err(|e| format!("{e}; a restore would refuse it"))?;
     // read_backup refuses a bigger file: it would export but never restore.
     let body = encode_within(backup, MAX_JSON_STORE_BYTES)
@@ -137,8 +143,27 @@ pub(super) fn write_backup(backup: &BackupFile, target: &Path) -> Result<String,
                 "The backup would pass {MAX_JSON_STORE_BYTES} bytes, too big for a restore to read"
             )
         })?;
+    if let Err(e) = parse_backup(&body, target) {
+        return Err(match store_too_nested(backup) {
+            Some(id) => format!(
+                "{} nests too many levels for a restore to read it back: fix or move that file, then export again",
+                client_store_path(app, id)?.display()
+            ),
+            None => format!("The backup would not read back: {e}"),
+        });
+    }
     write_bytes_replacing(target, &body)?;
     Ok(digest_of(&body))
+}
+
+/// The first store the parser refuses at the depth a backup holds it.
+fn store_too_nested(backup: &BackupFile) -> Option<&str> {
+    let refused = |value: &Value| {
+        let held = format!("[[{value}]]");
+        serde_json::from_str::<Value>(&held).is_err()
+    };
+    let mut stores = backup.stores.iter();
+    stores.find_map(|(id, value)| refused(value).then_some(id.as_str()))
 }
 
 /// SHA-256 of `bytes`, hex.

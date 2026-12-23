@@ -1038,7 +1038,7 @@ fn an_export_refuses_two_files_a_restore_would_take_for_one() {
         entries.insert("A.json".into(), theme.clone());
         entries.insert("a.json".into(), theme.clone());
         let target = app.0.join(format!("{field}.json"));
-        let error = write_backup(&backup, &target).unwrap_err();
+        let error = write_backup(&app, &backup, &target).unwrap_err();
         assert!(error.contains("`A.json`"), "{error}");
         assert!(error.contains("`a.json`"), "{error}");
         assert!(!target.exists(), "{field}: a backup no restore reads");
@@ -1953,4 +1953,34 @@ fn the_file_name_carries_the_date() {
         backup_file_name(1_791_000_000),
         "accshift-backup-2026-10-03.json"
     );
+}
+
+/// `depth` arrays, one in the other.
+fn nested(depth: usize) -> String {
+    format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+#[test]
+fn a_store_too_nested_to_read_back_fails_the_export_and_is_named() {
+    // Regression: it exported, and every import of that backup hit the
+    // parser's recursion limit.
+    let app = ctx("nested");
+    seed(&app);
+    let path = client_store_path(&app, STORE_ACCOUNT_CARD_NOTES).unwrap();
+    let file = app.0.join("backup.json");
+    // The deepest one: it exports and comes back.
+    fs::write(&path, nested(125)).unwrap();
+    export_backup(&app, &file).unwrap();
+    preview_backup(&file).unwrap();
+    let good = fs::read(&file).unwrap();
+
+    // The app itself reads the store up to 127 levels.
+    for depth in [126, 127] {
+        fs::write(&path, nested(depth)).unwrap();
+        assert!(store(&app, STORE_ACCOUNT_CARD_NOTES).is_some());
+        let error = export_backup(&app, &file).unwrap_err();
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        assert!(error.contains("too many levels"), "{error}");
+        assert_eq!(fs::read(&file).unwrap(), good, "the last backup is gone");
+    }
 }
