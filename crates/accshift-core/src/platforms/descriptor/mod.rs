@@ -37,7 +37,7 @@ use crate::context::AppContext;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub use engine::{DescriptorOrigin, DescriptorService};
+pub use engine::{launcher_still_running, DescriptorOrigin, DescriptorService};
 pub use schema::{Descriptor, DescriptorError};
 
 /// The descriptors shipped with the app, as `(source name, body)`.
@@ -81,6 +81,38 @@ pub fn not_remembered_ids(app: &dyn AppContext, platform_id: &str) -> Vec<String
         .find(|service| service.id() == platform_id)
         .map(|service| service.not_remembered_ids(app))
         .unwrap_or_default()
+}
+
+/// Undoes every restore and every capture the last run did not live to finish.
+/// Returns what went wrong, for the log: the next operation on the platform
+/// tries again.
+pub fn settle_interrupted_operations(app: &dyn AppContext) -> Vec<String> {
+    let user = user_services(app);
+    services()
+        .iter()
+        .copied()
+        .chain(&user)
+        .filter_map(|service| {
+            let error = service.settle_at_startup(app).err()?;
+            Some(format!("{}: {error}", service.id()))
+        })
+        .collect()
+}
+
+/// The user's platforms as the registry would pick them, which may not be
+/// filled yet. A file it skips answers for an id that is not its own.
+fn user_services(app: &dyn AppContext) -> Vec<DescriptorService> {
+    let mut taken = std::collections::HashSet::new();
+    read_user(app)
+        .loaded
+        .into_iter()
+        .filter(|(_, descriptor)| {
+            !super::platform_registry().contains_key(descriptor.id.as_str())
+                && descriptor.current_profile().is_some()
+                && taken.insert(descriptor.id.clone())
+        })
+        .map(|(path, descriptor)| DescriptorService::new(descriptor, DescriptorOrigin::User(path)))
+        .collect()
 }
 
 /// Why each shipped descriptor that did not validate was dropped.
@@ -372,6 +404,22 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].1.id, "acme");
         assert_eq!(loaded[0].0.file_name().unwrap(), "acme.json");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Regression: a file the registry skips settled the journal of the platform
+    // it shares its id with, and dropped every undo outside its own folders.
+    #[test]
+    fn startup_settles_only_the_platforms_the_registry_picks() {
+        let root = scratch("startup-pick");
+        let ctx = TempCtx { root: root.clone() };
+        drop_in(&ctx, "acme.json", &fixture("acme", &root));
+        drop_in(&ctx, "acme-again.json", &fixture("acme", &root));
+        drop_in(&ctx, "steam.json", &fixture("steam", &root));
+
+        let services = user_services(&ctx);
+        let ids: Vec<&str> = services.iter().map(|service| service.id()).collect();
+        assert_eq!(ids, ["acme"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

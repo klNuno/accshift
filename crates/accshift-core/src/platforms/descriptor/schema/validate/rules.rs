@@ -42,6 +42,38 @@ pub(super) fn describe_keys(paths: &BTreeMap<String, PathTemplate>) -> String {
     }
 }
 
+/// Refuses a path written with a segment Windows reads as something else: it
+/// drops `.` and any final dot or space, and reads `:` as a drive or a stream.
+/// Every check after this one compares text, so `Windows./System32` would pass
+/// for a folder that is not `Windows`. Only a leading drive letter keeps its
+/// colon. Elsewhere those are names like any other.
+pub(in super::super) fn validate_segments(
+    source: &str,
+    field: &str,
+    path: &str,
+) -> Result<(), DescriptorError> {
+    // `field` is the place in the document: `os.<system>.` and the rest.
+    if !field.starts_with("os.windows.") {
+        return Ok(());
+    }
+    for (index, segment) in path.split(['/', '\\']).enumerate() {
+        let bytes = segment.as_bytes();
+        if index == 0 && bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            continue;
+        }
+        if segment.ends_with(['.', ' ']) || segment.contains(':') {
+            return Err(DescriptorError::new(
+                source,
+                field,
+                format!(
+                    "expected path segments that do not end with a dot or a space and hold no `:` after the drive, found `{segment}` in `{path}`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_snapshot_name(
     source: &str,
     field: &str,
@@ -53,7 +85,7 @@ pub(super) fn validate_snapshot_name(
         && name != "."
         && name != "..";
     if ok {
-        Ok(())
+        validate_segments(source, field, name)
     } else {
         Err(DescriptorError::new(
             source,
@@ -280,15 +312,7 @@ pub(super) fn validate_in_registry_roots(
     key: &str,
     roots: &Roots,
 ) -> Result<(), DescriptorError> {
-    let covered = roots.registry.iter().any(|root| {
-        root.root == hive
-            && (key.eq_ignore_ascii_case(&root.key)
-                || key.to_ascii_lowercase().starts_with(&format!(
-                    "{}\\",
-                    root.key.trim_end_matches('\\').to_ascii_lowercase()
-                )))
-    });
-    if covered {
+    if roots.cover_key(hive, key) {
         Ok(())
     } else {
         Err(DescriptorError::new(
