@@ -1,9 +1,10 @@
 //! Dry-run plans: what a switch or a setup would touch.
 
+use super::snapshot::{read_json_file, unusable_json};
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
-use crate::platforms::descriptor::schema::{DirItem, FileItem};
+use crate::platforms::descriptor::schema::{DirItem, FileItem, JsonMembersItem};
 
 impl DescriptorService {
     /// Describes the switch this descriptor would perform, writing nothing.
@@ -30,6 +31,10 @@ impl DescriptorService {
             ));
         }
 
+        if let Err(error) = runtime.check_json_files() {
+            plan.warn(error);
+        }
+
         match self.current_account_id(app) {
             Some(current) => {
                 let current_dir = self.snapshot_root(app, &current)?;
@@ -41,8 +46,23 @@ impl DescriptorService {
             ),
         }
 
+        let places = self.launcher_folders(app, runtime.profile);
         for name in &runtime.profile.close.processes {
-            plan.simple_step(PlanAction::Close, PlanTargetKind::Process, name, "");
+            let shared = |n: &String| n.eq_ignore_ascii_case(name);
+            let places = places.as_ref().filter(|p| p.names.iter().any(shared));
+            let only = places.map_or(String::new(), |places| {
+                let folders: Vec<_> = places
+                    .folders
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect();
+                if folders.is_empty() {
+                    "only from the launcher's folder, not found here".to_string()
+                } else {
+                    format!("only from {}", folders.join(", "))
+                }
+            });
+            plan.simple_step(PlanAction::Close, PlanTargetKind::Process, name, only);
         }
 
         self.plan_restore(&runtime, &mut plan, &cache_dir);
@@ -54,7 +74,14 @@ impl DescriptorService {
                     .launch
                     .as_ref()
                     .map_or(&[][..], |launch| launch.args_for(&exe));
-                let note = if args.is_empty() {
+                let package = runtime
+                    .profile
+                    .executable
+                    .as_ref()
+                    .and_then(|executable| executable::package_of(executable, &exe));
+                let note = if let Some(package) = package {
+                    format!("as {}", package.app_user_model_id())
+                } else if args.is_empty() {
                     String::new()
                 } else {
                     format!("with arguments: {}", args.join(" "))
@@ -189,9 +216,24 @@ fn plan_target(runtime: &Runtime<'_>, item: StateItem<'_>) -> Result<String, Pla
         StateItem::File(FileItem { live, .. }) | StateItem::Dir(DirItem { live, .. }) => {
             Ok(runtime.spec_path(live)?.display().to_string())
         }
+        StateItem::Members(item) => Ok(members_target(runtime, item)?.0),
         StateItem::Value(value) => Ok(reg::display(value.root, &value.key, &value.value)),
         StateItem::Credential(item) => Ok(cred::display(&item.target)),
     }
+}
+
+/// The file with the names of the members a step is about, and whether it has
+/// any. A file the switch would stop on is an error here too.
+fn members_target(
+    runtime: &Runtime<'_>,
+    item: &JsonMembersItem,
+) -> Result<(String, bool), PlatformError> {
+    let live = runtime.spec_path(&item.live)?;
+    let text = read_json_file(&live)?;
+    let picked = members::pick(text.as_deref().unwrap_or(members::EMPTY), &item.members)
+        .map_err(|e| unusable_json(&live, &e))?;
+    let names = Value::from(item.members.clone());
+    Ok((format!("{} {names}", live.display()), !picked.is_empty()))
 }
 
 /// A capture step's target and its note: empty when there is something live
@@ -206,13 +248,17 @@ fn capture_target(
             let present = live.is_file();
             (live, present)
         }
+        StateItem::Members(item) => {
+            let (target, present) = members_target(runtime, item)?;
+            return Ok((target, if present { "" } else { "not present" }));
+        }
         StateItem::Dir(dir) => {
             let live = runtime.spec_path(&dir.live)?;
             let present = live.is_dir();
             (live, present)
         }
         StateItem::Value(value) => {
-            let present = reg::read(value.root, &value.key, &value.value).is_some();
+            let present = reg::SavedValue::read(value.root, &value.key, &value.value).is_some();
             let note = if present { "" } else { "not set" };
             return Ok((reg::display(value.root, &value.key, &value.value), note));
         }

@@ -11,6 +11,8 @@ pub mod credentials;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod packages;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod picker;
 #[cfg(target_os = "windows")]
@@ -60,21 +62,38 @@ pub fn kill_processes(process_names: &[&str]) {
     common::kill_processes(process_names)
 }
 
+pub use common::Picks;
+#[cfg(target_os = "windows")]
+pub use packages::{package_command, package_folders};
+
+/// Only Windows has packages.
+#[cfg(not(target_os = "windows"))]
+pub fn package_folders(_family: &str, _application_id: &str) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Only Windows has packages: nothing here leads to one.
+#[cfg(not(target_os = "windows"))]
+pub fn package_command(app_user_model_id: &str) -> std::process::Command {
+    std::process::Command::new(app_user_model_id)
+}
+
 /// Whether any of `process_names` runs in the current user's own session.
-pub fn own_process_running(process_names: &[&str]) -> bool {
-    common::own_process_running(process_names)
+pub fn own_process_running(process_names: &[&str], picks: Option<Picks<'_>>) -> bool {
+    common::own_process_running(process_names, picks)
 }
 
 /// Kill `process_names`, wait up to `timeout_ms` for them to exit, then sleep
 /// `settle` so exit-time file flushes complete. Returns the names of what is
 /// still alive. No-op when nothing is running. Only the current user's own
-/// session counts.
+/// session counts, and what `picks` rules out is left alone.
 pub fn quit_processes_and_wait(
     process_names: &[&str],
+    picks: Option<Picks<'_>>,
     timeout_ms: u32,
     settle: Duration,
 ) -> Vec<String> {
-    common::quit_processes_and_wait(process_names, timeout_ms, settle)
+    common::quit_processes_and_wait(process_names, picks, timeout_ms, settle)
 }
 
 /// End the current user's processes whose executable `picks` accepts: asked to

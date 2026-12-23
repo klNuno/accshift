@@ -4,7 +4,9 @@ use super::clearing::remove_captured;
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
-use crate::platforms::descriptor::schema::{CredentialItem, DirItem, FileItem, State};
+use crate::platforms::descriptor::schema::{
+    CredentialItem, DirItem, FileItem, JsonMembersItem, State,
+};
 
 /// Where a test cuts a restore that has decrypted everything and has not said
 /// so in its journal yet.
@@ -46,6 +48,7 @@ impl DescriptorService {
         account_id: &str,
         replaces_previous: bool,
     ) -> Result<(), String> {
+        runtime.check_json_files()?;
         let cache_dir = self.snapshot_root(app, account_id)?;
         snapshot_crypto::replace_dir_with(&cache_dir, |staged| {
             fs::create_dir_all(staged)
@@ -229,6 +232,7 @@ impl DescriptorService {
         source: Option<&Path>,
         swapped: Option<&Path>,
     ) -> Result<(), String> {
+        runtime.check_json_files()?;
         let mut staging = self.staging_paths(app, runtime)?;
         staging.extend(swapped.map(staging_path));
         // A swap alone leaves the live session to the launcher, which may run.
@@ -322,6 +326,9 @@ impl DescriptorService {
                 StateItem::File(file) => {
                     stage_file(file, source, runtime.spec_path(&file.live)?, steps)?
                 }
+                StateItem::Members(item) => {
+                    stage_members(item, &source, runtime.spec_path(&item.live)?, steps)?
+                }
                 StateItem::Value(value) => stage_value(value, &source, steps)?,
                 StateItem::Dir(dir) => {
                     stage_dir(dir, source, runtime.spec_path(&dir.live)?, steps)?
@@ -404,17 +411,24 @@ impl DescriptorService {
         enum Live<'a> {
             Path(PathBuf),
             Dir(PathBuf, &'a DirItem),
+            Members(PathBuf, &'a JsonMembersItem),
             Value(&'a RegistryItem),
             Credential(&'a CredentialItem),
         }
         // Every path before the first deletion: a list whose first path is
-        // gone answers with the next one, which no capture holds.
+        // gone answers with the next one, which no capture holds. A file that
+        // is not the JSON it should be stops here too.
         let live = StateItem::all(state)
             .filter(|item| item.clear_on_setup())
             .map(|item| {
                 Ok(match item {
                     StateItem::File(file) => Live::Path(runtime.spec_path(&file.live)?),
                     StateItem::Dir(dir) => Live::Dir(runtime.spec_path(&dir.live)?, dir),
+                    StateItem::Members(item) => {
+                        let live = runtime.spec_path(&item.live)?;
+                        without_members(&live, item)?;
+                        Live::Members(live, item)
+                    }
                     StateItem::Value(value) => Live::Value(value),
                     StateItem::Credential(item) => Live::Credential(item),
                 })
@@ -425,6 +439,12 @@ impl DescriptorService {
             let removed = match item {
                 Live::Path(path) => remove(&path),
                 Live::Dir(path, dir) => remove_captured(&path, dir),
+                Live::Members(path, item) => {
+                    without_members(&path, item).and_then(|left| match left {
+                        Some(left) => crate::storage::write_bytes_replacing(&path, left.as_bytes()),
+                        None => Ok(()),
+                    })
+                }
                 Live::Credential(item) => cred::delete(&item.target),
                 Live::Value(value) => {
                     reg::delete(value.root, &value.key, &value.value);
@@ -671,11 +691,26 @@ fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Resu
             }
             snapshot_crypto::encrypted_copy_file(&live, dest)?;
         }
-        StateItem::Value(value) => {
-            let Some(data) = reg::read(value.root, &value.key, &value.value) else {
+        StateItem::Members(item) => {
+            let live = runtime.spec_path(&item.live)?;
+            let Some(text) = read_json_file(&live)? else {
                 return Ok(false);
             };
-            snapshot_crypto::write_encrypted_bytes(dest, data.as_bytes())?;
+            let picked =
+                members::pick(&text, &item.members).map_err(|e| unusable_json(&live, &e))?;
+            let says_nothing = |(_, value): &(String, &str)| {
+                serde_json::from_str(value).is_ok_and(|value: Value| is_empty(&value))
+            };
+            if picked.is_empty() || item.snapshot_marker && picked.iter().all(says_nothing) {
+                return Ok(false);
+            }
+            snapshot_crypto::write_encrypted_bytes(dest, members::object_of(&picked).as_bytes())?;
+        }
+        StateItem::Value(value) => {
+            let Some(data) = reg::SavedValue::read(value.root, &value.key, &value.value) else {
+                return Ok(false);
+            };
+            snapshot_crypto::write_encrypted_bytes(dest, &data.to_bytes())?;
         }
         StateItem::Dir(dir) => {
             let live = runtime.spec_path(&dir.live)?;
@@ -716,13 +751,80 @@ fn stage_file(
             .map_err(|e| format!("Could not create directory {}: {e}", parent.display()))?;
     }
     let staging = staging_path(&live);
-    let result = decrypted_copy_file(&source, &staging);
+    let result = read_decrypted_bytes(&source)
+        .and_then(|bytes| crate::storage::write_bytes_in_place_of(&staging, &live, &bytes));
     steps.push(RestoreStep::File {
         staging,
         live,
         remove_live_first: item.remove_live_before_restore,
     });
     result
+}
+
+/// The text of a JSON file, `None` when there is no file.
+pub(super) fn read_json_file(live: &Path) -> Result<Option<String>, String> {
+    match fs::read(live) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| unusable_json(live, "it is not UTF-8 text")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Could not read {}: {e}", live.display())),
+    }
+}
+
+pub(super) fn unusable_json(path: &Path, why: &str) -> String {
+    format!("Could not use {}: {why}", path.display())
+}
+
+/// The live file with the item's members taken out, `None` when it has none.
+fn without_members(live: &Path, item: &JsonMembersItem) -> Result<Option<String>, String> {
+    let Some(text) = read_json_file(live)? else {
+        return Ok(None);
+    };
+    let left =
+        members::put(&text, &item.members, members::EMPTY).map_err(|e| unusable_json(live, &e))?;
+    Ok(Some(left).filter(|left| *left != text))
+}
+
+/// Writes the live file with the account's members in it next to the live
+/// one. Members the account does not hold are taken out when the capture
+/// would have dropped them.
+fn stage_members(
+    item: &JsonMembersItem,
+    source: &Path,
+    live: PathBuf,
+    steps: &mut Vec<RestoreStep>,
+) -> Result<(), String> {
+    let held = if source.exists() {
+        String::from_utf8(read_decrypted_bytes(source)?)
+            .map_err(|_| unusable_json(source, "it is not UTF-8 text"))?
+    } else if item.clear_snapshot_when_source_missing {
+        members::EMPTY.to_string()
+    } else {
+        return Ok(());
+    };
+    // Another item of the same file may have its members in there already.
+    let staging = staging_path(&live);
+    let staged = steps
+        .iter()
+        .any(|step| matches!(step, RestoreStep::File { live: to, .. } if *to == live));
+    let text = read_json_file(if staged { &staging } else { &live })?
+        .unwrap_or_else(|| members::EMPTY.to_string());
+    let whole = members::put(&text, &item.members, &held).map_err(|e| unusable_json(&live, &e))?;
+    if whole == text {
+        return Ok(());
+    }
+    // Its text is in memory: a write that fails has nothing to back up.
+    let _ = fs::remove_file(&staging);
+    let written = crate::storage::write_bytes_in_place_of(&staging, &live, whole.as_bytes());
+    if !staged {
+        steps.push(RestoreStep::File {
+            staging,
+            live,
+            remove_live_first: false,
+        });
+    }
+    written
 }
 
 /// Decrypts a credential snapshot into memory.
@@ -755,16 +857,15 @@ fn stage_value(
         }
         return Ok(());
     }
-    let bytes = read_decrypted_bytes(source)?;
-    let data = String::from_utf8(bytes).map_err(|_| {
+    let data = reg::SavedValue::from_bytes(read_decrypted_bytes(source)?).ok_or_else(|| {
         format!(
-            "Snapshot of {} is not text",
+            "Snapshot of {} is not a registry value",
             reg::display(item.root, &item.key, &item.value)
         )
     })?;
     steps.push(RestoreStep::Value {
         item: item.clone(),
-        data: data.trim().to_string(),
+        data,
     });
     Ok(())
 }

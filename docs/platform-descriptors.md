@@ -64,7 +64,7 @@ copy: an empty `identity.source` or `detect` is refused.
   "detect": { "executableResolves": true },
   "executable": { "fileName": "Acme.exe", "candidates": [] },
   "identity": { "source": {}, "format": {}, "current": "identity" },
-  "state": { "files": [], "directories": [], "registryValues": [], "caches": [] },
+  "state": { "files": [], "jsonMembers": [], "directories": [], "registryValues": [], "caches": [] },
   "close": { "processes": ["Acme.exe"] },
   "launch": {},
   "setup": {}
@@ -110,9 +110,37 @@ exception):
 | `path`           | `template`                                             |
 | `registry`       | `root`, `key`, `value`                                 |
 | `uninstallEntry` | `displayName`, `value` (defaults to `InstallLocation`) |
+| `package`        | `family`, `applicationId`, `binary`                    |
 
 `uninstallEntry` finds the launcher by the name it is listed under in the
 installed apps, for this user first, then for the whole machine.
+
+`package` is for an app from the Microsoft Store, or any other MSIX package:
+
+```json
+"executable": {
+  "fileName": "Acme.exe",
+  "candidates": [
+    {
+      "kind": "package",
+      "family": "Acme.Launcher_0123456789abc",
+      "applicationId": "App",
+      "binary": "app/Acme.exe"
+    }
+  ]
+}
+```
+
+`Get-AppxPackage *acme*` prints the `PackageFamilyName` for `family`. The
+`AppxManifest.xml` of its `InstallLocation` has the other two, `Id` and `Executable`
+of the right `<Application>`. The last part of `binary` is `fileName`.
+
+Windows is asked where the package is each time, for the current user: its folder
+changes with every update. A path the user picks inside that folder stands for the
+package, not for the version of that day. The app is opened the way the Start menu
+does it, so that it keeps its package, and takes no `launch.args`. `${installDir}` is
+the folder of the binary, which nobody may write in: a packaged app keeps its session
+elsewhere, often under `${LOCALAPPDATA}/Packages/<family>`.
 
 `relativeProbes` covers launchers shipping per-architecture binaries
 (`Binaries/Win64`), and `selectFilter` is the filter of the "choose the
@@ -129,7 +157,7 @@ unfiltered.
 
 | `kind`       | What it reads                                                                                                       |
 | ------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `registry`   | `root`, `key`, `value`.                                                                                             |
+| `registry`   | `root`, `key`, `value`. The value is a text.                                                                        |
 | `synthetic`  | Nothing: the launcher exposes no id, so one is minted at capture.                                                   |
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
 | `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
@@ -137,10 +165,11 @@ unfiltered.
 | `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord` and `epic`. |
 
 `jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
-`live` location of one of the `state.files`, written the same way. A file that a
-switch leaves behind would keep naming the account that left, and the next capture
-would go under it. Give that item `clearOnSetup`, so that an add never takes the
-account that was there for the new one:
+`live` location of one of the `state.files`, written the same way. For `jsonFile` it
+may also be the `live` of a `state.jsonMembers` item whose `members` hold the first
+name of `key`. A file that a switch leaves behind would keep naming the account that
+left, and the next capture would go under it. Give that item `clearOnSetup`, so that
+an add never takes the account that was there for the new one:
 
 ```json
 "identity": {
@@ -191,11 +220,13 @@ sign back in when that is already done, rather than replace it with no copy kept
 
 ### `state`: what is captured and restored
 
-`files`, `directories` and `registryValues` each pair a `live` location with a
-`snapshot` name inside the account's encrypted snapshot directory. `credentials`
+`files`, `directories`, `jsonMembers` and `registryValues` each pair a `live` location
+with a `snapshot` name inside the account's encrypted snapshot directory. `credentials`
 does the same for a whole entry of the Windows Credential Manager, named by its
-`target`: `{ "target": "acme.session", "snapshot": "credential.json" }`. The flags
-that matter:
+`target`: `{ "target": "acme.session", "snapshot": "credential.json" }`. A
+registry value may be of any type, and comes back with the same type and the same
+bytes, except that a plain text (`REG_SZ`) loses the blanks around it. One that holds
+nothing counts as missing. The flags that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
@@ -224,6 +255,49 @@ A `live` value is normally a string. An array means the same thing lives in one
 of several places depending on how the launcher was installed: the first that
 exists wins, and the first listed is used when none do.
 
+#### `jsonMembers`: a session inside a settings file
+
+Some launchers keep the session in the file that also holds the language, the window
+and the rest. Captured whole by `files`, that file would take every setting back in
+time at each switch. `jsonMembers` captures the members you name and nothing else:
+
+```json
+"jsonMembers": [
+  {
+    "live": "${APPDATA}/Acme/config.json",
+    "snapshot": "tokens.json",
+    "members": ["oauth:tokenCache", "oauth:tokenCacheV2"],
+    "snapshotMarker": true,
+    "clearOnSetup": true
+  },
+  {
+    "live": "${APPDATA}/Acme/config.json",
+    "snapshot": "last-account.json",
+    "members": ["lastAccountId"],
+    "clearOnSetup": true
+  }
+]
+```
+
+- `members` are names at the top level of the file. A name is taken whole: `a.b` and
+  `a:b` are each one member, not a path. To hold something deeper, name the member
+  that contains it.
+- A restore writes the captured members into the live file, removes the named ones the
+  account does not have, and leaves every other byte as it is. When the live file does
+  not exist, it is made of the captured members alone.
+- `clearOnSetup` removes the named members and keeps the file.
+- As a `snapshotMarker`, an item whose members are all `null`, `""`, `[]` or `{}` does not
+  count as a session. Put what proves the session in one item, and what only goes with it
+  in another, as above: the two may share a file.
+- `clearSnapshotWhenSourceMissing` applies when the file holds none of the members.
+- A live file that is not a JSON object in UTF-8 stops a capture, a switch or an add
+  before any part of the session changes.
+- A file is either in `files` or in `jsonMembers`, and a member of it in one item only.
+- Two items of the same file write its `live` with exactly the same text.
+- The file is outside the folders of `directories` and `caches`, which are replaced or
+  emptied whole. When two paths of the state turn out to lead to one place on a PC, the
+  operation stops before any part of the session changes.
+
 ### `close` and `launch`
 
 `close.processes` are shut down before any file is touched, with `timeoutMs` for
@@ -232,6 +306,18 @@ itself first. When one of them stays open, the operation stops there and changes
 nothing. Only the current user's session counts: another user's launcher and the
 Windows services are left alone. `beforeCapture` moves the shutdown ahead of the capture, for clients that only write their
 session out when they exit.
+
+A name may not be enough: a command-line tool can be called like the launcher, in
+any case. `insideInstallDir` lists those of `processes` that other programs are named
+like. For these names, only the processes that run from the folder of the launcher's
+binary, or from one below it, count as the launcher. When the binary is a link, that
+is the folder of the file it points to. On macOS, that is the whole `.app` around the
+binary. For a `package`, that is the whole package, in any version. Linux does not
+take this list: an AppImage or a start script runs the launcher from another folder.
+The others are neither waited for nor closed. When the launcher is not found, nobody
+can tell: a process of that name then stops the operation, and stays open. The names
+that are not in the list are closed wherever they run from, like a helper that several
+launchers of a publisher share.
 
 `launch.args` are passed to the binary, optionally only when the resolved binary
 is named `argsOnlyFor`, which is how a launcher reached through an updater stub

@@ -29,15 +29,14 @@ use crate::platforms::{
     PlatformService, SetupStatus,
 };
 use crate::snapshot_crypto::{
-    self, decrypted_copy_file, free_dir_secrets, read_decrypted_bytes, DirCopyOptions,
-    PREVIOUS_CAPTURE_DIR,
+    self, free_dir_secrets, read_decrypted_bytes, DirCopyOptions, PREVIOUS_CAPTURE_DIR,
 };
 use crate::{AppContext, AppCtx};
 
 use super::config_bridge;
 use super::cred::{self, Credential};
 use super::hooks::{self, HookContext, HookIdentity};
-use super::paths::{lexically_normalise, path_starts_with, PathResolver, Sandbox};
+use super::paths::{is_inside, lexically_normalise, path_starts_with, PathResolver, Sandbox};
 use super::plan::{DryRunPlan, PlanAction, PlanStep, PlanTargetKind};
 use super::reg;
 use super::schema::{
@@ -51,6 +50,7 @@ mod executable;
 mod fs_probe;
 mod identity;
 mod journal;
+mod members;
 mod operations;
 mod reads;
 mod restore;
@@ -348,6 +348,45 @@ impl Runtime<'_> {
         Ok(resolved)
     }
 
+    /// Refuses a file of `jsonMembers` that something else in the state also
+    /// takes. The validation compares the paths as they are written, and two
+    /// variables may lead to one place.
+    fn check_json_files(&self) -> Result<(), String> {
+        let state = &self.profile.state;
+        for (index, item) in state.json_members.iter().enumerate() {
+            let live = self.spec_path(&item.live)?;
+            let is_live = |other: &Path| is_inside(&live, other) && is_inside(other, &live);
+            let mut taken_by = None;
+            for other in &state.json_members[..index] {
+                if other.live != item.live && is_live(&self.spec_path(&other.live)?) {
+                    taken_by = Some("another path of `state.jsonMembers`");
+                }
+            }
+            for file in &state.files {
+                if is_live(&self.spec_path(&file.live)?) {
+                    taken_by = Some("`state.files`");
+                }
+            }
+            for dir in &state.directories {
+                if is_inside(&live, &self.spec_path(&dir.live)?) {
+                    taken_by = Some("a folder of `state.directories`");
+                }
+            }
+            for cache in &state.caches {
+                if self.path(cache).is_ok_and(|cache| is_inside(&live, &cache)) {
+                    taken_by = Some("a folder of `state.caches`");
+                }
+            }
+            if let Some(taken_by) = taken_by {
+                return Err(format!(
+                    "Refused to touch {}: {taken_by} takes it too",
+                    live.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The candidate that exists, or the first one that resolves.
     ///
     /// Falling back to the first is what makes a file the launcher has not
@@ -423,11 +462,7 @@ fn session_names_itself(source: &IdentitySource) -> bool {
 fn add_clears_identity(profile: &OsProfile) -> bool {
     let source = &profile.identity.source;
     match source.session_file() {
-        Some(path) => profile
-            .state
-            .files
-            .iter()
-            .any(|item| item.clear_on_setup && item.live == *path),
+        Some(_) => profile.state.identity_items(source).any(|cleared| cleared),
         None => session_names_itself(source),
     }
 }
@@ -450,6 +485,9 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
         .flat_map(|template| template.placeholders())
         .collect();
     for item in &profile.state.files {
+        placeholders.extend(item.live.placeholders());
+    }
+    for item in &profile.state.json_members {
         placeholders.extend(item.live.placeholders());
     }
     for item in &profile.state.directories {
@@ -650,7 +688,14 @@ impl PlatformService for DescriptorService {
 
     fn get_path(&self, app: AppCtx) -> Result<String, PlatformError> {
         let override_path = config_bridge::path_override(&app, &self.descriptor.id);
-        if !override_path.is_empty() {
+        // The path of a package is the one of today, whatever version was
+        // chosen by hand.
+        let packaged = self.profile().is_ok_and(|profile| {
+            profile.executable.as_ref().is_some_and(|executable| {
+                executable::package_of(executable, Path::new(&override_path)).is_some()
+            })
+        });
+        if !override_path.is_empty() && !packaged {
             return Ok(override_path);
         }
         self.resolve_executable(&app)

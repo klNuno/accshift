@@ -74,6 +74,30 @@ pub(in super::super) fn validate_segments(
     Ok(())
 }
 
+/// Refuses a path that is not one below the folder it is joined to.
+pub(super) fn validate_relative(
+    source: &str,
+    field: &str,
+    path: &str,
+    expected: &str,
+) -> Result<(), DescriptorError> {
+    let bad = path.trim().is_empty()
+        || path != path.trim()
+        || path.starts_with(['/', '\\'])
+        || path.contains(':')
+        || path
+            .split(['/', '\\'])
+            .any(|part| part == ".." || part.is_empty());
+    if bad {
+        return Err(DescriptorError::new(
+            source,
+            field,
+            format!("expected {expected}, found `{path}`"),
+        ));
+    }
+    validate_segments(source, field, path)
+}
+
 pub(super) fn validate_snapshot_name(
     source: &str,
     field: &str,
@@ -339,6 +363,24 @@ pub(super) fn validate_spec_in_file_roots(
         validate_under_file_roots(source, &at, template, roots, allow_root_itself)?;
     }
     Ok(())
+}
+
+/// Whether `path` is written as `folder` or as something in it.
+pub(super) fn may_hold(folder: &PathTemplate, path: &PathTemplate) -> bool {
+    let folder = normalise_template_text(folder.as_str());
+    normalise_template_text(path.as_str())
+        .strip_prefix(folder.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether two locations have a candidate in common.
+pub(super) fn may_be_one_file(one: &PathSpec, other: &PathSpec) -> bool {
+    one.candidates().iter().any(|a| {
+        other
+            .candidates()
+            .iter()
+            .any(|b| normalise_template_text(a.as_str()) == normalise_template_text(b.as_str()))
+    })
 }
 
 pub(super) fn validate_in_registry_roots(

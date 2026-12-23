@@ -747,3 +747,90 @@ fn an_id_read_from_a_file_travels_with_the_session() {
         );
     }
 }
+
+fn with_package(mutate: impl Fn(&mut serde_json::Value)) -> Result<Descriptor, DescriptorError> {
+    with_windows(|v| {
+        let profile = &mut v["os"]["windows"];
+        profile["executable"] = serde_json::json!({
+            "fileName": "Chat.exe",
+            "candidates": [{
+                "kind": "package",
+                "family": "Demo.Chat_0123456789abc",
+                "applicationId": "Chat",
+                "binary": "app/Chat.exe",
+            }],
+        });
+        mutate(profile);
+    })
+}
+
+#[test]
+fn a_package_names_its_family_its_application_and_a_binary_inside_it() {
+    with_package(|_| {}).unwrap();
+    for (field, value) in [
+        ("family", "Demo.Chat"),
+        ("family", "Demo Chat_0123456789abc"),
+        ("family", "Demo.Chat_1.0.0.0_x64__0123456789abc"),
+        ("applicationId", ""),
+        ("applicationId", "Chat\\..\\Other"),
+        ("binary", "../Chat.exe"),
+        ("binary", "C:/Chat.exe"),
+        ("binary", "app/Other.exe"),
+    ] {
+        let err = with_package(|p| p["executable"]["candidates"][0][field] = value.into());
+        assert_eq!(
+            err.unwrap_err().field,
+            format!("os.windows.executable.candidates[0].{field}"),
+            "{value}"
+        );
+    }
+    let err = with_package(|p| p["executable"]["candidates"][0]["famly"] = "x".into()).unwrap_err();
+    assert!(err.problem.contains("unknown field `famly`"), "{err}");
+}
+
+#[test]
+fn a_packaged_app_takes_no_arguments() {
+    let err = with_package(|p| p["launch"] = serde_json::json!({ "args": ["--x"] })).unwrap_err();
+    assert_eq!(err.field, "os.windows.launch.args");
+}
+
+#[test]
+fn closing_inside_the_install_folder_needs_a_launcher_to_look_for() {
+    let err = with_windows(|v| {
+        let profile = &mut v["os"]["windows"];
+        profile["close"] = serde_json::json!({
+            "processes": ["Demo.exe"], "insideInstallDir": ["demo.exe"],
+        });
+        profile["detect"] = serde_json::json!({ "pathExists": ["${LOCALAPPDATA}/Demo"] });
+        let profile = profile.as_object_mut().unwrap();
+        profile.remove("executable");
+        profile.remove("launch");
+    })
+    .unwrap_err();
+    assert_eq!(err.field, "os.windows.executable");
+
+    let err = with_windows(|v| {
+        v["os"]["windows"]["close"] = serde_json::json!({
+            "processes": ["Demo.exe"], "insideInstallDir": ["Demo.exe", "Other.exe"],
+        });
+    })
+    .unwrap_err();
+    assert_eq!(err.field, "os.windows.close.insideInstallDir[1]");
+}
+
+#[test]
+fn a_linux_launcher_is_not_told_by_its_folder() {
+    let err = with_windows(|v| {
+        let mut profile = v["os"]["windows"].take();
+        profile["roots"] = serde_json::json!({ "files": ["${HOME}/.demo"] });
+        profile["executable"]["candidates"][0]["template"] = "${HOME}/demo/demo".into();
+        profile["identity"]["source"] = serde_json::json!({
+            "kind": "jsonFile", "path": "${HOME}/.demo/session.json", "key": "id",
+        });
+        profile["state"]["files"][0]["live"] = "${HOME}/.demo/session.json".into();
+        profile["close"]["insideInstallDir"] = serde_json::json!(["Demo.exe"]);
+        v["os"] = serde_json::json!({ "linux": profile });
+    })
+    .unwrap_err();
+    assert_eq!(err.field, "os.linux.close.insideInstallDir", "{err}");
+}
