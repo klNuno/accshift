@@ -226,7 +226,7 @@ so the project can see a multi-year trend without keeping any raw event. Those
 totals contain no identifier of any kind: every value is a count, or a country,
 version or platform label, summed over a whole month. The script that does it is
 [`scripts/monthly-stats-snapshot.sh`](../scripts/monthly-stats-snapshot.sh), and
-the five queries it runs are the whole of what is kept long term.
+the six queries it runs are the whole of what is kept long term.
 
 ## Your controls
 
