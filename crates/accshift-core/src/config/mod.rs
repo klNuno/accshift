@@ -288,10 +288,15 @@ pub struct TelemetryConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub install_id: String,
     /// Install identifiers whose server-side Mode B data still needs to be
-    /// deleted. Kept locally until `/forget` succeeds so an offline opt-out is
-    /// both immediate and retryable.
+    /// deleted. Kept locally until `/forget` deleted it, so an offline opt-out
+    /// is both immediate and retryable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_forget_install_ids: Vec<String>,
+    /// When the server first answered that it knows nobody by a pending id
+    /// (Unix ms). Beside the list and not in it: 2.0.3 reads the list as
+    /// plain strings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub forget_not_found_at: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub anonymous_id: String,
     #[serde(default)]
@@ -313,6 +318,7 @@ impl Default for TelemetryConfig {
             mode_b_enabled: false,
             install_id: String::new(),
             pending_forget_install_ids: Vec::new(),
+            forget_not_found_at: BTreeMap::new(),
             anonymous_id: String::new(),
             onboarding_completed: false,
             first_run_reported: false,

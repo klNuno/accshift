@@ -65,7 +65,7 @@ pub enum Event {
     AccountsSnapshot { platform: String, count: u64 },
     /// Snapshot of the non-identifying app settings, once per launch.
     ///
-    /// Mode B only. Each field is low-entropy on its own, but nine of them
+    /// Mode B only. Each field is low-entropy on its own, but eight of them
     /// together are a weak fingerprint, and Mode A exists precisely so that
     /// two events cannot be tied to the same installation across days.
     ///

@@ -6,6 +6,7 @@
 mod dispatch;
 
 use accshift_app::real::{RealBackend, UI_DETAILS_MAX_BYTES, UI_LOG_CAP};
+use accshift_app::storage::{persist, ClientStorage, SAVE_DEBOUNCE};
 use accshift_app::types::CustomTheme;
 use accshift_app::{Backend, BackendError};
 use accshift_core::pin::{hash_pin_code, PIN_LOCKED_MESSAGE};
@@ -15,6 +16,7 @@ use dispatch::dispatch;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// A context on a scratch folder, removed on drop.
 struct Scratch {
@@ -437,6 +439,85 @@ fn the_pin_session_locks_unlocks_and_guards_the_settings_store() {
     let next = RealBackend::with_context(scratch.clone());
     assert!(next.pin_session().ensure_unlocked(next.context()).is_err());
     assert_eq!(next.pin_unlock("4321").unwrap().status, "unlocked");
+}
+
+// ---------------------------------------------------------------- writes during a switch
+
+/// Holds the operation lock for `held_for`, as a switch does while its
+/// launcher closes. Returns once the lock is held.
+fn switch_holding_the_lock(
+    scratch: &Arc<Scratch>,
+    held_for: Duration,
+) -> std::thread::JoinHandle<()> {
+    let ctx = scratch.clone();
+    let (held, wait) = std::sync::mpsc::channel();
+    let switch = std::thread::spawn(move || {
+        let _guard =
+            accshift_core::lock::acquire_exclusive(&*ctx, Duration::from_millis(500)).unwrap();
+        held.send(()).unwrap();
+        std::thread::sleep(held_for);
+    });
+    wait.recv().unwrap();
+    switch
+}
+
+/// A folder edit made while a switch keeps the lock for `held_for`, its
+/// write run and reported as the app does. Returns what that write
+/// answered and the folders on disk once every write owed is done.
+fn edit_during_a_switch(tag: &str, held_for: Duration) -> (bool, Value) {
+    let (scratch, real) = backend(tag);
+    let mut storage = ClientStorage::from_snapshot(real.load_client_storage_snapshot().unwrap());
+    let switch = switch_holding_the_lock(&scratch, held_for);
+
+    storage.set(STORE_FOLDERS, json!({ "typed": "during the switch" }));
+    let due = storage.take_due_saves(Instant::now() + SAVE_DEBOUNCE * 2);
+    assert_eq!(due.len(), 1);
+    let result = persist(&real, &due[0]);
+    storage.finish_save(due[0].store_id, &result);
+    switch.join().unwrap();
+
+    while let Some(at) = storage.next_save_due() {
+        for save in storage.take_due_saves(at) {
+            let result = persist(&real, &save);
+            storage.finish_save(save.store_id, &result);
+        }
+    }
+    let on_disk = real.load_client_storage_snapshot().unwrap().stores[STORE_FOLDERS].clone();
+    (result.is_ok(), on_disk)
+}
+
+#[test]
+fn an_edit_during_a_short_switch_reaches_the_disk_at_once() {
+    let (written, on_disk) = edit_during_a_switch("short-switch", Duration::from_millis(300));
+    assert!(written);
+    assert_eq!(on_disk, json!({ "typed": "during the switch" }));
+}
+
+#[test]
+fn an_edit_during_a_long_switch_reaches_the_disk_after_it() {
+    // Regression: a switch longer than the lock budget of a store write (a
+    // launcher slow to close) failed that write, and it was never tried
+    // again.
+    let (written, on_disk) = edit_during_a_switch("long-switch", Duration::from_millis(3500));
+    assert!(!written, "the switch did not outlast the write");
+    assert_eq!(
+        on_disk,
+        json!({ "typed": "during the switch" }),
+        "the edit never reached the disk"
+    );
+}
+
+#[test]
+fn a_write_refused_by_a_running_switch_says_so() {
+    let (scratch, real) = backend("contended");
+    let switch = switch_holding_the_lock(&scratch, Duration::from_millis(2500));
+    let error = real
+        .save_client_storage_store(STORE_FOLDERS, &json!({}))
+        .unwrap_err();
+    assert!(error.is_lock_contended(), "{error}");
+    assert!(!error.is_pin_locked());
+    assert!(!BackendError::new("disk full").is_lock_contended());
+    switch.join().unwrap();
 }
 
 // ---------------------------------------------------------------- logs and URLs

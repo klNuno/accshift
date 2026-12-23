@@ -33,7 +33,7 @@ pub use self::install::{
 };
 pub use self::setup::{begin_account_setup, cancel_account_setup, get_account_setup_status};
 
-use accounts::{CopyableGame, SteamAccount};
+use accounts::{CopyableGame, GameSettingsCopy, SteamAccount};
 use bans::BanInfo;
 use profile::ProfileInfo;
 use serde::Serialize;
@@ -375,12 +375,25 @@ pub fn copy_game_settings(
     from_steam_id: String,
     to_steam_id: String,
     app_id: String,
-) -> Result<(), PlatformError> {
+) -> Result<GameSettingsCopy, PlatformError> {
     validate_steam_id(&from_steam_id)?;
     validate_steam_id(&to_steam_id)?;
     let steam_path = resolve_steam_path(&app_handle)?;
-    accounts::copy_game_settings(&steam_path, &from_steam_id, &to_steam_id, &app_id)
-        .map_err(|e| log_platform_failure(&app_handle, "steam.copy_game_settings", e.into()))
+    let result =
+        accounts::copy_game_settings(&steam_path, &from_steam_id, &to_steam_id, &app_id)
+            .map_err(|e| log_platform_failure(&app_handle, "steam.copy_game_settings", e.into()))?;
+    if let Some(error) = &result.error {
+        log_platform_error(
+            &app_handle,
+            "steam.copy_game_settings",
+            &format!(
+                "Copied {} of {} settings files",
+                result.copied, result.total
+            ),
+            error,
+        );
+    }
+    Ok(result)
 }
 
 pub fn get_copyable_games(

@@ -72,7 +72,7 @@ MONTH=$(date -u -d "last month" +%Y-%m) || die "date arithmetic failed"
 WINDOW="timestamp >= toStartOfMonth(now() - INTERVAL 1 MONTH) AND timestamp < toStartOfMonth(now())"
 
 # Runs one HogQL query, echoes the raw `results` array.
-# PostHog throttles HogQL to 120/hour across the whole team; five a month is
+# PostHog throttles HogQL to 120/hour across the whole team; six a month is
 # nothing, but a failure here still must not abort the whole run silently.
 query() {
   body=$(jq -n --arg q "$1" --arg n "$2" '{query:{kind:"HogQLQuery",query:$q},name:$n}')
@@ -87,16 +87,23 @@ query() {
   }
 }
 
-totals=$(query "SELECT count(DISTINCT distinct_id), count() FROM events WHERE ${WINDOW}" \
-  "${NAME}-totals") || die "totals query failed"
+# Installations are counted on `ping` alone. It is the only anonymous event
+# whose distinct_id is stable: on the others it changes every day, so one person
+# over twenty days would count as twenty. The CLI sends no ping: an installation
+# only ever used from the command line is not counted.
+installs=$(query "SELECT count(DISTINCT distinct_id) FROM events WHERE event = 'ping' AND ${WINDOW}" \
+  "${NAME}-installs") || die "installs query failed"
 
-dau=$(query "SELECT round(avg(d), 1) FROM (SELECT toDate(timestamp) AS day, count(DISTINCT distinct_id) AS d FROM events WHERE ${WINDOW} GROUP BY day)" \
+total=$(query "SELECT count() FROM events WHERE ${WINDOW}" \
+  "${NAME}-total") || die "total query failed"
+
+dau=$(query "SELECT round(avg(d), 1) FROM (SELECT toDate(timestamp) AS day, count(DISTINCT distinct_id) AS d FROM events WHERE event = 'ping' AND ${WINDOW} GROUP BY day)" \
   "${NAME}-dau") || die "dau query failed"
 
-countries=$(query "SELECT properties.country, count(DISTINCT distinct_id) AS n FROM events WHERE ${WINDOW} GROUP BY properties.country ORDER BY n DESC LIMIT 30" \
+countries=$(query "SELECT properties.country, count(DISTINCT distinct_id) AS n FROM events WHERE event = 'ping' AND ${WINDOW} GROUP BY properties.country ORDER BY n DESC LIMIT 30" \
   "${NAME}-countries") || die "countries query failed"
 
-versions=$(query "SELECT properties.app_version, count(DISTINCT distinct_id) AS n FROM events WHERE ${WINDOW} GROUP BY properties.app_version ORDER BY n DESC LIMIT 30" \
+versions=$(query "SELECT properties.app_version, count(DISTINCT distinct_id) AS n FROM events WHERE event = 'ping' AND ${WINDOW} GROUP BY properties.app_version ORDER BY n DESC LIMIT 30" \
   "${NAME}-versions") || die "versions query failed"
 
 platforms=$(query "SELECT properties.platform, count() AS n FROM events WHERE event = 'platform_switch' AND ${WINDOW} GROUP BY properties.platform ORDER BY n DESC LIMIT 30" \
@@ -105,7 +112,8 @@ platforms=$(query "SELECT properties.platform, count() AS n FROM events WHERE ev
 # `pairs` turns [[label, n], ...] into {label: n}, dropping empty labels so a
 # missing property does not create a "" bucket.
 line=$(jq -cn \
-  --argjson totals "$totals" \
+  --argjson installs "$installs" \
+  --argjson total "$total" \
   --argjson dau "$dau" \
   --argjson countries "$countries" \
   --argjson versions "$versions" \
@@ -114,8 +122,8 @@ line=$(jq -cn \
   def pairs: map(select(.[0] != null and .[0] != "")) | map({key: (.[0]|tostring), value: .[1]}) | from_entries;
   {
     month: $month,
-    unique_installs: ($totals[0][0] // 0),
-    events_total:    ($totals[0][1] // 0),
+    unique_installs: ($installs[0][0] // 0),
+    events_total:    ($total[0][0] // 0),
     dau_avg:         ($dau[0][0] // 0),
     countries: ($countries | pairs),
     versions:  ($versions  | pairs),

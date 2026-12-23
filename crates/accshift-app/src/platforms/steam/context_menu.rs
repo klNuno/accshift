@@ -264,6 +264,14 @@ pub fn copyable_games_submenu(
     to_steam_id: &str,
     games: &[CopyableGame],
 ) -> Vec<MenuAction> {
+    if games.is_empty() {
+        return vec![MenuAction::item(
+            format!("steam.copy.settings.{from_steam_id}.empty"),
+            None,
+            Text::key("bulkEdit.noConfigs"),
+            MenuCommand::Close,
+        )];
+    }
     games
         .iter()
         .map(|game| {

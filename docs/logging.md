@@ -195,7 +195,9 @@ UUIDs and PUUIDs, and SteamID64s (17 digits starting with `7656119`, written
 as `<steamid>`). It rewrites the account name in `C:\Users\<name>`,
 `/home/<name>` and `/Users/<name>` paths to `<user>`, whoever the account is,
 so another account's home or a moved `HOME` is covered too. `/Users/Shared`
-stays readable.
+stays readable. In an `http(s)` URL it replaces the credentials before the host
+with `<userinfo>` and the whole query with `<query>`; the host and the path
+stay.
 
 A log record never contains a token, a password, a cookie, the contents of a
 `.maFile`, or a path still carrying an unredacted system user name. Identifiers

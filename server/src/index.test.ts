@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import clientSource from "../../crates/accshift-core/src/telemetry/client.rs?raw";
 import eventsSource from "../../crates/accshift-core/src/telemetry/events.rs?raw";
 import platformsSource from "../../crates/accshift-core/src/platforms/mod.rs?raw";
+import wranglerConfig from "../wrangler.toml?raw";
 import worker, {
   ANIMATION_MODES,
   buildBatch,
@@ -338,6 +339,83 @@ describe("buildBatch", () => {
     expect(batch[1]!.timestamp).toBe("2026-01-15T09:59:47Z");
   });
 
+  it("gives an anonymous ping nothing that dates or details its launch", () => {
+    // `ping` and `app_launched` leave in the same batch, seconds apart. The
+    // ping keeps one identifier for ever, so whatever it shares with the usage
+    // events would tie the hash of each day to it.
+    const context = {
+      app_version: "1.2.3",
+      os_version: "Windows 11 Pro 26200",
+      os: "windows",
+      arch: "x86_64",
+      surface: "gui",
+      locale: "fr-FR",
+    };
+    const batch = buildBatch(
+      "A",
+      [
+        { ...context, name: "app_launched", client_ts: "2026-01-15T09:59:01Z", duration_ms: 420 },
+        { ...context, name: "ping", client_ts: "2026-01-15T09:59:21Z", dropped_events: 3 },
+      ],
+      IDS,
+      "FR",
+      TS,
+    );
+    const [launchItem, pingItem] = batch;
+
+    expect(pingItem!.timestamp).toBe("2026-01-15T00:00:00Z");
+    expect(pingItem!.properties).toEqual({
+      distinct_id: "stable-ping-hash",
+      $process_person_profile: false,
+      $ip: "0.0.0.0",
+      $geoip_disable: true,
+      telemetry_mode: "A",
+      country: "FR",
+      app_version: "1.2.3",
+      os: "windows",
+      arch: "x86_64",
+      surface: "gui",
+      dropped_events: 3,
+    });
+
+    // Usage events keep their detail: their identifier lasts one day.
+    expect(launchItem!.timestamp).toBe("2026-01-15T09:59:01Z");
+    expect(launchItem!.properties.os_version).toBe("Windows 11 Pro 26200");
+    expect(launchItem!.properties.locale).toBe("fr-FR");
+  });
+
+  it("rounds an anonymous ping to the day without a usable client clock too", () => {
+    const [item] = buildBatch("A", [ping], IDS, "FR", TS);
+
+    expect(item!.timestamp).toBe("2026-01-15T00:00:00Z");
+  });
+
+  it("gives an anonymous ping a random event id, not a time-ordered one", () => {
+    // Without a uuid of our own the event id is minted at ingestion, in the
+    // order of the batch, next to the ids of the usage events beside it.
+    const uuids = [1, 2].map(() => buildBatch("A", [launch, ping], IDS, "FR", TS)[1]!.uuid);
+
+    for (const uuid of uuids) {
+      expect(uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    }
+    expect(uuids[0]).not.toBe(uuids[1]);
+  });
+
+  it("keeps the instant and the detail of a Mode B ping", () => {
+    const ids = { eventIdentifier: "install-uuid", pingIdentifier: "install-uuid" };
+    const [item] = buildBatch(
+      "B",
+      [{ ...ping, locale: "fr-FR", client_ts: "2026-01-15T09:59:21Z" }],
+      ids,
+      "FR",
+      TS,
+    );
+
+    expect(item!.timestamp).toBe("2026-01-15T09:59:21Z");
+    expect(item!.properties.os_version).toBe("Windows 11");
+    expect(item!.properties.locale).toBe("fr-FR");
+  });
+
   it("falls back to arrival time when the client clock is unusable", () => {
     const batch = buildBatch(
       "A",
@@ -408,6 +486,30 @@ describe("maskIp", () => {
   it("never returns an address for an empty or unparseable input", () => {
     expect(maskIp("")).toBe("unknown");
     expect(maskIp("not-an-ip")).toBe("unknown");
+  });
+});
+
+describe("wrangler.toml", () => {
+  /** The `key = value` lines of one TOML table, comments removed. */
+  function table(name: string): Record<string, string> {
+    const lines = wranglerConfig.split(/\r?\n/);
+    const start = lines.indexOf(`[${name}]`);
+    if (start < 0) return {};
+    const end = lines.findIndex((line, i) => i > start && line.startsWith("["));
+    const pairs = lines
+      .slice(start + 1, end < 0 ? undefined : end)
+      .map((line) => line.replace(/#.*$/, "").split("="))
+      .filter((pair) => pair.length === 2)
+      .map(([key, value]) => [key!.trim(), value!.trim()] as const);
+    return Object.fromEntries(pairs);
+  }
+
+  it("logs errors without the request headers, which carry the client IP", () => {
+    expect(table("observability.logs")).toEqual({ enabled: "true", invocation_logs: "false" });
+    // The switch above the logs also covers what Cloudflare adds later
+    // (traces), so nothing but the logs is turned on.
+    expect(table("observability")).toEqual({});
+    expect(table("observability.traces")).toEqual({});
   });
 });
 
@@ -545,7 +647,7 @@ describe("buildBatch field validation", () => {
       "A",
       [
         {
-          name: "ping",
+          name: "app_launched",
           app_version: "1.0.4",
           os_version: "Windows 11 Pro 10.0.26200",
           locale: "pt-BR",

@@ -330,6 +330,9 @@ fn a_write_that_fails_before_the_restore_cancels_it() {
         "{}",
         app.backup.card.notice
     );
+    // Only the restore is given up: the note is still owed to disk.
+    assert_eq!(mock.seen(SAVE), 1);
+    assert!(app.booted().unwrap().stores.storage().has_unsaved());
 }
 
 #[test]
@@ -352,7 +355,8 @@ fn a_save_job_that_dies_cancels_the_restore_and_frees_its_store() {
     pump_until(&mut app, &ctx, |a| !a.backup.holds_writes());
     assert_eq!(mock.seen("backup_restore"), 0);
     assert!(app.backup.card.error, "{}", app.backup.card.notice);
-    assert!(!app.booted().unwrap().stores.storage().has_unsaved());
+    let stores = &mut app.booted.as_mut().unwrap().stores;
+    assert_eq!(stores.take_all_saves().len(), 1, "the note is not written");
 }
 
 #[test]
