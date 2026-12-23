@@ -99,7 +99,8 @@ type Way = (&'static str, fn(&mut AppModel));
 /// Every one of them, the running game unknown to it.
 const SWITCHES: [Way; 6] = [
     ("card", |app| {
-        assert!(app.switch_loaded_account(OTHER));
+        let start = app.switch_loaded_account(&Context::default(), OTHER);
+        assert_eq!(start, SwitchStart::Started);
     }),
     ("palette", |app| {
         let account = loaded(app, OTHER);
@@ -272,7 +273,8 @@ fn a_no_leaves_the_game_and_the_account_alone() {
     let (mut app, mock) = app(&ctx);
     let before = signed_in(&mock);
     mock.run_steam_game(GAME);
-    assert!(app.switch_loaded_account(OTHER));
+    let start = app.switch_loaded_account(&ctx, OTHER);
+    assert_eq!(start, SwitchStart::Started);
     wait(&mut app, &ctx, idle);
     answer(&mut app, &ctx, DialogEvent::Cancel);
     wait(&mut app, &ctx, idle);
@@ -287,7 +289,8 @@ fn a_game_that_cannot_be_asked_about_is_reported_and_kept() {
     let (mut app, mock) = app(&ctx);
     let before = signed_in(&mock);
     mock.run_steam_game(GAME);
-    assert!(app.switch_loaded_account(OTHER));
+    let start = app.switch_loaded_account(&ctx, OTHER);
+    assert_eq!(start, SwitchStart::Started);
     // Another tab shows by the time Steam answers.
     app.apply_one(&ctx, Action::TabChange("riot".into()));
     wait(&mut app, &ctx, idle);

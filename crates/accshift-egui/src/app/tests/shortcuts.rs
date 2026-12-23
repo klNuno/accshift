@@ -732,7 +732,8 @@ fn a_riot_reconnect_during_another_switch_says_who_is_busy() {
             };
             app.apply_effects(&ctx, vec![AppEffect::RunPlatformTask(task)]);
         } else {
-            assert!(app.switch_loaded_account(STEAM_OTHER));
+            let start = app.switch_loaded_account(&ctx, STEAM_OTHER);
+            assert_eq!(start, SwitchStart::Started);
         }
         app.apply_one(&ctx, Action::TabChange("riot".into()));
         assert!(pump_until(&mut app, &ctx, |a| {
