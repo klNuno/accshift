@@ -59,7 +59,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -402,7 +403,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": true,
         "expandedFolders": false
@@ -646,7 +648,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -740,7 +743,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -931,7 +935,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -994,7 +999,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1057,7 +1063,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1118,7 +1125,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1181,7 +1189,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1255,7 +1264,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": true,
         "expandedFolders": false
@@ -1359,7 +1369,8 @@
           "jagex": true,
           "discord": false,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": true
@@ -1423,7 +1434,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1487,7 +1499,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1551,7 +1564,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1620,7 +1634,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1694,7 +1709,8 @@
           "jagex": true,
           "discord": true,
           "ea": true,
-          "rockstar": true
+          "rockstar": true,
+          "claude": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false

@@ -30,7 +30,7 @@ use RuntimeOs::{Linux, Macos, Windows};
 
 /// `PLATFORM_CHROME` in declaration order (the tab order), with the name and
 /// systems the shipped descriptor gives for the five platforms that have one.
-const SHIPPED: [(&str, &str, u32, &[RuntimeOs], bool); 11] = [
+const SHIPPED: [(&str, &str, u32, &[RuntimeOs], bool); 12] = [
     ("steam", "Steam", 0x2563eb, &[Windows, Linux, Macos], true),
     ("riot", "Riot Games", 0xef4444, &[Windows], false),
     (
@@ -54,6 +54,7 @@ const SHIPPED: [(&str, &str, u32, &[RuntimeOs], bool); 11] = [
         &[Windows],
         false,
     ),
+    ("claude", "Claude", 0xd97757, &[Windows], false),
 ];
 
 /// The shipped platforms, in tab order.
@@ -210,7 +211,7 @@ mod tests {
             serde_json::json!({ "id": "foo", "name": "Foo", "os": { "linux": {} } }),
             serde_json::json!({ "id": "steam", "name": "Not Steam" }),
         ]);
-        assert_eq!(defs.len(), 12);
+        assert_eq!(defs.len(), 13);
         let foo = defs.last().unwrap();
         assert_eq!(foo.name, "Foo");
         assert_eq!(foo.supported_os, vec![Linux]);

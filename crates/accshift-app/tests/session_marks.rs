@@ -265,6 +265,7 @@ fn platforms_without_session_sources_ask_nothing() {
         "roblox",
         "ea",
         "rockstar",
+        "claude",
     ] {
         let adapter = PlatformAdapter::shipped(platform).expect(platform);
         assert!(!adapter.has_session_marks(), "{platform}");

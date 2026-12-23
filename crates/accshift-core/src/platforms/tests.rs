@@ -225,6 +225,7 @@ fn require_service_returns_ok_for_known_platforms() {
         "discord",
         "ea",
         "rockstar",
+        "claude",
     ];
     #[cfg(not(windows))]
     let platforms: &[&str] = &["steam"];

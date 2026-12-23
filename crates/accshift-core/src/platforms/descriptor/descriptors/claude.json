@@ -1,0 +1,306 @@
+{
+  "id": "claude",
+  "schemaVersion": 1,
+  "name": "Claude",
+  "shortName": "Claude",
+  "os": {
+    "windows": {
+      "roots": {
+        "files": [
+          "${APPDATA}/Claude"
+        ]
+      },
+      "detect": {
+        "executableResolves": true
+      },
+      "executable": {
+        "fileName": "claude.exe",
+        "candidates": [
+          {
+            "kind": "path",
+            "template": "${LOCALAPPDATA}/AnthropicClaude/claude.exe"
+          },
+          {
+            "kind": "uninstallEntry",
+            "displayName": "Claude"
+          }
+        ]
+      },
+      "identity": {
+        "source": {
+          "kind": "jsonFile",
+          "path": "${APPDATA}/Claude/config.json",
+          "key": "lastKnownAccountUuid"
+        },
+        "format": {
+          "charset": "uuid",
+          "maxLength": 36,
+          "minLength": 36,
+          "lowercase": true
+        },
+        "current": "identity"
+      },
+      "state": {
+        "jsonMembers": [
+          {
+            "live": "${APPDATA}/Claude/config.json",
+            "snapshot": "direct-tokens.json",
+            "members": [
+              "oauth:tokenCacheV2",
+              "oauth:tokenCache"
+            ],
+            "snapshotMarker": true,
+            "clearOnSetup": true
+          },
+          {
+            "live": "${APPDATA}/Claude/config.json",
+            "snapshot": "direct-account.json",
+            "members": [
+              "lastKnownAccountUuid",
+              "lastActiveOrgUuid"
+            ],
+            "clearOnSetup": true
+          }
+        ],
+        "files": [
+          {
+            "live": "${APPDATA}/Claude/Network/Cookies",
+            "snapshot": "direct-cookies",
+            "clearOnSetup": true
+          },
+          {
+            "live": "${APPDATA}/Claude/Network/Cookies-journal",
+            "snapshot": "direct-cookies-journal",
+            "clearOnSetup": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "jsonValue",
+                "path": "${APPDATA}/Claude/config.json",
+                "key": "oauth:tokenCacheV2"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${APPDATA}/Claude/config.json",
+                "key": "oauth:tokenCache"
+              }
+            ]
+          }
+        ]
+      },
+      "close": {
+        "processes": [
+          "claude.exe"
+        ],
+        "insideInstallDir": [
+          "claude.exe"
+        ],
+        "timeoutMs": 8000,
+        "settleMs": 1000,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "newIdentity"
+          },
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "jsonValue",
+                "path": "${APPDATA}/Claude/config.json",
+                "key": "oauth:tokenCacheV2"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${APPDATA}/Claude/config.json",
+                "key": "oauth:tokenCache"
+              }
+            ]
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "identityPresent"
+          },
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "jsonValue",
+                "path": "${APPDATA}/Claude/config.json",
+                "key": "oauth:tokenCacheV2"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${APPDATA}/Claude/config.json",
+                "key": "oauth:tokenCache"
+              }
+            ]
+          },
+          {
+            "kind": "pathNonEmpty",
+            "path": "${APPDATA}/Claude/Network/Cookies"
+          }
+        ],
+        "displayNameFromId": true,
+        "adoptSignedIn": true,
+        "missingSnapshotHint": "Sign in to this account once first."
+      },
+      "successor": {
+        "roots": {
+          "files": [
+            "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc"
+          ]
+        },
+        "detect": {
+          "executableResolves": true
+        },
+        "executable": {
+          "fileName": "Claude.exe",
+          "candidates": [
+            {
+              "kind": "package",
+              "family": "Claude_pzs8sxrjxfjjc",
+              "applicationId": "Claude",
+              "binary": "app/Claude.exe"
+            }
+          ]
+        },
+        "identity": {
+          "source": {
+            "kind": "jsonFile",
+            "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+            "key": "lastKnownAccountUuid"
+          },
+          "format": {
+            "charset": "uuid",
+            "maxLength": 36,
+            "minLength": 36,
+            "lowercase": true
+          },
+          "current": "identity"
+        },
+        "state": {
+          "jsonMembers": [
+            {
+              "live": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+              "snapshot": "package-tokens.json",
+              "members": [
+                "oauth:tokenCacheV2",
+                "oauth:tokenCache"
+              ],
+              "snapshotMarker": true,
+              "clearOnSetup": true
+            },
+            {
+              "live": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+              "snapshot": "package-account.json",
+              "members": [
+                "lastKnownAccountUuid",
+                "lastActiveOrgUuid"
+              ],
+              "clearOnSetup": true
+            }
+          ],
+          "files": [
+            {
+              "live": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/Network/Cookies",
+              "snapshot": "package-cookies",
+              "clearOnSetup": true
+            },
+            {
+              "live": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/Network/Cookies-journal",
+              "snapshot": "package-cookies-journal",
+              "clearOnSetup": true
+            }
+          ],
+          "captureWhen": [
+            {
+              "kind": "anyOf",
+              "conditions": [
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+                  "key": "oauth:tokenCacheV2"
+                },
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+                  "key": "oauth:tokenCache"
+                }
+              ]
+            }
+          ]
+        },
+        "close": {
+          "processes": [
+            "Claude.exe"
+          ],
+          "insideInstallDir": [
+            "Claude.exe"
+          ],
+          "timeoutMs": 8000,
+          "settleMs": 1000,
+          "beforeCapture": true
+        },
+        "launch": {},
+        "setup": {
+          "trigger": [
+            {
+              "kind": "newIdentity"
+            },
+            {
+              "kind": "anyOf",
+              "conditions": [
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+                  "key": "oauth:tokenCacheV2"
+                },
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+                  "key": "oauth:tokenCache"
+                }
+              ]
+            }
+          ],
+          "confirm": [
+            {
+              "kind": "identityPresent"
+            },
+            {
+              "kind": "anyOf",
+              "conditions": [
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+                  "key": "oauth:tokenCacheV2"
+                },
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+                  "key": "oauth:tokenCache"
+                }
+              ]
+            },
+            {
+              "kind": "pathNonEmpty",
+              "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/Network/Cookies"
+            }
+          ],
+          "displayNameFromId": true,
+          "adoptSignedIn": true,
+          "missingSnapshotHint": "Sign in to this account once first."
+        }
+      }
+    }
+  }
+}

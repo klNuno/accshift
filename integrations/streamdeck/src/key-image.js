@@ -17,6 +17,7 @@ const TILE_COLORS = {
   discord: "#5865f2",
   ea: "#ff4747",
   rockstar: "#b57a00",
+  claude: "#c6613f",
 };
 const DEFAULT_TILE = "#a855f7";
 

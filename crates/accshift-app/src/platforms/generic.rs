@@ -1,6 +1,6 @@
 //! Platforms driven entirely by the shared `platform_*` commands:
 //! `battle-net`, `ubisoft`, `epic`, `gog`, `jagex`, `discord`, `ea`,
-//! `rockstar`, and any platform from a user descriptor.
+//! `rockstar`, `claude`, and any platform from a user descriptor.
 //!
 //! What differs between them (account mapping, copy entries, the masked
 //! switch log id, the forget toast parameters) is a closed set,
@@ -89,6 +89,7 @@ impl GenericConfig {
             ),
             "ea" => Self::user("EA app"),
             "rockstar" => Self::user("Rockstar Games Launcher"),
+            "claude" => Self::user("Claude"),
             _ => return None,
         })
     }
