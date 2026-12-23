@@ -12,6 +12,9 @@ use serde_json::Value;
 
 impl RealBackend {
     pub(super) fn note_failure(&self, platform: &str, operation: &str, error: &PlatformError) {
+        if crate::backend::diagnostic_muted() {
+            return;
+        }
         let diagnostic = crate::backend::SupportDiagnostic::new(platform, operation, error.kind);
         *self.diagnostic.lock().unwrap_or_else(|e| e.into_inner()) = Some(diagnostic);
     }

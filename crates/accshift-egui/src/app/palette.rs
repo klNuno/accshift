@@ -117,7 +117,8 @@ impl AppModel {
             {
                 continue;
             }
-            let job = AccountLoading::load_platform_accounts(&self.jobs, &b.accounts.registry, &id);
+            let registry = &b.accounts.registry;
+            let job = AccountLoading::load_platform_accounts_quietly(&self.jobs, registry, &id);
             if let Some(job) = job {
                 b.accounts.palette_lists.loads.push((id, job));
             }

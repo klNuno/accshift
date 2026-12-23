@@ -49,6 +49,29 @@ impl SupportDiagnostic {
     }
 }
 
+thread_local! {
+    static DIAGNOSTIC_MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs a backend call nobody asked for: what fails in it on this thread does
+/// not replace [`Backend::support_diagnostic`].
+pub(crate) fn without_diagnostic<R>(run: impl FnOnce() -> R) -> R {
+    /// Unmutes on a panic too: the job threads outlive one.
+    struct Unmute;
+    impl Drop for Unmute {
+        fn drop(&mut self) {
+            DIAGNOSTIC_MUTED.set(false);
+        }
+    }
+    DIAGNOSTIC_MUTED.set(true);
+    let _unmute = Unmute;
+    run()
+}
+
+pub(crate) fn diagnostic_muted() -> bool {
+    DIAGNOSTIC_MUTED.get()
+}
+
 /// The logic layer the UI talks to. `Send + Sync` so one instance serves the
 /// whole job pool.
 pub trait Backend: Send + Sync {
