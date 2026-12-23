@@ -160,6 +160,38 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Ends a swap stopped between its two renames. Without a `dest`, the
+/// directory set aside is the only capture left: put it back.
+fn settle_swap(dest: &Path, aside: &Path) {
+    if !aside.exists() {
+        return;
+    }
+    if dest.exists() {
+        discard_dir(aside);
+    } else {
+        let _ = rename_with_retry(aside, dest);
+    }
+}
+
+/// Settle every capture directly under `root` that [`replace_dir_with`] did
+/// not live to finish.
+pub fn settle_interrupted_captures(root: &Path) -> Result<(), String> {
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let entries =
+        fs::read_dir(root).map_err(|e| format!("Could not read {}: {e}", root.display()))?;
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(account) = name.strip_suffix(CAPTURE_OLD_SUFFIX) {
+            settle_swap(&root.join(account), &path);
+        } else if name.ends_with(CAPTURE_TMP_SUFFIX) {
+            discard_dir(&path);
+        }
+    }
+    Ok(())
+}
+
 /// Replace the capture directory `dest` with whatever `stage` writes in the
 /// directory it is handed.
 ///
@@ -176,15 +208,7 @@ pub fn replace_dir_with(
     let staged = capture_sibling(dest, CAPTURE_TMP_SUFFIX);
     let aside = capture_sibling(dest, CAPTURE_OLD_SUFFIX);
     discard_dir(&staged);
-    if aside.exists() {
-        // A swap stopped between its two renames. Without a `dest`, the
-        // directory set aside is the only capture left: put it back.
-        if dest.exists() {
-            discard_dir(&aside);
-        } else {
-            let _ = rename_with_retry(&aside, dest);
-        }
-    }
+    settle_swap(dest, &aside);
 
     if let Err(error) = stage(&staged) {
         discard_dir(&staged);

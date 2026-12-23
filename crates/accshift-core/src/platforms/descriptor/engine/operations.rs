@@ -64,6 +64,7 @@ impl DescriptorService {
             // exits, so capturing it while it runs would store nothing.
             self.quit_and_wait(app, closed)?;
         }
+        self.settle_before(app, closed)?;
 
         // Snapshot the outgoing account first. Aborting here is the point:
         // going further would overwrite its live session with the target's.
@@ -162,6 +163,7 @@ impl DescriptorService {
         if close_first {
             self.quit_and_wait(app, closed)?;
         }
+        self.settle_before(app, closed)?;
 
         // Everything that already exists, so the flow can tell the account the
         // user is about to add from the ones that were there before.

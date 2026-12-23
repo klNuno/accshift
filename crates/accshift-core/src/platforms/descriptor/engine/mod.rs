@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -47,6 +47,7 @@ mod dry_run;
 mod executable;
 mod fs_probe;
 mod identity;
+mod journal;
 mod operations;
 mod reads;
 mod restore;
@@ -57,6 +58,7 @@ mod state_item;
 #[allow(unused_imports)]
 use self::fs_probe::*;
 #[allow(unused_imports)]
+use self::journal::*;
 use self::restore::*;
 
 /// Where a descriptor came from. Shipped descriptors are read-only; a user
@@ -128,6 +130,9 @@ struct TestProbes {
     /// Processes that refuse to close, as [`crate::os::quit_processes_and_wait`]
     /// reports them.
     stuck: std::sync::Mutex<Vec<crate::os::StuckProcess>>,
+    /// Panics before this step of a restore, which stops it with nothing
+    /// cleaned up, as a power cut would.
+    power_cut_at: std::sync::Mutex<Option<usize>>,
 }
 
 #[cfg(test)]

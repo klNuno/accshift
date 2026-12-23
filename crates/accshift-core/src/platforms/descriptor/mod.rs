@@ -83,6 +83,27 @@ pub fn not_remembered_ids(app: &dyn AppContext, platform_id: &str) -> Vec<String
         .unwrap_or_default()
 }
 
+/// Undoes every restore and every capture the last run did not live to finish.
+/// Returns what went wrong, for the log: the next operation on the platform
+/// tries again.
+pub fn settle_interrupted_operations(app: &dyn AppContext) -> Vec<String> {
+    // Read here rather than from the registry, which may not be filled yet.
+    let user: Vec<DescriptorService> = read_user(app)
+        .loaded
+        .into_iter()
+        .map(|(path, descriptor)| DescriptorService::new(descriptor, DescriptorOrigin::User(path)))
+        .collect();
+    services()
+        .iter()
+        .copied()
+        .chain(&user)
+        .filter_map(|service| {
+            let error = service.settle_at_startup(app).err()?;
+            Some(format!("{}: {error}", service.id()))
+        })
+        .collect()
+}
+
 /// Why each shipped descriptor that did not validate was dropped.
 fn embedded_rejections() -> &'static [String] {
     &embedded().1

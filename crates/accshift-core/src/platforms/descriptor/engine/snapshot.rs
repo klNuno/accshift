@@ -68,8 +68,9 @@ impl DescriptorService {
     /// Several files, folders and registry values are one credential set, so
     /// the restore runs in two phases. Everything is decrypted first, files
     /// and folders next to their live location and registry values into
-    /// memory. Only then is the live state swapped, each step journaled, and
-    /// a failed step undoes the ones before it.
+    /// memory. Only then is the live state swapped, and a failed step undoes
+    /// the ones before it. How to undo them is on disk before the first one,
+    /// for a process that dies halfway: see [`Self::undo_interrupted_restore`].
     ///
     /// An item the snapshot does not hold is one the capture dropped because
     /// the account had none. When the descriptor clears it at capture, the
@@ -82,33 +83,49 @@ impl DescriptorService {
         let runtime = self.runtime(app)?;
         let cache_dir = self.require_snapshot(app, &runtime, account_id)?;
 
-        let mut steps = Vec::new();
-        if let Err(error) = self.stage_restore(&runtime, &cache_dir, &mut steps) {
-            discard_staging(&steps);
-            return Err(error);
-        }
+        let mut journal = RestoreJournal::new(
+            &self.descriptor.id,
+            account_id,
+            self.staging_paths(&runtime)?,
+        );
+        self.write_journal(app, &journal)?;
+        let applied = self.apply_restore(app, &runtime, &cache_dir, &mut journal);
+        self.close_restore(app, journal, applied)
+    }
 
-        let mut journal = Vec::new();
-        for step in &steps {
-            if let Err(error) = apply_restore_step(step, &mut journal) {
-                let mut message = error;
-                for failure in roll_back(journal) {
-                    message.push_str("; could not undo: ");
-                    message.push_str(&failure);
-                }
-                discard_staging(&steps);
-                return Err(message);
-            }
+    /// Both phases. `journal` always says how to take back what was done.
+    fn apply_restore(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        cache_dir: &Path,
+        journal: &mut RestoreJournal,
+    ) -> Result<(), String> {
+        let mut steps = Vec::new();
+        self.stage_restore(runtime, cache_dir, &mut steps)?;
+        journal.steps = steps.iter().map(Undo::of).collect::<Result<_, _>>()?;
+        self.write_journal(app, journal)?;
+        for (index, (step, undo)) in steps.iter().zip(&journal.steps).enumerate() {
+            self.reach_restore_step(index);
+            apply_restore_step(step, undo)?;
         }
-        for undo in journal {
-            undo.forget_backup();
-        }
+        journal.done = true;
+        self.write_journal(app, journal)?;
+        self.reach_restore_step(steps.len());
         Ok(())
     }
 
+    /// Where a test cuts the power.
+    fn reach_restore_step(&self, _step: usize) {
+        #[cfg(test)]
+        {
+            let cut_at = *self.probes.power_cut_at.lock().unwrap();
+            assert_ne!(cut_at, Some(_step), "power cut");
+        }
+    }
+
     /// The first phase of a restore: decrypts everything, touches nothing
-    /// live. Each staged item is pushed as soon as it exists, so a failure
-    /// halfway can still clean up what came before it.
+    /// live.
     pub(super) fn stage_restore(
         &self,
         runtime: &Runtime<'_>,

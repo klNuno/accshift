@@ -6,6 +6,7 @@ use std::sync::Arc;
 mod adoption;
 mod captures;
 mod closing;
+mod interrupted;
 
 struct TempCtx {
     root: PathBuf,
