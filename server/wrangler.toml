@@ -86,7 +86,7 @@ simple = { limit = 1, period = 60 } # email throttle: 1/min per (endpoint, IP)
 # ── Observability ──
 # Only what the code prints (`console.error`) is kept. An invocation log is
 # written for every request and holds its headers, `cf-connecting-ip` included,
-# so it would store the address the documentation says is never stored.
+# so it would store the client address.
 # The logs have their own switch: `[observability] enabled` also covers what
 # Cloudflare adds beside them, request traces for one.
 [observability.logs]
