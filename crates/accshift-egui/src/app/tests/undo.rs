@@ -175,7 +175,7 @@ fn shows(app: &AppModel, id: &str) -> bool {
     let accounts = &app.booted().unwrap().accounts;
     let shown = accounts.navigation.account_items();
     let loaded = accounts.loading.loader.account(id).is_some();
-    assert_eq!(shown.contains(&ItemRef::account(id)), loaded, "{id}");
+    assert_eq!(shown.contains(&ItemRef::account(id)), loaded);
     loaded
 }
 
