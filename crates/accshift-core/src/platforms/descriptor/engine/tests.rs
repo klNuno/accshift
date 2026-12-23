@@ -3,6 +3,7 @@ use super::super::schema::RegistryHive;
 use super::*;
 use std::sync::Arc;
 
+mod adoption;
 mod captures;
 
 struct TempCtx {
@@ -1328,7 +1329,11 @@ fn hook_profile(live: &str) -> String {
             ]
           }},
           "close": {{ "processes": ["nothing-here.exe"], "beforeCapture": true }},
-          "setup": {{ "adoptSignedIn": true, "displayNameFromId": true }}
+          "setup": {{
+            "trigger": [{{ "kind": "newIdentity" }}],
+            "adoptSignedIn": true,
+            "displayNameFromId": true
+          }}
         "#
     )
 }
@@ -1446,13 +1451,8 @@ fn a_session_switched_inside_the_launcher_never_overwrites_the_marker_snapshot()
         .join("000003.log");
     let before = fs::read(&kept).unwrap();
 
-    // An account accshift does not track: nothing is captured at all.
+    // Tracked or not, the session is captured where it belongs.
     seed_store(&live, OTHER, None);
-    service.capture_current_account(&ctx).unwrap();
-    assert_eq!(fs::read(&kept).unwrap(), before);
-    assert!(!service.snapshot_root(&ctx, OTHER).unwrap().exists());
-
-    // A tracked one: the session is captured where it belongs.
     config_bridge::touch_account(&ctx, "discord", OTHER, 2).unwrap();
     service.capture_current_account(&ctx).unwrap();
     assert_eq!(fs::read(&kept).unwrap(), before);

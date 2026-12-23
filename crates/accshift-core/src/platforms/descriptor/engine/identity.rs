@@ -270,12 +270,17 @@ impl DescriptorService {
         ids
     }
 
+    /// Whether forgetting an account has to be remembered: it is still on
+    /// disk for discovery, or its live session names it and would be adopted
+    /// by the next switch.
+    pub(super) fn remembers_forgotten(&self) -> bool {
+        self.profile().is_ok_and(|profile| {
+            profile.identity.blocklist_on_forget || reads_untracked_sessions(profile)
+        })
+    }
+
     pub(super) fn blocked_ids(&self, cfg: &AppConfig) -> HashSet<String> {
-        if !self
-            .profile()
-            .map(|profile| profile.identity.blocklist_on_forget)
-            .unwrap_or(false)
-        {
+        if !self.remembers_forgotten() {
             return HashSet::new();
         }
         config_bridge::blocklist_in(cfg, &self.descriptor.id)
@@ -411,6 +416,69 @@ impl DescriptorService {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((0, None)),
             Err(_) => None,
         }
+    }
+
+    /// The listed account the live id belongs to: the one stored under it, or
+    /// one stored under an id we minted, before the engine could read any,
+    /// whose capture names the same id.
+    pub(super) fn tracked_account(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        cfg: &AppConfig,
+        live: &str,
+    ) -> Option<String> {
+        let stored: Vec<String> = config_bridge::accounts_in(cfg, &self.descriptor.id)
+            .iter()
+            .map(|account| self.normalise_id(&account.account_id))
+            .collect();
+        if stored.iter().any(|id| id == live) {
+            return Some(live.to_string());
+        }
+        stored.into_iter().find(|id| {
+            is_minted_id(id) && self.captured_identity(app, runtime, id).as_deref() == Some(live)
+        })
+    }
+
+    /// The id a native hook reads in the account's capture. The hook wants
+    /// files, so the store it reads is decrypted for the time of the read.
+    fn captured_identity(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+    ) -> Option<String> {
+        let IdentitySource::NativeHook { name, paths } = &runtime.profile.identity.source else {
+            return None;
+        };
+        let hook = hooks::hook(name)?;
+        let cache_dir = self.snapshot_root(app, account_id).ok()?;
+        let scratch = cache_dir.with_file_name(IDENTITY_SCRATCH_DIR);
+        let _ = fs::remove_dir_all(&scratch);
+        let mut resolved = BTreeMap::new();
+        for (key, template) in paths {
+            let Some(item) = runtime
+                .profile
+                .state
+                .directories
+                .iter()
+                .find(|item| item.live.candidates().contains(template))
+            else {
+                continue;
+            };
+            let copy = scratch.join(&item.snapshot);
+            let copied = snapshot_crypto::decrypted_copy_dir(
+                &cache_dir.join(&item.snapshot),
+                &copy,
+                DirCopyOptions::default(),
+            );
+            if copied.is_ok() {
+                resolved.insert(key.clone(), copy);
+            }
+        }
+        let found = hook.identity(&HookContext::new(resolved));
+        let _ = fs::remove_dir_all(&scratch);
+        found.map(|found| self.normalise_id(&found.id))
     }
 
     pub(super) fn snapshot_root(

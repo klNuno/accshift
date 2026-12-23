@@ -239,43 +239,49 @@ impl DescriptorService {
     }
 
     /// Records usage of the signed-in account and refreshes its snapshot
-    /// before the live session is replaced.
+    /// before the live session is replaced. An account the launcher names and
+    /// nobody tracks is added on the way.
     ///
     /// Returns `Err` when an account IS signed in but could not be captured,
     /// so the caller aborts before killing the launcher: proceeding would
     /// strand that account signed out with no backup.
     pub(super) fn capture_current_account(&self, app: &dyn AppContext) -> Result<(), String> {
-        let Some(current_id) = self.current_account_id(app) else {
-            return Ok(());
-        };
         if !self.capture_worth_running(app) {
             // Nothing live to capture: keeping the snapshot taken while the
             // account was signed in beats replacing it with an empty one.
             return Ok(());
         }
-        let Some(target) = self.capture_target(app, current_id) else {
+        let Some(target) = self.capture_target(app) else {
             return Ok(());
         };
         // Identity sources still name a forgotten account. Touching it would
         // put the row back and lift the block, then the snapshot write would
         // store the session the user just asked to drop.
-        if self.capture_blocked(app, &target) {
+        let cfg = config::load_config(app);
+        if self.blocked_ids(&cfg).contains(&target) {
+            return Ok(());
+        }
+        self.save_snapshot(app, &target)?;
+        let tracked = config_bridge::accounts_in(&cfg, &self.descriptor.id)
+            .iter()
+            .any(|account| self.normalise_id(&account.account_id) == target);
+        if !tracked && self.declares_snapshot_marker() && !self.snapshot_has_content(app, &target) {
+            // No session was there to keep: a row would restore nothing.
+            self.delete_snapshot(app, &target);
             return Ok(());
         }
         let _ = config_bridge::touch_account(app, &self.descriptor.id, &target, now_unix_ms());
-        self.save_snapshot(app, &target)
-    }
-
-    /// True when `account_id` is on the forget blocklist. A capture is a
-    /// refresh, not a way back in for an account the user removed. An
-    /// account that was never added is still adopted: skipping it would let
-    /// the switch replace its live session with no copy kept anywhere.
-    fn capture_blocked(&self, app: &dyn AppContext, account_id: &str) -> bool {
-        let cfg = config::load_config(app);
-        let id = self.normalise_id(account_id);
-        config_bridge::blocklist_in(&cfg, &self.descriptor.id)
-            .iter()
-            .any(|stored| self.normalise_id(stored) == id)
+        if !tracked {
+            let found = self
+                .runtime(app)
+                .ok()
+                .and_then(|runtime| self.read_identity_detail(&runtime))
+                .filter(|found| found.id == target);
+            if let Some(found) = found {
+                self.seed_label(app, &found);
+            }
+        }
+        Ok(())
     }
 
     /// Which account's snapshot the live session goes into, `None` to skip
@@ -285,47 +291,39 @@ impl DescriptorService {
     /// last put in place. When the launcher can also say who is signed in and
     /// names someone else, the user switched inside the launcher: capturing
     /// under the marker would overwrite that account's snapshot with another
-    /// account's session. The session goes to the account it belongs to when
-    /// that one is tracked, and nowhere otherwise.
-    pub(super) fn capture_target(&self, app: &dyn AppContext, marker: String) -> Option<String> {
-        let Ok(runtime) = self.runtime(app) else {
-            return Some(marker);
-        };
+    /// account's session. The session goes to the account it belongs to,
+    /// tracked or not: whatever comes next replaces it.
+    pub(super) fn capture_target(&self, app: &dyn AppContext) -> Option<String> {
+        let runtime = self.runtime(app).ok()?;
         let cfg = config::load_config(app);
-        let identity = &runtime.profile.identity;
-        if identity.current != CurrentSource::Config
-            || matches!(identity.source, IdentitySource::Synthetic)
-        {
-            return Some(marker);
+        let marker = self.current_from(&runtime, &cfg);
+        if !reads_untracked_sessions(runtime.profile) {
+            return marker;
         }
         let Some(live) = self.live_identity(&runtime, &cfg) else {
-            return Some(marker);
+            return marker;
         };
-        if live == marker {
-            return Some(marker);
+        if marker.as_ref() == Some(&live) {
+            return marker;
         }
-        let source = format!("{}.capture", self.descriptor.id);
-        let details = format!("marker={}; live={}", redact_id(&marker), redact_id(&live));
-        let tracked = config_bridge::accounts_in(&cfg, &self.descriptor.id)
-            .iter()
-            .any(|account| self.normalise_id(&account.account_id) == live);
-        if tracked {
-            log_platform_info(
-                app,
-                &source,
-                "Live session belongs to another tracked account, captured there",
-                details,
-            );
-            Some(live)
-        } else {
-            log_platform_info(
-                app,
-                &source,
-                "Live session belongs to an untracked account, capture skipped",
-                details,
-            );
-            None
+        let tracked = self.tracked_account(app, &runtime, &cfg, &live);
+        if tracked.is_some() && (marker.is_none() || marker == tracked) {
+            // Nobody recorded: a restore that failed may have left a mix of
+            // two accounts, which must not replace a good capture.
+            return marker;
         }
+        log_platform_info(
+            app,
+            &format!("{}.capture", self.descriptor.id),
+            "Live session belongs to another account, captured there",
+            format!(
+                "marker={}; live={}; tracked={}",
+                redact_id(marker.as_deref().unwrap_or_default()),
+                redact_id(&live),
+                tracked.is_some()
+            ),
+        );
+        Some(tracked.unwrap_or(live))
     }
 
     /// Whether the descriptor's own gate on capturing is satisfied.

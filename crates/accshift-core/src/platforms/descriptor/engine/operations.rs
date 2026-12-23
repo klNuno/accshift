@@ -174,15 +174,30 @@ impl DescriptorService {
             .filter(|id| !id.is_empty())
             .collect();
         let live = self.read_identity_detail(&runtime);
-        let mut known: HashSet<String> = self
-            .discovered_ids(&runtime, &config::load_config(app))
-            .into_iter()
-            .collect();
-        known.extend(live.as_ref().map(|found| found.id.clone()));
+        let cfg = config::load_config(app);
+        let mut known: HashSet<String> = self.discovered_ids(&runtime, &cfg).into_iter().collect();
+        // A hook reads the id off the session files cleared below, so a
+        // forgotten account that shows up again is one signed back in to.
+        let hooked = matches!(
+            runtime.profile.identity.source,
+            IdentitySource::NativeHook { .. }
+        );
+        let blocked = self.blocked_ids(&cfg);
+        known.extend(
+            live.as_ref()
+                .map(|found| found.id.clone())
+                .filter(|id| !(hooked && blocked.contains(id))),
+        );
         known.extend(stored.iter().cloned());
 
         if runtime.profile.setup.adopt_signed_in {
-            if let Some(status) = self.try_adopt(app, live, &stored, was_running)? {
+            let unknown = live.filter(|found| {
+                !blocked.contains(&found.id)
+                    && self
+                        .tracked_account(app, &runtime, &cfg, &found.id)
+                        .is_none()
+            });
+            if let Some(status) = self.try_adopt(app, unknown, was_running)? {
                 return Ok(BeginOutcome::Adopted(status));
             }
         }
@@ -219,28 +234,17 @@ impl DescriptorService {
     ///
     /// Without this, adding an account starts by wiping the one the user was
     /// already using, so their first account is signed out just to be listed.
-    /// Adopting is refused as soon as a current account is recorded: that
-    /// session already belongs to a tracked account, possibly under an id we
-    /// minted ourselves, and adopting would list it twice.
+    /// `unknown` is that session, once the caller has made sure it belongs to
+    /// no listed account: adopting one of those would list it twice.
     pub(super) fn try_adopt(
         &self,
         app: &dyn AppContext,
-        live: Option<HookIdentity>,
-        stored: &HashSet<String>,
+        unknown: Option<HookIdentity>,
         was_running: bool,
     ) -> Result<Option<SetupStatus>, String> {
-        if self
-            .current_account_id(app)
-            .is_some_and(|current| !current.is_empty())
-        {
-            return Ok(None);
-        }
-        let Some(found) = live else {
+        let Some(found) = unknown else {
             return Ok(None);
         };
-        if stored.contains(&found.id) {
-            return Ok(None);
-        }
 
         self.save_snapshot(app, &found.id)?;
         if self.declares_snapshot_marker() && !self.snapshot_has_content(app, &found.id) {
@@ -457,13 +461,9 @@ impl DescriptorService {
     pub(super) fn forget(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
         let account_id = self.validate_account_id(account_id)?;
         config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
-        if self
-            .profile()
-            .map(|profile| profile.identity.blocklist_on_forget)
-            .unwrap_or(false)
-        {
+        if self.remembers_forgotten() {
             // The account is still on disk, so without this the next listing
-            // discovers it again and forgetting appears not to work.
+            // or capture finds it again and forgetting appears not to work.
             config_bridge::block_account(app, &self.descriptor.id, &account_id)?;
         }
         // Only touch the filesystem for a well-formed id: it is joined into

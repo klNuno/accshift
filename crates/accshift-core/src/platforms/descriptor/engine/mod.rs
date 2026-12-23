@@ -10,7 +10,7 @@
 //! template and checks it against the descriptor's roots. There is no other
 //! way to obtain one, so a step added later cannot skip the sandbox.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -293,6 +293,26 @@ impl Runtime<'_> {
 
 fn generate_account_id() -> String {
     Uuid::new_v4().simple().to_string()
+}
+
+/// True for an id [`generate_account_id`] could have made.
+fn is_minted_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Holds the decrypted copy [`DescriptorService::captured_identity`] reads,
+/// beside the account folders. No account id can start with a dot.
+const IDENTITY_SCRATCH_DIR: &str = ".accshift-identity-tmp";
+
+/// Whether the platform is tracked through the config while its launcher can
+/// also say who is signed in: the live session may then belong to an account
+/// nobody recorded.
+fn reads_untracked_sessions(profile: &OsProfile) -> bool {
+    profile.identity.current == CurrentSource::Config
+        && !matches!(profile.identity.source, IdentitySource::Synthetic)
 }
 
 /// How far back from an id a log line is searched for the word that says the
