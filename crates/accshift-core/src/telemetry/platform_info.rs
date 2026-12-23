@@ -186,18 +186,19 @@ fn parse_apple_locale(output: &str) -> Option<String> {
 }
 
 /// `LC_ALL`, `LC_MESSAGES` then `LANG`, the order POSIX gives them for message
-/// text, stripped of the encoding suffix (`fr_FR.UTF-8`).
+/// text, stripped of the encoding (`fr_FR.UTF-8`) and of the modifier
+/// (`de_DE@euro`), which the Worker does not take.
 fn posix_locale_from_env() -> Option<String> {
     posix_locale_from(|name| std::env::var(name).ok())
 }
 
 /// The `C` locale means "unset" for our purposes and is reported as absent,
 /// and so is an empty variable, which POSIX says to skip.
-fn posix_locale_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+pub(super) fn posix_locale_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|name| var(name).filter(|value| !value.is_empty()))
-        .map(|v| v.split('.').next().unwrap_or(&v).to_string())
+        .map(|v| v.split(['.', '@']).next().unwrap_or(&v).to_string())
         .filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
 }
 
@@ -238,6 +239,16 @@ mod tests {
         );
         assert_eq!(posix_locale_from(env(&[("LANG", "C.UTF-8")])), None);
         assert_eq!(posix_locale_from(env(&[])), None);
+    }
+
+    // Regression: the Worker drops a locale with an `@`, so a launch from such
+    // a machine was stored without one.
+    #[test]
+    fn posix_locale_leaves_out_the_encoding_and_the_modifier() {
+        let locale = |value: &str| posix_locale_from(|_| Some(value.to_string()));
+        assert_eq!(locale("de_DE@euro").as_deref(), Some("de_DE"));
+        assert_eq!(locale("sr_RS.UTF-8@latin").as_deref(), Some("sr_RS"));
+        assert_eq!(locale("C@euro"), None);
     }
 
     #[test]

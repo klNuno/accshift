@@ -70,7 +70,11 @@ pub struct ClientStorageSnapshot {
 }
 
 enum ManifestTarget {
-    File(PathBuf),
+    /// A config file, and the part of the config a save writes in it.
+    Config(
+        PathBuf,
+        fn(&crate::config::AppConfig) -> crate::config::AppConfig,
+    ),
     Dir(PathBuf, usize),
 }
 

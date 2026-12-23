@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::config::{local_config, portable_config, without_window, AppConfig};
 
 pub fn build_storage_manifest(app_handle: &dyn AppContext) -> Result<StorageManifest, String> {
     let mut store_paths = Vec::with_capacity(CLIENT_STORES.len());
@@ -25,7 +26,7 @@ pub(super) fn build_storage_manifest_with_store_paths(
     }
     for (target_id, target) in non_store_manifest_targets(app_handle)? {
         let fingerprint = match target {
-            ManifestTarget::File(path) => fingerprint_file(&path)?,
+            ManifestTarget::Config(path, part) => fingerprint_config(&path, part)?,
             ManifestTarget::Dir(path, depth) => fingerprint_dir(&path, depth)?,
         };
         stores.insert(target_id, fingerprint);
@@ -61,11 +62,11 @@ pub(super) fn non_store_manifest_targets(
     let targets = vec![
         (
             TARGET_APP_CONFIG_PORTABLE.to_string(),
-            ManifestTarget::File(portable_config_path(app_handle)?),
+            ManifestTarget::Config(portable_config_path(app_handle)?, portable_config),
         ),
         (
             TARGET_APP_CONFIG_LOCAL.to_string(),
-            ManifestTarget::File(local_config_path(app_handle)?),
+            ManifestTarget::Config(local_config_path(app_handle)?, local_config),
         ),
         (
             TARGET_CUSTOM_THEMES.to_string(),
@@ -112,6 +113,27 @@ pub(super) fn fingerprint_file(path: &Path) -> Result<String, String> {
         metadata.len(),
         modified_ms(&metadata)
     ))
+}
+
+/// What a config file says beside the window geometry, which this app saves
+/// on every move and nobody has to reload for. It is compared as `part`, which
+/// a save writes, so one that creates the file or puts it in order changes
+/// nothing. A file that does not parse falls back to its size and time.
+pub(super) fn fingerprint_config(
+    path: &Path,
+    part: fn(&AppConfig) -> AppConfig,
+) -> Result<String, String> {
+    let config = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<AppConfig>(&bytes).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(AppConfig::default()),
+        Err(_) => None,
+    };
+    let Some(config) = config else {
+        return fingerprint_file(path);
+    };
+    let kept = serde_json::to_vec(&without_window(part(&config)))
+        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    Ok(format!("config:{:016x}", fnv1a64(&kept)))
 }
 
 pub(super) fn fingerprint_dir(path: &Path, depth: usize) -> Result<String, String> {

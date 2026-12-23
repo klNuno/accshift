@@ -43,7 +43,14 @@ pub(super) fn read_backup_digest(path: &Path) -> Result<(BackupFile, String), St
     if raw.len() as u64 > MAX_JSON_STORE_BYTES {
         return Err(format!("{} is too big to be a backup", path.display()));
     }
-    let head: Value = serde_json::from_slice(&raw)
+    let backup = parse_backup(&raw, path)?;
+    Ok((backup, digest_of(&raw)))
+}
+
+/// The backup in `raw`, the bytes of `path`: what an import accepts, and
+/// what an export reads back before it writes.
+pub(super) fn parse_backup(raw: &[u8], path: &Path) -> Result<BackupFile, String> {
+    let head: Value = serde_json::from_slice(raw)
         .map_err(|e| format!("{} is not a readable backup: {e}", path.display()))?;
     if head.get("kind").and_then(Value::as_str) != Some(BACKUP_KIND) {
         return Err(format!("{} is not an accshift backup", path.display()));
@@ -61,7 +68,7 @@ pub(super) fn read_backup_digest(path: &Path) -> Result<(BackupFile, String), St
         .map_err(|e| format!("{} is not a readable backup: {e}", path.display()))?;
     // Checked whole before anything is written.
     check_contents(&backup).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((backup, digest_of(&raw)))
+    Ok(backup)
 }
 
 /// What an export and a restore both check: settings that are an object,

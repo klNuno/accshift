@@ -3,6 +3,18 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// `config` without what [`save_window_geometry`] writes.
+pub(crate) fn without_window(config: AppConfig) -> AppConfig {
+    AppConfig {
+        window_width: None,
+        window_height: None,
+        window_x: None,
+        window_y: None,
+        window_scale: None,
+        ..config
+    }
+}
+
 /// Turn a physical-pixel measurement into the logical pixels this config
 /// stores. Same arithmetic as `dpi::PhysicalSize::to_logical`, kept here so the
 /// save-then-restore round trip is testable without a live window.

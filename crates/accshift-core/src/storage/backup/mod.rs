@@ -43,7 +43,8 @@
 //! written longer).
 //!
 //! The settings must be a JSON object, checked by the same function on export
-//! and on restore: an export never writes a backup its restore refuses.
+//! and on restore, and the encoded backup is read back before it is written:
+//! an export never writes a backup its restore refuses.
 //! An export never writes over a file the app reads (a store, its `.bak`,
 //! the portable config, a theme or descriptor), and a restore after a
 //! preview applies the bytes that preview read or nothing.

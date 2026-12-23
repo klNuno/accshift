@@ -118,6 +118,9 @@ pub struct Editor {
     pub preedit: String,
     /// The inner editor's horizontal scroll, in device px.
     pub scroll: f32,
+    /// The field lost the focus: it keeps its selection but no longer shows
+    /// it.
+    blurred: bool,
     /// In a `<textarea>`: the caret sits at the end of a wrapped row rather
     /// than at the start of the next one (upstream affinity).
     pub upstream: bool,
@@ -223,6 +226,7 @@ impl Editor {
         self.scroll = 0.0;
         self.preedit.clear();
         self.drag = None;
+        self.blurred = true;
     }
 
     /// One frame of a focused field: the pointer on `response` (the field's

@@ -286,7 +286,17 @@ pub fn text_input(
         if ctx.data_mut(|d| d.remove_temp::<bool>(id.with("select-all"))) == Some(true) {
             ed.select_all(value);
         }
-        let before = ed.view(&ctx, value, rules.secret, &font, text_rect, caret_w, true);
+        // As the last frame showed it: a field that just took the focus was
+        // not scrolled to its caret yet.
+        let before = ed.view(
+            &ctx,
+            value,
+            rules.secret,
+            &font,
+            text_rect,
+            caret_w,
+            was_focused,
+        );
         let mut input: Vec<Event> = ui.input(|i| i.events.clone());
         input.extend(field_menu::take_event(&ctx, id));
         let (caret, anchor) = (ed.caret, ed.anchor);
