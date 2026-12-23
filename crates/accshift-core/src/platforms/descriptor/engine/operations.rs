@@ -217,15 +217,18 @@ impl DescriptorService {
             },
         )?;
 
-        self.clear_live_state(app)?;
         if self
             .profile()
             .map(|p| p.identity.current == CurrentSource::Config)
             .unwrap_or(false)
         {
-            // Nobody is signed in until the flow completes.
+            // Nobody is signed in until the flow completes. Before anything is
+            // cleared: a clear that stops midway leaves part of a session,
+            // which a later switch must not capture over the whole one.
             config_bridge::set_current_account(app, &self.descriptor.id, "")?;
         }
+        self.clear_for_sign_in(app)
+            .inspect_err(|_| self.jobs.remove(&setup_id))?;
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }
 

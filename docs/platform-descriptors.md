@@ -151,7 +151,8 @@ matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
-- `clearOnSetup`: deleted when a setup flow clears the live session.
+- `clearOnSetup`: deleted when a setup flow clears the live session. When it cannot
+  be, the setup stops there and adds nothing.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
   truncated in place on Windows.
 - `clearSnapshotWhenSourceMissing` (default true), on files, directories and
