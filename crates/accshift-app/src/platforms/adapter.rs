@@ -600,6 +600,8 @@ impl PlatformAdapter {
             let Some(game) = result.as_ref().err().and_then(BackendError::running_game) else {
                 return result;
             };
+            // Nothing was done: the task runs whole after a yes.
+            outcome.effects.clear();
             outcome.push(TaskEffect::SteamGameRunning {
                 game: game.to_string(),
                 task: task.clone(),
