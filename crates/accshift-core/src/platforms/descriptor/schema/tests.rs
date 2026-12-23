@@ -105,6 +105,81 @@ fn parent_segments_are_refused_in_templates() {
 }
 
 #[test]
+fn segments_windows_reads_as_another_path_are_refused() {
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(&str, Edit); 10] = [
+        ("os.windows.roots.files[0]", |v| {
+            v["os"]["windows"]["roots"]["files"][0] = "${USERPROFILE}/.".into();
+            v["os"]["windows"]["state"]["files"][0]["live"] =
+                "${USERPROFILE}/./session.json".into();
+        }),
+        ("os.windows.state.caches[0]", |v| {
+            v["os"]["windows"]["state"]["caches"] = serde_json::json!(["${LOCALAPPDATA}/Demo/."]);
+        }),
+        ("os.windows.state.files[0].live", |v| {
+            v["os"]["windows"]["state"]["files"][0]["live"] =
+                "${LOCALAPPDATA}/Demo/session.json:stream".into();
+        }),
+        ("os.windows.state.files[0].live[1]", |v| {
+            v["os"]["windows"]["state"]["files"][0]["live"] = serde_json::json!([
+                "${LOCALAPPDATA}/Demo/session.json",
+                "${LOCALAPPDATA}/Demo/old. /session.json"
+            ]);
+        }),
+        ("os.windows.executable.candidates[0].template", |v| {
+            v["os"]["windows"]["executable"]["candidates"][0]["template"] =
+                "${SystemDrive}/Windows./System32/cmd.exe".into();
+        }),
+        ("os.windows.executable.candidates[0].template", |v| {
+            v["os"]["windows"]["executable"]["candidates"][0]["template"] =
+                "${SystemDrive}/Windows /System32/cmd.exe".into();
+        }),
+        ("os.windows.executable.fileName", |v| {
+            v["os"]["windows"]["executable"]["fileName"] = "Demo.exe.".into();
+        }),
+        ("os.windows.executable.relativeProbes[0]", |v| {
+            v["os"]["windows"]["executable"]["relativeProbes"] = serde_json::json!(["bin/."]);
+        }),
+        ("os.windows.state.files[0].snapshot", |v| {
+            v["os"]["windows"]["state"]["files"][0]["snapshot"] = "C:name".into();
+        }),
+        ("os.windows.state.files[0].snapshot", |v| {
+            v["os"]["windows"]["state"]["files"][0]["snapshot"] = "session.".into();
+        }),
+    ];
+    let accepted: Vec<&str> = cases
+        .iter()
+        .filter(|(field, edit)| {
+            !with_windows(edit).is_err_and(|error| {
+                error.field == *field && error.problem.contains("end with a dot or a space")
+            })
+        })
+        .map(|(field, _)| *field)
+        .collect();
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
+}
+
+#[test]
+fn ordinary_paths_still_load() {
+    // Everything here loaded in 2.0.3.
+    for root in [
+        "${LOCALAPPDATA}/Demo",
+        "${LOCALAPPDATA}/Demo/",
+        "${LOCALAPPDATA}\\Demo",
+        "${LOCALAPPDATA}//Demo",
+        "${APPDATA}/.demo/v1.2",
+        "C:/Games/Demo",
+    ] {
+        let live = format!("{}/session.json", root.trim_end_matches('/'));
+        let result = with_windows(|v| {
+            v["os"]["windows"]["roots"]["files"][0] = root.into();
+            v["os"]["windows"]["state"]["files"][0]["live"] = live.clone().into();
+        });
+        assert!(result.is_ok(), "{root}: {result:?}");
+    }
+}
+
+#[test]
 fn registry_value_outside_the_declared_roots_is_refused() {
     let err = with_windows(|v| {
         v["os"]["windows"]["state"]["registryValues"] = serde_json::json!([{
