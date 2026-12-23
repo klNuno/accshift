@@ -7,13 +7,14 @@ use accshift_app::accounts::loader::LoadOptions;
 use accshift_app::accounts::profile_cache::{ProfileCaches, UrlPolicy};
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::backend::Backend;
-use accshift_app::i18n::Locale;
+use accshift_app::i18n::{Locale, LOCALES};
 use accshift_app::jobs::Jobs;
 use accshift_app::platform_add_flow::{
     setup_key, AddFlowContext, AddFlowEvent, AddFlowView, PlatformAddFlow, SetupChipAction,
     SetupKey, POLL_DELAY,
 };
 use accshift_app::platforms::card::ChipTone;
+use accshift_app::platforms::descriptors::PlatformDescriptor;
 use accshift_app::platforms::{AddFlowStatus, PlatformRegistry};
 use accshift_app::settings::sanitize_settings;
 use accshift_app::storage::ClientStorage;
@@ -425,6 +426,63 @@ fn descriptor_platform_from_start_to_success_asks_for_a_label() {
     );
     // GOG does not prime a profile.
     assert!(rig.backend.calls("steam_get_profile_info").is_empty());
+}
+
+/// A platform from a descriptor file has no texts of its own: every one names
+/// it, in every language.
+#[test]
+fn a_user_platform_is_named_in_every_setup_text() {
+    let acme = PlatformDescriptor::from_value(&json!({
+        "schemaVersion": 1,
+        "id": "acme",
+        "name": "Acme Launcher",
+        "os": { "windows": {}, "linux": {}, "macos": {} }
+    }))
+    .unwrap();
+    for (state, name) in [
+        ("waiting_for_client", ""),
+        ("waiting_for_login", ""),
+        ("waiting_for_login", "Player"),
+        ("failed", ""),
+    ] {
+        let mut rig = Rig::new("acme");
+        rig.registry
+            .register_user_platforms(std::slice::from_ref(&acme));
+        rig.begin("acme", setup_json("s1", state, "", name, ""));
+        for locale in LOCALES {
+            let card = rig.flow.pending_setup_account(&rig.view()).unwrap();
+            let mut shown = vec![card.username.resolve(locale)];
+            let extension = rig.flow.setup_extension_content("s1", locale).unwrap();
+            for section in extension.sections {
+                shown.extend(section.title.map(|text| text.resolve(locale)));
+                shown.extend(section.text.map(|text| text.resolve(locale)));
+                shown.extend(section.chips.iter().map(|chip| chip.text.resolve(locale)));
+            }
+            assert!(
+                !shown
+                    .iter()
+                    .any(|text| text.contains(".setup") || text.contains('{')),
+                "{state} in {locale:?}: {shown:?}"
+            );
+            assert!(
+                name == "Player" || shown.iter().any(|text| text.contains("Acme Launcher")),
+                "{state} in {locale:?}: {shown:?}"
+            );
+        }
+    }
+    let mut rig = Rig::new("acme");
+    rig.registry
+        .register_user_platforms(std::slice::from_ref(&acme));
+    rig.begin("acme", setup_json("s1", "ready", "1", "", ""));
+    let toasts: Vec<String> = rig
+        .tick(0)
+        .into_iter()
+        .filter_map(|event| match event {
+            AddFlowEvent::Toast(toast) => Some(toast.text.resolve(Locale::En)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(toasts, ["Acme Launcher account added"]);
 }
 
 #[test]

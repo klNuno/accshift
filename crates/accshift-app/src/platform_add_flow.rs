@@ -69,6 +69,25 @@ pub struct AddFlowEntry {
     pub platform_id: String,
     pub status: AddFlowStatus,
     pub reconnect_id: Option<String>,
+    /// The name of a platform without texts of its own, one from a user
+    /// descriptor: the shared `platform.setup*` texts name it.
+    pub shared_texts: Option<String>,
+}
+
+impl AddFlowEntry {
+    fn text(&self, kind: SetupKey) -> Text {
+        match &self.shared_texts {
+            Some(name) => Text::with(self.key(kind), [("platform", name.as_str())]),
+            None => Text::key(self.key(kind)),
+        }
+    }
+
+    fn key(&self, kind: SetupKey) -> String {
+        match self.shared_texts {
+            Some(_) => setup_key("platform", kind),
+            None => setup_key(&self.platform_id, kind),
+        }
+    }
 }
 
 /// What the flow reads from the app: the active tab, the open folder and
@@ -233,6 +252,11 @@ impl PlatformAddFlow {
             platform_id: platform_id.to_string(),
             status: status.clone(),
             reconnect_id,
+            shared_texts: ctx
+                .registry
+                .definition(platform_id)
+                .filter(|def| def.user_provided)
+                .map(|def| def.name.clone()),
         });
         match status.state() {
             // Some setups finish at once (Discord adopting the session).
@@ -314,10 +338,10 @@ impl PlatformAddFlow {
         platform_id: &str,
         status: &AddFlowStatus,
     ) {
-        let reconnect = self
-            .flow
-            .as_ref()
-            .is_some_and(|entry| entry.reconnect_id.is_some());
+        let Some(flow) = self.flow.clone() else {
+            return;
+        };
+        let reconnect = flow.reconnect_id.is_some();
         if !reconnect {
             track(ctx.jobs, platform_id, |backend, id| {
                 backend.telemetry_track_account_added(id)
@@ -348,11 +372,10 @@ impl PlatformAddFlow {
         }
         let text = match status.account_display_name.as_deref() {
             _ if reconnect => Text::key("session.reconnected"),
-            Some(profile) if !profile.is_empty() => Text::with(
-                setup_key(platform_id, SetupKey::ReadyWithProfile),
-                [("profile", profile)],
-            ),
-            _ => Text::key(setup_key(platform_id, SetupKey::Ready)),
+            Some(profile) if !profile.is_empty() => {
+                Text::with(flow.key(SetupKey::ReadyWithProfile), [("profile", profile)])
+            }
+            _ => flow.text(SetupKey::Ready),
         };
         self.events
             .push(AddFlowEvent::Toast(Toast::new(text, ToastKind::Default)));
@@ -538,10 +561,7 @@ impl PlatformAddFlow {
             };
             (Text::raw(detected), Text::key(status))
         } else {
-            (
-                Text::raw(detected),
-                Text::key(setup_key(&flow.platform_id, SetupKey::Connected)),
-            )
+            (Text::raw(detected), flow.text(SetupKey::Connected))
         };
         Some(PendingSetupAccount {
             id: setup_id.to_string(),
@@ -609,7 +629,7 @@ fn pending_username(entry: &AddFlowEntry) -> Text {
     } else if entry.status.state() == AddFlowState::Busy {
         Text::key("platform.setupBusy")
     } else {
-        Text::key(setup_key(&entry.platform_id, SetupKey::WaitingForLogin))
+        entry.text(SetupKey::WaitingForLogin)
     }
 }
 
@@ -646,26 +666,26 @@ fn section_lines(lines: Vec<String>) -> CardSection {
     }
 }
 
-fn failed_section(platform_id: &str, text: Text) -> CardSection {
+fn failed_section(flow: &AddFlowEntry, text: Text) -> CardSection {
     CardSection {
-        title: Some(Text::key(setup_key(platform_id, SetupKey::Failed))),
+        title: Some(flow.text(SetupKey::Failed)),
         text: Some(text),
         ..CardSection::default()
     }
 }
 
 /// The section naming the account the setup detected, `None` before.
-fn detected_section(platform_id: &str, display: &str) -> Option<CardSection> {
+fn detected_section(flow: &AddFlowEntry, display: &str) -> Option<CardSection> {
     // Riot has its own pending section. Detection alone cannot confirm
     // that the session will survive a restart.
-    if display.is_empty() || platform_id == "riot" {
+    if display.is_empty() || flow.platform_id == "riot" {
         return None;
     }
     Some(CardSection {
-        title: Some(Text::key(setup_key(platform_id, SetupKey::Detected))),
+        title: Some(flow.text(SetupKey::Detected)),
         text: Some(Text::raw(display)),
         chips: vec![CardChip {
-            text: Text::key(setup_key(platform_id, SetupKey::Connected)),
+            text: flow.text(SetupKey::Connected),
             tone: ChipTone::Green,
         }],
         ..CardSection::default()
@@ -730,7 +750,7 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
             .unwrap_or_default(),
     );
     let error = crate::js::trim(flow.status.error_message.as_deref().unwrap_or_default());
-    let detected = detected_section(platform, display);
+    let detected = detected_section(flow, display);
     let line = |key: &str| Text::key(key).resolve(locale);
     let mut actions = Vec::new();
 
@@ -753,7 +773,7 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
                 Text::raw(error)
             };
             vec![
-                failed_section(platform, text),
+                failed_section(flow, text),
                 CardSection {
                     chips: vec![close_chip()],
                     ..CardSection::default()
@@ -763,10 +783,7 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
         (_, AddFlowState::Failed) => {
             actions.push(((1, 0), SetupChipAction::Cancel));
             vec![
-                failed_section(
-                    platform,
-                    Text::key(setup_key(platform, SetupKey::FailedMessage)),
-                ),
+                failed_section(flow, flow.text(SetupKey::FailedMessage)),
                 close_section(error),
             ]
         }
@@ -812,10 +829,9 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
             .into_iter()
             .chain(detected)
             .collect(),
-        (_, AddFlowState::WaitingForClient) => vec![section_text(
-            Text::key(setup_key(platform, SetupKey::WaitingForClient)),
-            true,
-        )],
+        (_, AddFlowState::WaitingForClient) => {
+            vec![section_text(flow.text(SetupKey::WaitingForClient), true)]
+        }
         ("battle-net", _) => std::iter::once(section_text(
             Text::key("battlenet.setupWaitingForLogin"),
             true,
@@ -825,12 +841,9 @@ fn setup_extension(flow: &AddFlowEntry, locale: Locale) -> Option<SetupExtension
             "battlenet.setupKeepMeLoggedIn",
         )])))
         .collect(),
-        _ => std::iter::once(section_text(
-            Text::key(setup_key(platform, SetupKey::WaitingForLogin)),
-            true,
-        ))
-        .chain(detected)
-        .collect(),
+        _ => std::iter::once(section_text(flow.text(SetupKey::WaitingForLogin), true))
+            .chain(detected)
+            .collect(),
     };
     Some(SetupExtension {
         sections,
