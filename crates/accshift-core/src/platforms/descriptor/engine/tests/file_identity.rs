@@ -250,3 +250,28 @@ fn a_session_with_no_id_stops_an_add_and_a_switch() {
         }
     }
 }
+
+/// The recorded account is not said to have signed in: its own session would be
+/// lost under that one.
+#[test]
+fn a_session_with_no_id_is_not_filed_under_the_recorded_account() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        for gate in [true, false] {
+            let root = scratch("file-id-recorded");
+            let live = root.join("live");
+            let ctx = TempCtx { root: root.clone() };
+            let mut service = gated(&live, kind, gate, true);
+            for profile in service.descriptor.os.values_mut() {
+                profile.identity.current = CurrentSource::Config;
+            }
+            list_one(&service, &ctx, &live, kind);
+            config_bridge::set_current_account(&ctx, "gog", LISTED).unwrap();
+            sign_in(&live, kind, "22");
+            assert_stops(&service, &ctx, &live, &format!("{kind}, gate {gate}"));
+            let capture = service.snapshot_root(&ctx, LISTED).unwrap();
+            let session = snapshot_crypto::read_decrypted_bytes(&capture.join("session.json"));
+            assert_eq!(session.unwrap(), format!("session of {LISTED}").as_bytes());
+        }
+    }
+}

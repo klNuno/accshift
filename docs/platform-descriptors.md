@@ -214,19 +214,18 @@ Set `beforeCapture` too, so a switch refused because the launcher stays open
 captures nothing.
 
 When accshift put no account in place, an add takes the session it finds as the
-account being added, whatever `adoptSignedIn` says, unless a listed account already
-has a copy of all that `clearOnSetup` would delete. A switch lists such a session too,
-under an id of its own, before it replaces it. It compares the whole session, since it
-also writes over what `clearOnSetup` leaves alone. A forgotten account that is still
-signed in is listed again this way. After a restore cut halfway, what is live may be
+account being added, whatever `adoptSignedIn` says, unless the listed accounts already
+have copies of all that `clearOnSetup` would delete. A switch lists such a session too,
+under an id of its own, before it replaces it, even one that `clearOnSetup` leaves
+alone. A forgotten account that is still signed in is listed again this way. After a restore cut halfway, what is live may be
 half a session: both stop, as below, until the user signs out.
 
 `nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
 sign back in when that is already done, rather than replace it with no copy kept.
-With `jsonFile` and `iniFile` both also stop there without `captureWhen`, and when
-the file holds an id for which no session was ever captured.
+With `jsonFile` and `iniFile` both also stop there without `captureWhen`, whatever
+`current` says, and when the file holds an id whose session could not be captured.
 
 ### `state`: what is captured and restored
 
