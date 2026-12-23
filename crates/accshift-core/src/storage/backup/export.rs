@@ -142,7 +142,7 @@ pub(super) fn write_backup(backup: &BackupFile, target: &Path) -> Result<String,
 }
 
 /// SHA-256 of `bytes`, hex.
-pub(super) fn digest_of(bytes: &[u8]) -> String {
+pub(crate) fn digest_of(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()
