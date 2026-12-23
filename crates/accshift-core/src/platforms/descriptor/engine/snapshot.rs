@@ -566,12 +566,13 @@ impl DescriptorService {
     }
 
     /// Whether the launcher holds a session, as [`session_items`] tells one, and
-    /// something an add would delete with it is in no listed account's capture.
+    /// something `by` would take from it is in no listed account's capture.
     /// What an add that failed left of a session is in one.
     pub(super) fn holds_uncopied_session(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
+        by: ReplacedBy,
     ) -> Result<bool, String> {
         if !self.capture_worth_running(runtime) {
             return Ok(false);
@@ -600,7 +601,10 @@ impl DescriptorService {
                 .filter(|id| self.id_is_valid(id))
                 .map(|id| self.snapshot_root(app, &id))
                 .collect::<Result<_, _>>()?;
-            for item in StateItem::all(state).filter(|item| item.clear_on_setup()) {
+            let session = session_items(state).into_iter();
+            let rest = session.filter(|item| by == ReplacedBy::Switch && !item.clear_on_setup());
+            let cleared = StateItem::all(state).filter(|item| item.clear_on_setup());
+            for item in cleared.chain(rest) {
                 let live = scratch.join(item.snapshot());
                 let there = live.exists() || take(item)?;
                 let copied = |capture: &PathBuf| {

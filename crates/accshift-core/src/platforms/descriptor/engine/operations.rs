@@ -136,7 +136,7 @@ impl DescriptorService {
         // going further would overwrite its live session with the target's.
         self.still_on(start)?;
         match capture {
-            Capture::Latest => self.capture_current_account(app)?,
+            Capture::Latest => self.keep_outgoing(app)?,
             Capture::Previous => {
                 let runtime = self.runtime(app)?;
                 if self.capture_worth_running(&runtime) {
@@ -282,9 +282,9 @@ impl DescriptorService {
         self.still_on(start)?;
         let source = &runtime.profile.identity.source;
         let unknown = if matches!(source, IdentitySource::Synthetic) {
-            self.unlisted_session(app, &runtime, &cfg)?
+            self.unlisted_session(app, &runtime, &cfg, ReplacedBy::Add)?
         } else {
-            live.clone().filter(|found| {
+            live.filter(|found| {
                 runtime.profile.setup.adopt_signed_in
                     && !blocked.contains(&found.id)
                     && tracked.is_none()
@@ -294,20 +294,7 @@ impl DescriptorService {
             return Ok(BeginOutcome::Adopted(status));
         }
 
-        let captured = |found: &HookIdentity| self.require_snapshot(app, &runtime, &found.id);
-        let had_one = live.as_ref().is_some_and(|found| captured(found).is_ok());
-        self.capture_current_account(app)?;
-        // The file that names the account goes with its session. An id nothing
-        // was ever captured under is a sign-in the descriptor does not find.
-        if source.session_file().is_some() && !had_one {
-            let uncopied = match &live {
-                Some(found) => !blocked.contains(&found.id) && captured(found).is_err(),
-                None => self.holds_uncopied_session(app, &runtime)?,
-            };
-            if uncopied {
-                return Err(self.unnamed_session_error());
-            }
-        }
+        self.capture_or_stop(app, &runtime, &cfg, ReplacedBy::Add)?;
 
         if !close_first {
             self.quit_and_wait(app, closed)?;
@@ -337,18 +324,64 @@ impl DescriptorService {
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }
 
-    /// The session an add would delete with no copy kept, on a launcher that
-    /// does not say whose it is, under an id made for it. An account recorded as
+    /// Stores the live session before a switch replaces it. One that nothing
+    /// names and no account has is listed, as an add does.
+    fn keep_outgoing(&self, app: &dyn AppContext) -> Result<(), String> {
+        let runtime = self.runtime(app)?;
+        let cfg = config::load_config(app);
+        if matches!(runtime.profile.identity.source, IdentitySource::Synthetic) {
+            let unknown = self.unlisted_session(app, &runtime, &cfg, ReplacedBy::Switch)?;
+            if let Some(found) = unknown {
+                if self.list_session(app, &runtime, &found.id)? {
+                    return Ok(());
+                }
+            }
+        }
+        self.capture_or_stop(app, &runtime, &cfg, ReplacedBy::Switch)
+    }
+
+    /// Captures the session `by` replaces under the account it belongs to. Stops
+    /// when it stays with no copy and the file that names the account goes with
+    /// it: an id nothing was ever captured under is a sign-in the descriptor
+    /// does not find.
+    fn capture_or_stop(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        cfg: &AppConfig,
+        by: ReplacedBy,
+    ) -> Result<(), String> {
+        if runtime.profile.identity.source.session_file().is_none() {
+            return self.capture_current_account(app);
+        }
+        let live = self.read_identity_in(runtime);
+        let captured = |id: &String| self.require_snapshot(app, runtime, id).is_ok();
+        let had_one = live.as_ref().is_some_and(captured);
+        self.capture_current_account(app)?;
+        let uncopied = match &live {
+            _ if had_one => false,
+            Some(id) => !self.blocked_ids(cfg).contains(id) && !captured(id),
+            None => self.holds_uncopied_session(app, runtime, by)?,
+        };
+        if uncopied {
+            return Err(self.unnamed_session_error());
+        }
+        Ok(())
+    }
+
+    /// The session `by` would replace with no copy kept, on a launcher that does
+    /// not say whose it is, under an id made for it. An account recorded as
     /// signed in takes the session instead. What a restore cut halfway left may
-    /// be half a session: it is neither listed nor deleted.
+    /// be half a session: it is neither listed nor replaced.
     fn unlisted_session(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         cfg: &AppConfig,
+        by: ReplacedBy,
     ) -> Result<Option<HookIdentity>, String> {
         if self.current_from(runtime, cfg).is_some()
-            || !self.holds_uncopied_session(app, runtime)?
+            || !self.holds_uncopied_session(app, runtime, by)?
         {
             return Ok(None);
         }
@@ -377,27 +410,9 @@ impl DescriptorService {
             return Ok(None);
         };
 
-        self.save_snapshot_in(app, runtime, &found.id)?;
-        if self.declares_snapshot_marker() && !self.snapshot_has_content(app, &found.id) {
-            // Nothing was captured, so there is no session to adopt after all.
-            // Fall through to the sign-in flow rather than list an account
-            // that restores to a login screen.
-            self.delete_snapshot(app, &found.id);
+        if !self.list_session(app, runtime, &found.id)? {
+            // There is no session to adopt after all: on to the sign-in flow.
             return Ok(None);
-        }
-        config_bridge::touch_account(app, &self.descriptor.id, &found.id, now_unix_ms())
-            .inspect_err(|_| {
-                // The next try makes another id, and nothing leads to this one.
-                if keeps_previous(runtime.profile) {
-                    self.delete_snapshot(app, &found.id);
-                }
-            })?;
-        if self
-            .profile()
-            .map(|profile| profile.identity.current == CurrentSource::Config)
-            .unwrap_or(false)
-        {
-            config_bridge::set_current_account(app, &self.descriptor.id, &found.id)?;
         }
         let display_name = self.seed_label(app, &found);
 
@@ -429,6 +444,34 @@ impl DescriptorService {
             display_name,
             "",
         )))
+    }
+
+    /// Captures the live session as the account `id`, listed and in place.
+    /// `false` when nothing was captured: an account that restores to a login
+    /// screen is not listed.
+    fn list_session(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        id: &str,
+    ) -> Result<bool, String> {
+        self.save_snapshot_in(app, runtime, id)?;
+        if self.declares_snapshot_marker() && !self.snapshot_has_content(app, id) {
+            self.delete_snapshot(app, id);
+            return Ok(false);
+        }
+        config_bridge::touch_account(app, &self.descriptor.id, id, now_unix_ms()).inspect_err(
+            |_| {
+                // The next try makes another id, and nothing leads to this one.
+                if keeps_previous(runtime.profile) {
+                    self.delete_snapshot(app, id);
+                }
+            },
+        )?;
+        if runtime.profile.identity.current == CurrentSource::Config {
+            config_bridge::set_current_account(app, &self.descriptor.id, id)?;
+        }
+        Ok(true)
     }
 
     /// Names a freshly captured account after whatever the platform calls it,

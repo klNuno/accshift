@@ -1,5 +1,5 @@
-//! An add erases no session that has no copy: on a launcher that does not say
-//! whose session it holds, one that no account has becomes the account added.
+//! Neither an add nor a switch erases a session that has no copy: on a launcher
+//! that does not say whose session it holds, one that no account has is listed.
 
 use super::previous::{add, captures, like_jagex, live_session, setup, sign_out};
 use super::previous::{ANNA, CARLA, SETTINGS};
@@ -199,20 +199,17 @@ fn half_a_session_left_by_a_cut_is_neither_added_nor_erased() {
             .begin(&ctx)
             .expect_err("half a session was taken or erased");
         assert_eq!(unnamed_session(&error), Some("Test Launcher"), "{error}");
+        let error = service
+            .switch(&ctx, CARLA)
+            .expect_err("half a session was replaced");
+        assert_eq!(unnamed_session(&error), Some("Test Launcher"), "{error}");
         assert_eq!(there(), before);
         assert_eq!(listed(&service, &ctx), [CARLA, ANNA]);
     };
     refused();
-    // Only what is stored changes, or the switch comes to nothing.
+    // Only what is stored changes.
     service.restore_previous(&ctx, ANNA).unwrap();
     refused();
-    #[cfg(windows)]
-    {
-        let held = super::clearing::hold(&live.join("auth/nested/token.bin"));
-        assert!(service.switch(&ctx, CARLA).is_err());
-        drop(held);
-        refused();
-    }
 
     // Signed out, then in: whole again.
     sign_out(&live);
@@ -222,7 +219,7 @@ fn half_a_session_left_by_a_cut_is_neither_added_nor_erased() {
 }
 
 #[test]
-fn a_session_a_cut_switch_gave_back_whole_is_added() {
+fn a_session_a_cut_switch_gives_back_is_listed_once() {
     let _config = config_guard();
     let (service, ctx, live) = setup("uncopied-undone");
     add(&service, &ctx, &live, CARLA, "carla");
@@ -230,5 +227,135 @@ fn a_session_a_cut_switch_gave_back_whole_is_added() {
     seed_live_session(&live, b"anna");
     super::interrupted::cut_switch(&service, &ctx, CARLA, 1);
     service.settle_at_startup(&ctx).unwrap();
-    assert_added(&service, &ctx, &live, "anna", &[CARLA]);
+    assert_eq!(live_session(&live), "anna");
+    let anna = service.current_account_id(&ctx).unwrap();
+    assert_eq!(captures(&service, &ctx, &anna), ["anna", ""]);
+    assert_waits(&service, &ctx, &live, &[CARLA, &anna]);
+}
+
+/// Anna and Carla are listed, Boris signed in by himself, and nobody is in
+/// place.
+fn unlisted(tag: &str) -> (DescriptorService, Ctx, PathBuf) {
+    let (service, ctx, live) = setup(tag);
+    add(&service, &ctx, &live, ANNA, "anna");
+    add(&service, &ctx, &live, CARLA, "carla");
+    config_bridge::set_current_account(&ctx, "gog", "").unwrap();
+    seed_live_session(&live, b"boris");
+    (service, ctx, live)
+}
+
+/// The account listed beside Anna and Carla.
+fn third(service: &DescriptorService, ctx: &Ctx) -> String {
+    let accounts = listed(service, ctx);
+    assert_eq!(accounts[..2], [ANNA, CARLA]);
+    assert_eq!(accounts.len(), 3, "a session with no copy was erased");
+    accounts[2].clone()
+}
+
+#[test]
+fn a_switch_lists_the_session_it_replaces() {
+    let _config = config_guard();
+    let (service, ctx, live) = unlisted("uncopied-switch");
+    service.switch(&ctx, CARLA).unwrap();
+    let boris = third(&service, &ctx);
+    assert_eq!(live_session(&live), "carla");
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
+    for (id, session) in [(ANNA, "anna"), (CARLA, "carla"), (&*boris, "boris")] {
+        assert_eq!(captures(&service, &ctx, id), [session, ""]);
+    }
+    service.switch(&ctx, &boris).unwrap();
+    assert_eq!(live_session(&live), "boris");
+    assert_eq!(third(&service, &ctx), boris);
+}
+
+/// Nobody is recorded as in place, and the session is one an account has, or
+/// there is none.
+#[test]
+fn a_switch_lists_nobody_when_there_is_nothing_to_lose() {
+    let _config = config_guard();
+    let (service, ctx, live) = unlisted("uncopied-switch-back");
+    for target in [ANNA, CARLA] {
+        for signed_in in [true, false] {
+            config_bridge::set_current_account(&ctx, "gog", "").unwrap();
+            seed_live_session(&live, b"anna");
+            fs::write(live.join(SETTINGS), b"changed since").unwrap();
+            if !signed_in {
+                sign_out(&live);
+            }
+            service.switch(&ctx, target).unwrap();
+            assert_eq!(service.current_account_id(&ctx).as_deref(), Some(target));
+            assert_eq!(listed(&service, &ctx).len(), 2);
+            assert_eq!(captures(&service, &ctx, ANNA), ["anna", ""]);
+            assert_eq!(captures(&service, &ctx, CARLA), ["carla", ""]);
+        }
+    }
+}
+
+#[test]
+fn a_switch_that_cannot_keep_the_session_replaces_nothing() {
+    let _config = config_guard();
+    let (service, ctx, live) = unlisted("uncopied-switch-stops");
+    let snapshots = crate::storage::platform_snapshots_dir(&ctx, "gog").unwrap();
+    let stops = |why: &str| {
+        assert!(service.switch(&ctx, CARLA).is_err(), "{why}");
+        assert_eq!(live_session(&live), "boris", "{why}");
+        assert_eq!(listed(&service, &ctx), [ANNA, CARLA], "{why}");
+    };
+    let in_the_way = snapshots.join(IDENTITY_SCRATCH_DIR);
+    fs::write(&in_the_way, b"").unwrap();
+    stops("the session cannot be copied");
+    fs::remove_file(&in_the_way).unwrap();
+
+    let config = crate::storage::portable_config_path(&ctx).unwrap();
+    let blocked = crate::storage::block_temp_file(&config);
+    stops("the account cannot be listed");
+    drop(blocked);
+    assert_eq!(fs::read_dir(&snapshots).unwrap().count(), 2);
+
+    service.switch(&ctx, CARLA).unwrap();
+    assert_eq!(
+        captures(&service, &ctx, &third(&service, &ctx)),
+        ["boris", ""]
+    );
+}
+
+/// The session is listed once, and it is the one in place.
+#[cfg(windows)]
+#[test]
+fn a_switch_that_fails_after_it_listed_the_session_leaves_it_in_place() {
+    let _config = config_guard();
+    let (service, ctx, live) = unlisted("uncopied-switch-fails");
+    let held = super::clearing::hold(&live.join("auth/nested/token.bin"));
+    assert!(service.switch(&ctx, CARLA).is_err());
+    drop(held);
+    let boris = third(&service, &ctx);
+    assert_eq!(live_session(&live), "boris");
+    assert_eq!(service.current_account_id(&ctx).as_ref(), Some(&boris));
+
+    seed_live_session(&live, b"later");
+    service.switch(&ctx, CARLA).unwrap();
+    assert_eq!(third(&service, &ctx), boris);
+    assert_eq!(captures(&service, &ctx, &boris), ["later", "boris"]);
+}
+
+/// An add deletes only what the descriptor clears. A switch writes over all of
+/// the session.
+#[test]
+fn a_session_an_add_leaves_alone_is_kept_from_a_switch() {
+    let _config = config_guard();
+    let (mut service, ctx, live) = unlisted("uncopied-not-cleared");
+    for profile in service.descriptor.os.values_mut() {
+        for file in &mut profile.state.files {
+            file.clear_on_setup = false;
+        }
+        for dir in &mut profile.state.directories {
+            dir.clear_on_setup = false;
+        }
+    }
+    assert_eq!(press_add(&service, &ctx).0, "waiting_for_client");
+    assert_eq!(live_session(&live), "boris");
+    assert_eq!(listed(&service, &ctx), [ANNA, CARLA]);
+    service.switch(&ctx, CARLA).unwrap();
+    let boris = third(&service, &ctx);
+    assert_eq!(captures(&service, &ctx, &boris), ["boris", ""]);
 }

@@ -101,6 +101,14 @@ enum Capture {
     Previous,
 }
 
+/// What is about to replace the live session: an add deletes what the
+/// descriptor clears on setup, a switch writes over all of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplacedBy {
+    Add,
+    Switch,
+}
+
 /// Where the first half of a setup flow left off.
 enum BeginOutcome {
     /// The signed-in session was adopted: nothing left to do.
