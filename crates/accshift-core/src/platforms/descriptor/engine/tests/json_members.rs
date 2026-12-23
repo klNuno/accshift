@@ -184,8 +184,8 @@ fn a_file_that_is_not_json_stops_everything_before_a_change() {
         ("clear", pc.service.clear_live_state(&runtime)),
     ] {
         let error = result.expect_err(what);
-        assert!(error.contains("not valid JSON"), "{what}: {error}");
-        assert!(!error.contains("token-secret"), "{what}: {error}");
+        assert!(error.contains("not valid JSON"), "{what}");
+        assert!(!error.contains("token-secret"), "{what}");
         assert_eq!(pc.live(), broken, "{what}");
         assert_eq!(pc.extra().as_deref(), Some("bbbb2222"), "{what}");
         assert_eq!(pc.names(), WHOLE, "{what}");
@@ -428,7 +428,7 @@ fn one_file_reached_through_two_variables_stops_everything_before_a_change() {
             ("add", begin(&pc.service, &pc.ctx).map(|_| ())),
         ] {
             let error = result.expect_err(&format!("{what}, {asked}"));
-            assert!(error.contains(&said), "{what}, {asked}: {error}");
+            assert!(error.contains(&said), "{what}, {asked}");
         }
         assert_eq!(pc.live(), settings(7, &session_of("bbbb2222")), "{what}");
         assert_eq!(pc.extra().as_deref(), Some("bbbb2222"), "{what}");
