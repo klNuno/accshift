@@ -1,8 +1,11 @@
 //! Copy recognized game preferences, never replace a recipient's game directory.
+//! Two copies share the reader and the writer: one game to many accounts
+//! ([`copy`]), and one game to one account ([`copy_one`]), which takes more files.
 //! The caller holds the same operation lock as other Steam writes.
-use super::{BulkEditFailure, BulkEditResult, CopyableGame, NON_GAME_APP_IDS};
-use crate::error::PlatformError;
-use crate::platforms::steam::{accounts, resolve_steam_path, validate_steam_id};
+use super::{get_account_games, BulkEditFailure, BulkEditResult, CopyableGame, NON_GAME_APP_IDS};
+use crate::error::{AppError, PlatformError};
+use crate::platforms::steam::accounts::{self, GameSettingsCopy};
+use crate::platforms::steam::{resolve_steam_path, validate_steam_id};
 use crate::AppCtx;
 use std::collections::HashSet;
 use std::fs;
@@ -43,6 +46,42 @@ fn preference(path: &Path) -> bool {
         )
 }
 
+/// Folders games keep their settings in, whatever the files are called.
+const SETTINGS_FOLDERS: [&str; 4] = ["cfg", "config", "settings", "preferences"];
+
+/// How the name of a save starts.
+const SAVE_PREFIXES: [&str; 4] = ["save", "slot", "autosave", "quicksave"];
+
+/// The extensions of a save, also under another one (`game.sav.bak`).
+const SAVE_EXTENSIONS: [&str; 4] = ["sav", "save", "savegame", "sl2"];
+
+/// What [`copy_one`] takes, by path from the game's folder: every
+/// [`preference`], and any other file under a settings folder. Never a save,
+/// nor the index Steam Cloud keeps of the folder.
+fn setting(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    if name == "remotecache.vdf"
+        || SAVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || name
+            .split('.')
+            .skip(1)
+            .any(|ext| SAVE_EXTENSIONS.contains(&ext))
+    {
+        return false;
+    }
+    preference(path)
+        || path.parent().is_some_and(|folders| {
+            folders.iter().any(|folder| {
+                SETTINGS_FOLDERS
+                    .iter()
+                    .any(|name| folder.eq_ignore_ascii_case(name))
+            })
+        })
+}
+
 // A directory junction can redirect several recipients to the same folder.
 fn directory(path: &Path) -> io::Result<()> {
     let info = match fs::symlink_metadata(path) {
@@ -75,6 +114,7 @@ fn files(
     root: &Path,
     relative: &Path,
     paths: &mut Vec<PathBuf>,
+    keep: fn(&Path) -> bool,
     first_only: bool,
 ) -> io::Result<()> {
     let folder = if relative.as_os_str().is_empty() {
@@ -93,9 +133,9 @@ fn files(
         if kind.is_dir() {
             let folder = item.file_name().to_string_lossy().to_ascii_lowercase();
             if !folder.starts_with("save") && !folder.starts_with("slot") {
-                files(root, &path, paths, first_only)?;
+                files(root, &path, paths, keep, first_only)?;
             }
-        } else if kind.is_file() && preference(&path) {
+        } else if kind.is_file() && keep(&path) {
             paths.push(path);
         }
         if first_only && !paths.is_empty() {
@@ -105,19 +145,47 @@ fn files(
     Ok(())
 }
 
+/// Whether the game folder `root` holds a file that `keep` takes.
+fn has_files(root: &Path, keep: fn(&Path) -> bool) -> bool {
+    let mut found = Vec::new();
+    files(root, Path::new(""), &mut found, keep, true).is_ok() && !found.is_empty()
+}
+
+/// Every file of the game folder `root` that `keep` takes, by path, with its
+/// bytes.
+fn read_configs(root: &Path, keep: fn(&Path) -> bool) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    let mut paths = Vec::new();
+    files(root, Path::new(""), &mut paths, keep, false).map_err(|e| e.to_string())?;
+    paths.sort();
+    let mut configs = Vec::new();
+    for path in paths {
+        let bytes = fs::read(root.join(&path)).map_err(|e| e.to_string())?;
+        configs.push((path, bytes));
+    }
+    Ok(configs)
+}
+
 pub fn games(ctx: AppCtx, source: &str) -> Result<Vec<CopyableGame>, PlatformError> {
     let steam = resolve_steam_path(&ctx)?;
     let root = account_root(&steam, source)?;
-    let mut games = accounts::get_copyable_games(&steam, source)?;
-    games.retain(|game| {
-        let mut found = Vec::new();
-        files(&root.join(&game.app_id), Path::new(""), &mut found, true).is_ok()
-            && !found.is_empty()
-    });
+    let mut games = get_account_games(&steam, source)?;
+    games.retain(|game| has_files(&root.join(&game.app_id), preference));
     Ok(games)
 }
 
-fn write_configs(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+/// The games of `source` that [`copy_one`] has something to copy for.
+pub(in crate::platforms::steam) fn games_with_settings(
+    steam: &Path,
+    source: &str,
+) -> Result<Vec<CopyableGame>, AppError> {
+    let root = account_root(steam, source).map_err(AppError::FileRead)?;
+    let mut games = get_account_games(steam, source)?;
+    games.retain(|game| has_files(&root.join(&game.app_id), setting));
+    Ok(games)
+}
+
+/// Refuses a recipient folder the files of `configs` cannot safely land in.
+fn check_recipient(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
     directory(root).map_err(|e| e.to_string())?;
     for (relative, _) in configs {
         let mut folder = root.to_path_buf();
@@ -133,10 +201,46 @@ fn write_configs(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> Result<(), Stri
             _ => return Err("Cannot replace the settings file".into()),
         }
     }
-    for (relative, bytes) in configs {
-        crate::storage::write_bytes_replacing(&root.join(relative), bytes)?;
-    }
     Ok(())
+}
+
+/// Writes `configs` into the game folder `root`, each file whole or not at
+/// all. Stops at the first failure: how many files landed, and that failure.
+fn write_configs(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> (usize, Result<(), String>) {
+    if let Err(error) = check_recipient(root, configs) {
+        return (0, Err(error));
+    }
+    for (written, (relative, bytes)) in configs.iter().enumerate() {
+        if let Err(error) = crate::storage::write_bytes_replacing(&root.join(relative), bytes) {
+            return (written, Err(error));
+        }
+    }
+    (configs.len(), Ok(()))
+}
+
+/// Merges the settings files of one game into another account's folder. An
+/// error when nothing was written, a partial result when some files were.
+pub(in crate::platforms::steam) fn copy_one(
+    steam: &Path,
+    source: &str,
+    target: &str,
+    game: &str,
+) -> Result<GameSettingsCopy, String> {
+    let configs = read_configs(&account_root(steam, source)?.join(game), setting)?;
+    let target = account_root(steam, target)?.join(game);
+    let (copied, outcome) = if configs.is_empty() {
+        (0, Ok(()))
+    } else {
+        write_configs(&target, &configs)
+    };
+    match outcome {
+        Err(error) if copied == 0 => Err(error),
+        outcome => Ok(GameSettingsCopy {
+            copied,
+            total: configs.len(),
+            error: outcome.err(),
+        }),
+    }
 }
 
 pub fn copy(
@@ -160,15 +264,9 @@ pub fn copy(
         return Err("Source account is no longer available".into());
     }
     let root = account_root(&steam, source)?.join(game);
-    let mut paths = Vec::new();
-    files(&root, Path::new(""), &mut paths, false).map_err(|e| e.to_string())?;
-    if paths.is_empty() {
+    let configs = read_configs(&root, preference)?;
+    if configs.is_empty() {
         return Err("No settings found".into());
-    }
-    let mut configs = Vec::new();
-    for path in paths {
-        let bytes = fs::read(root.join(&path)).map_err(|e| e.to_string())?;
-        configs.push((path, bytes));
     }
 
     let mut result = BulkEditResult {
@@ -185,7 +283,7 @@ pub fn copy(
             if !known.contains(id) || target == root {
                 return Err("Recipient unavailable".into());
             }
-            write_configs(&target, &configs)
+            write_configs(&target, &configs).1
         });
         match outcome {
             Ok(()) => result.succeeded += 1,
@@ -196,4 +294,42 @@ pub fn copy(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_a_preference_or_sits_in_a_settings_folder() {
+        for path in [
+            "570/remote/cfg/hero_grid_config.json",
+            "730/local/cfg/cs2_user_keys_0_slot0.vcfg",
+            "440/remote/cfg/config.cfg",
+            "remote/GameUserSettings.ini",
+            "remote/Config/bindings.dat",
+            "local/Preferences/deep/layout",
+            "settings/audio.bin",
+        ] {
+            assert!(setting(Path::new(path)), "{path}");
+        }
+        for path in [
+            "remotecache.vdf",
+            "cfg/remotecache.vdf",
+            "remote/progress.dat",
+            "remote/profile.json",
+            "remote/configs/world.dat",
+            "remote/cfg/Save1.json",
+            "remote/cfg/slot0.cfg",
+            "remote/cfg/autosave.json",
+            "remote/cfg/quicksave.dat",
+            "remote/config/career.SAV",
+            "remote/config/career.sav.bak",
+            "remote/config/ER0000.sl2",
+        ] {
+            assert!(!setting(Path::new(path)), "{path}");
+        }
+        // The copy to many accounts keeps its narrower rule.
+        assert!(!preference(Path::new("remote/cfg/hero_grid_config.json")));
+    }
 }

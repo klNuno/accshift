@@ -437,6 +437,8 @@
   "steam.clearedIntegratedBrowserCache": "Steam 浏览器会话已重置",
   "steam.copySettingsFrom": "从以下账号复制设置",
   "steam.copiedSettingsToCurrent": "已把 {game} 的设置复制到当前账号",
+  "steam.copiedNoSettings": "未复制任何内容：该账号中没有可识别的 {game} 设置",
+  "steam.copiedSettingsPartial": "{game} 的设置只复制了一部分（{copied}/{total} 个文件）。请关闭游戏后重试。",
   "steam.forget": "移除",
   "steam.forgetConfirmTitle": "移除「{display}」？",
   "steam.forgetConfirmMessage": "这会把该账号从本机的 Steam 账号列表中移除。",

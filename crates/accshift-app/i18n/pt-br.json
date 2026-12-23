@@ -437,6 +437,8 @@
   "steam.clearedIntegratedBrowserCache": "Sessão do navegador do Steam redefinida",
   "steam.copySettingsFrom": "Copiar configurações de",
   "steam.copiedSettingsToCurrent": "Configurações de {game} copiadas para a conta atual",
+  "steam.copiedNoSettings": "Nada foi copiado: nenhuma configuração de {game} reconhecida nessa conta",
+  "steam.copiedSettingsPartial": "Configurações de {game} copiadas só em parte ({copied} de {total} arquivos). Feche o jogo e tente de novo.",
   "steam.forget": "Esquecer",
   "steam.forgetConfirmTitle": "Esquecer \"{display}\"?",
   "steam.forgetConfirmMessage": "Isso vai remover esta conta da lista de contas Steam deste PC.",

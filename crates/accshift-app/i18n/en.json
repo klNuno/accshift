@@ -437,6 +437,8 @@
   "steam.clearedIntegratedBrowserCache": "Steam browser session reset",
   "steam.copySettingsFrom": "Copy settings from",
   "steam.copiedSettingsToCurrent": "Copied {game} settings to current account",
+  "steam.copiedNoSettings": "Nothing copied: no recognized {game} settings on that account",
+  "steam.copiedSettingsPartial": "{game} settings only partly copied ({copied} of {total} files). Close the game and try again.",
   "steam.forget": "Forget",
   "steam.forgetConfirmTitle": "Forget \"{display}\"?",
   "steam.forgetConfirmMessage": "This will remove this account from your Steam account list on this PC.",
