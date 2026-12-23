@@ -146,7 +146,11 @@ forgot is remembered as such and is not captured again until they add it back.
 With `synthetic`, nothing says whose session is live, and a session signed in from
 the launcher is captured under the account accshift last put in place. The capture
 it replaces is therefore kept, once, inside the account's snapshot, and the account's
-menu offers to bring it back. An identical capture replaces nothing.
+menu offers to bring it back. A session is what the items flagged both
+`snapshotMarker` and `clearOnSetup` hold: when it is unchanged nothing new is kept,
+and a signed-out capture never takes the place of the session already kept. Set
+`beforeCapture` too, so a switch refused because the launcher stays open captures
+nothing.
 
 ### `state`: what is captured and restored
 
