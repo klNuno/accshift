@@ -44,6 +44,7 @@ pub mod persona_wizard;
 pub mod personas;
 pub mod platforms;
 mod restore_check;
+mod running_game;
 mod saves;
 mod secure;
 pub mod session;
@@ -319,12 +320,13 @@ pub struct AppModel {
     submenu_jobs: Vec<(SubmenuLoader, SubmenuJob)>,
     /// Menu tasks and account renames on the job pool.
     task_jobs: Vec<Pending<TaskOutcome>>,
-    /// The platform id and the job of a menu switch: it owns the same
-    /// launchers as a grid or persona switch.
-    menu_switch: Option<(&'static str, Pending<TaskOutcome>)>,
+    /// A menu switch owns the same launchers as a grid or persona switch.
+    menu_switch: Option<effects::MenuSwitch>,
     waiting_switch: Option<WaitingSwitch>,
     /// The logs folder opening from a toast.
     logs_job: Option<Pending<BackendResult<()>>>,
+    /// The switch a running Steam game held back, while its confirm shows.
+    running_game: running_game::Pending,
     rename_jobs: Vec<Pending<BackendResult<()>>>,
     /// The mount number of the open input and confirm dialogs: a dialog
     /// that opens mounts fresh (animations, focus).

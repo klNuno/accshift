@@ -2,6 +2,7 @@
 //! dialog or the onboarding, the outcomes of the account loader and the
 //! add flow, and the menu tasks and renames run on the job pool.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::time::Instant;
 
 use accshift_app::accounts::loader::{LoadOptions, CLIENT_MISSING_KEY};
@@ -10,14 +11,24 @@ use accshift_app::actions::dialogs::{finish_rename_account, rename_account_block
 use accshift_app::actions::toasts::AddToastOptions;
 use accshift_app::actions::{card_actions, load_options, toasts, AppEffect};
 use accshift_app::jobs::{Pending, Poll};
-use accshift_app::menu::{PlatformTask, TaskEffect};
+use accshift_app::menu::{PlatformTask, TaskEffect, TaskOutcome};
 use accshift_app::platform_add_flow::{AddFlowEvent, SetupChipAction};
 use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
 use egui::Context;
 
+use super::running_game::Held;
 use super::{Action, AppModel};
 use crate::ui::components::controls::field_menu;
+
+/// A menu task that closes and opens a launcher, on the job pool.
+pub(super) struct MenuSwitch {
+    /// The id of the launcher's platform.
+    pub(super) platform: &'static str,
+    /// The account whose card shows the task running, if it has one.
+    pub(super) account_id: Option<String>,
+    job: Pending<TaskOutcome>,
+}
 
 /// Takes the finished jobs out of `jobs`, their results in order.
 fn take_finished<T>(jobs: &mut Vec<Pending<T>>) -> Vec<T> {
@@ -58,7 +69,9 @@ impl AppModel {
                         self.remove_account(&tab, &account_id);
                     }
                 }
-                AppEffect::RunPlatformTask(task) => self.run_platform_task(task),
+                AppEffect::RunPlatformTask(task) => {
+                    self.run_platform_task(task, CloseGame::NO);
+                }
                 AppEffect::RobloxReconnect(id) => self.reconnect_roblox(id),
                 AppEffect::RenameAccount {
                     platform_id,
@@ -73,6 +86,7 @@ impl AppModel {
                     self.settle_backup_restore(ticket, allowed);
                     self.settle_persona_confirm(ticket, allowed);
                     self.settle_deep_link_confirm(ctx, ticket, allowed);
+                    self.settle_running_game(ticket, allowed);
                 }
                 AppEffect::CustomMenu(id) => {
                     if let Some(target) = accshift_app::shortcuts::parse_account_menu_id(&id) {
@@ -183,34 +197,45 @@ impl AppModel {
     }
 
     /// A menu task on the job pool, with the active tab's adapter.
-    fn run_platform_task(&mut self, task: PlatformTask) {
+    /// `close_game`: the user agreed to close the running Steam game. False
+    /// when it did not start.
+    pub(super) fn run_platform_task(&mut self, task: PlatformTask, close_game: CloseGame) -> bool {
         let Some(b) = self.booted.as_ref() else {
-            return;
+            return false;
         };
         let Some(adapter) = b.accounts.registry.adapter(&b.nav.active_tab) else {
-            return;
+            return false;
         };
         let platform = match &task {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
             | PlatformTask::SteamRunGame { .. } => Some("steam"),
-            PlatformTask::RiotRunGame { .. } => Some("riot"),
+            PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => Some("riot"),
             _ => None,
         };
         if platform.is_some() && self.refuse_while_switching() {
-            return;
+            return false;
         }
+        let account_id = match &task {
+            PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
+            _ => None,
+        };
         let Some(settings) = self.booted.as_ref().map(|b| b.stores.settings().clone()) else {
-            return;
+            return false;
         };
         let job = self
             .jobs
-            .run(move |backend| adapter.run_task(&task, backend, &settings));
+            .run(move |backend| adapter.run_task(&task, backend, &settings, &close_game));
         if let Some(platform) = platform {
-            self.menu_switch = Some((platform, job));
+            self.menu_switch = Some(MenuSwitch {
+                platform,
+                account_id,
+                job,
+            });
         } else {
             self.task_jobs.push(job);
         }
+        true
     }
 
     /// The adapter's account label set on the job pool.
@@ -233,18 +258,18 @@ impl AppModel {
     pub(super) fn pump_tasks(&mut self, ctx: &Context) {
         let mut outcomes = take_finished(&mut self.task_jobs);
         let mut switched = None;
-        if let Some((platform, mut job)) = self.menu_switch.take() {
-            match job.poll() {
-                Poll::Waiting => self.menu_switch = Some((platform, job)),
+        if let Some(mut switch) = self.menu_switch.take() {
+            match switch.job.poll() {
+                Poll::Waiting => self.menu_switch = Some(switch),
                 Poll::Ready(mut outcome) => {
                     // The reload below is this tab's, whatever the task asks.
                     outcome
                         .effects
                         .retain(|effect| !matches!(effect, TaskEffect::RefreshAccounts));
                     outcomes.push(outcome);
-                    switched = Some(platform);
+                    switched = Some(switch.platform);
                 }
-                Poll::Gone => switched = Some(platform),
+                Poll::Gone => switched = Some(switch.platform),
             }
         }
         let renames = take_finished(&mut self.rename_jobs);
@@ -260,7 +285,7 @@ impl AppModel {
             }
         }
         for effect in outcomes.into_iter().flat_map(|o| o.effects) {
-            self.apply_task_effect(effect);
+            self.apply_task_effect(ctx, effect);
         }
         if let Some(platform) = switched {
             self.reconcile_active(platform);
@@ -271,7 +296,7 @@ impl AppModel {
     }
 
     /// What a finished menu task asks of the app.
-    fn apply_task_effect(&mut self, effect: TaskEffect) {
+    fn apply_task_effect(&mut self, ctx: &Context, effect: TaskEffect) {
         match effect {
             TaskEffect::Toast(text) => {
                 self.toasts
@@ -279,6 +304,10 @@ impl AppModel {
             }
             TaskEffect::RefreshAccounts => {
                 self.load_accounts(load_options(true, false, false, false));
+            }
+            TaskEffect::OpenConfirm(request) => {
+                let effects = self.dialogs.open_task_confirm(&request);
+                self.apply_effects(ctx, effects);
             }
             TaskEffect::RemoveAccount {
                 platform_id,
@@ -300,6 +329,11 @@ impl AppModel {
                     b.secure.handle_backend_locked();
                 }
             }
+            TaskEffect::SteamGameRunning { game, task } => {
+                if !self.ask_to_quit_game(ctx, &game, Held::Task(task)) {
+                    self.report_running_game(&game);
+                }
+            }
         }
     }
 
@@ -307,6 +341,16 @@ impl AppModel {
     /// switch runs; the outcome comes back from the loader. False when it
     /// did not start.
     pub(super) fn switch_account(&mut self, account: &PlatformAccount) -> bool {
+        self.start_account_switch(account, CloseGame::NO)
+    }
+
+    /// [`Self::switch_account`]. `close_game`: the user agreed to close the
+    /// running Steam game.
+    pub(super) fn start_account_switch(
+        &mut self,
+        account: &PlatformAccount,
+        close_game: CloseGame,
+    ) -> bool {
         if self.refuse_while_switching() {
             return false;
         }
@@ -315,8 +359,14 @@ impl AppModel {
         };
         let persona_switching = b.personas.switching();
         let tab = b.nav.active_tab.clone();
-        b.accounts
-            .switch(&self.jobs, &mut b.stores, &tab, account, persona_switching)
+        b.accounts.switch(
+            &self.jobs,
+            &mut b.stores,
+            &tab,
+            account,
+            persona_switching,
+            close_game,
+        )
     }
 
     /// A failed switch: its cause, then what fixes it. A missing client leads
@@ -389,6 +439,11 @@ impl AppModel {
                         );
                     } else {
                         self.recovery_toast(toast, "common.retry", format!("add:{platform_id}"));
+                    }
+                }
+                LoadingEvent::AddGameRunning(game) => {
+                    if !self.ask_to_quit_game(ctx, &game, Held::AddAccount) {
+                        self.report_running_game(&game);
                     }
                 }
                 LoadingEvent::Toast(toast) => {

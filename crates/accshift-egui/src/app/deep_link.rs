@@ -25,6 +25,7 @@ use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
 use egui::Context;
 
+use super::running_game::Held;
 use super::{Action, AppModel, SwitchStart};
 
 mod deck;
@@ -69,7 +70,7 @@ impl DeepLinks {
 const POLL_EVERY: Duration = Duration::from_millis(100);
 
 /// `account.displayName || account.username || account.id`.
-fn account_label(account: &PlatformAccount) -> String {
+pub(super) fn account_label(account: &PlatformAccount) -> String {
     [&account.display_name, &account.username, &account.id]
         .into_iter()
         .find(|value| !value.is_empty())
@@ -166,8 +167,12 @@ impl AppModel {
         }
         // A visible grid marks success itself. For links the controller
         // supplies the success message, including after a tab change.
-        if !switched || (!linked && !report.applied) {
-            if let Some(toast) = report.feedback {
+        let running_game = match &report.status {
+            SwitchStatus::GameRunning(game) => Some(game.clone()),
+            _ => None,
+        };
+        if running_game.is_none() && (!switched || (!linked && !report.applied)) {
+            if let Some(toast) = report.feedback.clone() {
                 if matches!(report.status, SwitchStatus::Failed(_)) {
                     let retry = format!("switch:{}:{}", report.platform_id, report.account_id);
                     self.switch_failed_toast(toast, retry);
@@ -184,6 +189,23 @@ impl AppModel {
                 _ => DeepLinkAnswer::Switched(switched),
             };
             self.step_deep_link(ctx, Step::Answer(answer));
+        }
+        // Asked once the link is answered: its own confirm comes first.
+        if let Some(game) = running_game {
+            let account = self
+                .booted
+                .as_ref()
+                .and_then(|b| b.accounts.loading.loader.account(&report.account_id))
+                .cloned();
+            let asked = account
+                .is_some_and(|account| self.ask_to_quit_game(ctx, &game, Held::Account(account)));
+            if let Some(toast) = report.feedback.filter(|_| !asked) {
+                self.recovery_toast(
+                    toast,
+                    "common.retry",
+                    format!("switch:{}:{}", report.platform_id, report.account_id),
+                );
+            }
         }
     }
 

@@ -42,6 +42,7 @@ use crate::backend::Backend;
 use crate::error::{BackendError, BackendResult};
 use crate::types::*;
 use accshift_core::pin::PinSession;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::telemetry::Event;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -227,8 +228,13 @@ impl Backend for RealBackend {
     ) -> BackendResult<()> {
         platform::switch_account(self, platform_id, account_id, params)
     }
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
-        platform::forget_account(self, platform_id, account_id)
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: &CloseGame,
+    ) -> BackendResult<()> {
+        platform::forget_account(self, platform_id, account_id, close_game)
     }
     /// Blocks while the platform's launcher is stopped and its session
     /// cleared; the egui wizard then polls `platform_get_setup_status`.
@@ -344,6 +350,7 @@ impl Backend for RealBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         steam::switch_and_launch_game(
             self,
@@ -352,6 +359,7 @@ impl Backend for RealBackend {
             run_as_admin,
             launch_options,
             shutdown_mode,
+            close_game,
         )
     }
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>> {
@@ -391,8 +399,11 @@ impl Backend for RealBackend {
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()> {
         steam::open_userdata(self, steam_id)
     }
-    fn steam_clear_browser_cache(&self) -> BackendResult<()> {
-        steam::clear_browser_cache(self)
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()> {
+        steam::clear_browser_cache(self, params)
+    }
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        Ok(accshift_core::platforms::steam::is_running())
     }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         steam::bulk_edit(self, request)
@@ -424,12 +435,12 @@ impl Backend for RealBackend {
         riot::capture_profile(self, profile_id)
     }
 
-    fn riot_open_client(&self) -> BackendResult<()> {
-        riot::reconnect(self, None)
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()> {
+        riot::open_client(self, profile_id)
     }
 
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {
-        riot::reconnect(self, Some(profile_id))
+        riot::reconnect(self, profile_id)
     }
     fn session_marks_revision(&self) -> u64 {
         accshift_core::platforms::session_marks::revision()

@@ -669,7 +669,7 @@ fn forget_account_keeps_what_steam_flushed_on_exit() {
     let flush_path = path.clone();
     forget_account_with(&root, "111", move || {
         fs::write(&flush_path, FORGET_AFTER_EXIT).unwrap();
-        Ok(super::StopOutcome::Stopped)
+        Ok(true)
     })
     .unwrap();
 
@@ -696,7 +696,7 @@ fn forget_account_does_not_stop_steam_for_an_unknown_account() {
     let mut stopped = false;
     forget_account_with(&root, "999", || {
         stopped = true;
-        Ok(super::StopOutcome::Stopped)
+        Ok(true)
     })
     .unwrap();
 
@@ -712,7 +712,7 @@ fn forget_account_refuses_an_elevated_steam_without_writing() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, FORGET_BEFORE_EXIT).unwrap();
 
-    let result = forget_account_with(&root, "111", || Ok(super::StopOutcome::NeedsElevation));
+    let result = forget_account_with(&root, "111", || Err(crate::error::AppError::SteamElevated));
 
     assert!(matches!(result, Err(crate::error::AppError::SteamElevated)));
     assert_eq!(fs::read_to_string(&path).unwrap(), FORGET_BEFORE_EXIT);
@@ -794,7 +794,7 @@ fn clearing_the_browser_cache_stops_steam_first_and_relaunches_it() {
         &cache,
         || {
             assert!(cache.exists(), "the cache went before Steam was stopped");
-            Ok(super::StopOutcome::Stopped)
+            Ok(true)
         },
         || {
             relaunched = true;
@@ -816,7 +816,7 @@ fn clearing_the_browser_cache_refuses_an_elevated_steam() {
 
     let result = clear_integrated_browser_cache_with(
         &cache,
-        || Ok(super::StopOutcome::NeedsElevation),
+        || Err(crate::error::AppError::SteamElevated),
         || panic!("Steam was never stopped, so it must not be relaunched"),
     );
 

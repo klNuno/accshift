@@ -40,7 +40,7 @@ impl AppModel {
         self.pump_submenus();
         self.pump_tasks(&ctx);
         self.tick_onboarding(&ctx, now);
-        self.tick_bulk_edit();
+        self.tick_bulk_edit(&ctx);
         self.sync_grid_modes();
         // No transform scope outlives the frame that opened it.
         crate::ui::text::set_transform(&ctx, None);
@@ -163,6 +163,8 @@ impl AppModel {
             .as_ref()
             .filter(|waiting| waiting.platform == b.nav.active_tab)
             .map(|waiting| waiting.account.clone());
+        let menu_switch = self.menu_switch.as_ref();
+        b.accounts.busy_account = menu_switch.and_then(|switch| switch.account_id.clone());
     }
 
     /// One frame of the accounts: loads, switches, the add flow and avatar

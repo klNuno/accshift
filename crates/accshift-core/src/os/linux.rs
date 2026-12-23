@@ -130,24 +130,18 @@ pub fn clear_auto_login_user() -> Result<(), AppError> {
 // Callers that really need root should invoke pkexec themselves.
 // ---------------------------------------------------------------------------
 
-pub fn kill_and_relaunch_steam_elevated(
-    steam_path: &Path,
-    launch_options: &[String],
-) -> Result<(), AppError> {
-    let _ = super::common::kill_process(steam_process_name());
-    let _ = super::common::kill_process(steam_web_helper_process_name());
-    super::common::wait_for_process_exit(steam_process_name(), 10_000);
-    super::common::wait_for_process_exit(steam_web_helper_process_name(), 5_000);
-    launch_steam(steam_path, false, launch_options)
-}
-
-pub fn request_steam_shutdown(steam_path: &Path) -> bool {
+pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> super::ShutdownRequest {
+    if elevated {
+        return super::ShutdownRequest::default();
+    }
     // `steam -shutdown` forwards the request to the running instance through
     // the launcher script / Snap wrapper / Flatpak app, same resolution as
     // launch_steam.
-    super::detach_stdio(steam_launch_command(steam_path).arg("-shutdown"))
-        .spawn()
-        .is_ok()
+    let sent = super::start_launcher(steam_launch_command(steam_path).arg("-shutdown"));
+    super::ShutdownRequest {
+        delivered: sent.is_ok(),
+        through_uac: false,
+    }
 }
 
 pub fn launch_steam(
@@ -155,10 +149,8 @@ pub fn launch_steam(
     _run_as_admin: bool,
     launch_options: &[String],
 ) -> Result<(), AppError> {
-    super::detach_stdio(steam_launch_command(steam_path).args(launch_options))
-        .spawn()
-        .map_err(|e| AppError::ProcessStart(e.to_string()))?;
-    Ok(())
+    super::start_launcher(steam_launch_command(steam_path).args(launch_options))
+        .map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
 // Builds the base command to launch/signal Steam for the install `steam_path`

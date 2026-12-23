@@ -1,5 +1,6 @@
 //! What the frame's components asked for, applied after drawing.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::time::Instant;
 
 use accshift_app::lifecycle::deep_link::DeepLinkAnswer;
@@ -308,7 +309,8 @@ impl AppModel {
         }
         if let Some(b) = self.booted.as_mut() {
             let tab = b.nav.active_tab.clone();
-            b.accounts.add_account(&self.jobs, &mut b.stores, &tab);
+            b.accounts
+                .add_account(&self.jobs, &mut b.stores, &tab, CloseGame::NO);
         }
     }
 

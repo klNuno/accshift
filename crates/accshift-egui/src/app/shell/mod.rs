@@ -159,13 +159,11 @@ impl TitleBarView {
         let active_def = b.platforms.iter().find(|p| p.id == nav.active_tab);
         let loader = &b.accounts.loading.loader;
         let idle = fv.active_usable && !b.accounts.loading.adapter_loading();
-        // An update waits while an account or persona switch runs.
-        let switching = loader.switching_account_id().is_some() || b.personas.switching();
         let update_cta = app.updates.cta().map(|(label, title, disabled)| {
             (
                 label.resolve(b.locale),
                 title.resolve(b.locale),
-                disabled || switching,
+                disabled || app.update_waits(),
             )
         });
         TitleBarView {

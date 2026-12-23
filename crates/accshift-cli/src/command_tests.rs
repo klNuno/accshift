@@ -832,6 +832,7 @@ fn every_new_subcommand_reaches_telemetry_by_name_only() {
         Command::Personas,
         Command::Persona {
             persona: "secret".into(),
+            close_game: false,
         },
         Command::Completions {
             shell: CompletionShell::Bash,

@@ -20,6 +20,7 @@ use accshift_app::storage::ClientStorage;
 use accshift_app::stores::{ClientStores, StoreContext};
 use accshift_app::text::Text;
 use accshift_app::time::Clock;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -109,7 +110,7 @@ impl Rig {
         let settings = sanitize_settings(&json!({}), &StoreContext::shipped());
         let adapter = self.registry.adapter(platform_id).expect("adapter");
         let started = adapter
-            .add_account(self.backend.as_ref(), &settings)
+            .add_account(self.backend.as_ref(), &settings, &CloseGame::NO)
             .expect("setup begins")
             .setup_status
             .expect("a setup status");
@@ -424,6 +425,42 @@ fn descriptor_platform_from_start_to_success_asks_for_a_label() {
     );
     // GOG does not prime a profile.
     assert!(rig.backend.calls("steam_get_profile_info").is_empty());
+}
+
+#[test]
+fn a_launcher_left_open_is_named_and_the_poll_goes_on() {
+    let mut rig = Rig::new("epic");
+    rig.begin(
+        "epic",
+        setup_json("setup-9", "waiting_for_client", "", "", ""),
+    );
+    rig.backend.push(
+        "platform_get_setup_status",
+        Ok(setup_json(
+            "setup-9",
+            "waiting_for_login",
+            "",
+            "",
+            "Epic Games is still running and could not be closed (EpicGamesLauncher.exe). Close it, then try again.",
+        )),
+    );
+    rig.tick(1500);
+    let asked = Text::with(
+        "platform.setupCloseLauncher",
+        [
+            ("launcher", "Epic Games"),
+            ("process", "EpicGamesLauncher.exe"),
+        ],
+    );
+    let content = rig
+        .flow
+        .setup_extension_content("setup-9", Locale::default())
+        .unwrap();
+    assert_eq!(content.sections[0].text, Some(asked.clone()));
+    assert!(content.sections[0].loading);
+    let pending = rig.flow.pending_setup_account(&rig.view()).unwrap();
+    assert_eq!(pending.username, asked);
+    assert!(rig.flow.next_deadline().is_some());
 }
 
 #[test]

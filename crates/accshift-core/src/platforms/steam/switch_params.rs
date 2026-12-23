@@ -5,7 +5,7 @@
 //! The rules: launch options trimmed and capped, and any shutdown mode but
 //! `force` graceful.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The most launch options the settings schema keeps, in characters.
@@ -52,6 +52,34 @@ impl PersonaMode {
     }
 }
 
+/// Whether closing Steam may end the running game. The `closeGame` param holds
+/// a boolean, or the name of the one game it may end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CloseGame {
+    /// Whichever game runs, or none.
+    Any(bool),
+    /// The game the user was asked about. Another one asks again.
+    Only(String),
+}
+
+impl CloseGame {
+    pub const NO: Self = Self::Any(false);
+
+    pub fn allows(&self, game: &str) -> bool {
+        match self {
+            Self::Any(allowed) => *allowed,
+            Self::Only(name) => name == game,
+        }
+    }
+}
+
+impl Default for CloseGame {
+    fn default() -> Self {
+        Self::NO
+    }
+}
+
 /// The Steam defaults the user saved in the GUI settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SteamSwitchDefaults {
@@ -90,6 +118,8 @@ pub struct SteamSwitchOverrides {
     pub persona: Option<PersonaMode>,
     /// An empty string is an override too: it launches with no options.
     pub launch_options: Option<String>,
+    /// Close the running game with Steam instead of refusing the switch.
+    pub close_game: CloseGame,
 }
 
 /// The `params` value of a Steam switch or setup, as `SteamService` reads it.
@@ -106,6 +136,8 @@ pub struct SteamSwitchParams {
     pub steam_id: Option<String>,
     /// Restart even if a running client has already signed in this account.
     pub force_restart: bool,
+    /// Close the running game with Steam instead of refusing the switch.
+    pub close_game: CloseGame,
 }
 
 impl SteamSwitchParams {
@@ -115,6 +147,13 @@ impl SteamSwitchParams {
             return Ok(Self::default());
         }
         serde_json::from_value(params).map_err(|e| format!("Invalid Steam switch params: {e}"))
+    }
+
+    pub fn stop_options(&self) -> super::accounts::StopOptions {
+        super::accounts::StopOptions {
+            force_kill: self.force_kill(),
+            close_game: self.close_game.clone(),
+        }
     }
 
     pub fn force_kill(&self) -> bool {
@@ -138,6 +177,9 @@ pub fn steam_switch_params(
     });
     if let Some(persona) = overrides.persona {
         params["mode"] = json!(persona.as_str());
+    }
+    if overrides.close_game != CloseGame::NO {
+        params["closeGame"] = json!(overrides.close_game);
     }
     params
 }
@@ -163,6 +205,7 @@ mod tests {
             &defaults,
             SteamSwitchOverrides {
                 persona: Some(PersonaMode::Invisible),
+                close_game: CloseGame::Any(true),
                 ..SteamSwitchOverrides::default()
             },
         );
@@ -176,9 +219,25 @@ mod tests {
                 mode: Some("invisible".into()),
                 steam_id: None,
                 force_restart: false,
+                close_game: CloseGame::Any(true),
             }
         );
         assert!(parsed.force_kill());
+    }
+
+    #[test]
+    fn a_close_game_param_is_a_flag_or_the_name_of_a_game() {
+        let read = |value: Value| {
+            let params = SteamSwitchParams::from_value(json!({ "closeGame": value }));
+            params.unwrap().close_game
+        };
+        assert_eq!(read(json!(true)), CloseGame::Any(true));
+        assert_eq!(read(json!(false)), CloseGame::NO);
+        assert_eq!(
+            read(json!("Portal 2")),
+            CloseGame::Only("Portal 2".to_string())
+        );
+        assert_eq!(json!(CloseGame::Only("Portal 2".into())), "Portal 2");
     }
 
     #[test]
@@ -222,6 +281,7 @@ mod tests {
                 shutdown_mode: Some(ShutdownMode::Graceful),
                 persona: Some(PersonaMode::Invisible),
                 launch_options: Some(String::new()),
+                close_game: CloseGame::NO,
             },
         );
         assert_eq!(

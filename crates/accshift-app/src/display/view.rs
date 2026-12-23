@@ -31,6 +31,9 @@ pub struct CardContext<'a> {
     /// The account whose switch waits for an add to end: it shows as
     /// switching.
     pub waiting_switch: Option<&'a str>,
+    /// The account a menu task closes and opens its launcher for: its card
+    /// shows the busy state of a switch.
+    pub busy_account: Option<&'a str>,
     /// The item being dragged, if any.
     pub drag_item: Option<&'a ItemRef>,
     /// Collapsed section keys from the pipeline.
@@ -265,8 +268,12 @@ fn account_card(ctx: &CardContext<'_>, account: &PlatformAccount) -> AccountCard
         last_login_at_sec: account.last_login_at_sec,
         last_login_unknown_key: ctx.last_login_unknown_key(),
         active: !bulk && ctx.loader.current_account_id() == Some(account.id.as_str()),
-        switching: ctx.loader.switching_account_id().or(ctx.waiting_switch)
-            == Some(account.id.as_str()),
+        switching: [
+            ctx.loader.switching_account_id(),
+            ctx.waiting_switch,
+            ctx.busy_account,
+        ]
+        .contains(&Some(account.id.as_str())),
         avatar,
         warning,
         dragged: !bulk && ctx.is_dragged(ItemKind::Account, &account.id),

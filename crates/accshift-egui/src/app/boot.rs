@@ -291,6 +291,7 @@ impl AppModel {
             menu_switch: None,
             waiting_switch: None,
             logs_job: None,
+            running_game: None,
             rename_jobs: Vec::new(),
             input_mount: None,
             confirm_mount: None,

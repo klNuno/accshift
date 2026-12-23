@@ -36,6 +36,12 @@ impl BackendError {
             .iter()
             .any(|error| self.message == error.to_string())
     }
+
+    /// The Steam game a refused call would have closed: it goes through once
+    /// the user agrees and the call says so.
+    pub fn running_game(&self) -> Option<&str> {
+        accshift_core::platforms::steam::running_game_name(&self.message)
+    }
 }
 
 impl std::fmt::Display for BackendError {

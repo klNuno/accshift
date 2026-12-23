@@ -23,6 +23,7 @@ mod real_unreadable;
 mod rest;
 mod saves;
 mod shortcuts;
+mod steam_close;
 mod switch_feedback;
 mod telemetry;
 mod updates;

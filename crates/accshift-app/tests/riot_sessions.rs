@@ -16,6 +16,7 @@ use accshift_app::storage;
 use accshift_app::stores::{ClientStores, StoreContext};
 use accshift_app::text::Text;
 use accshift_app::time::Clock;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -127,7 +128,7 @@ fn reconnect_targets_only_the_expired_profile() {
     use accshift_app::actions::dialogs::{AppDialogs, AppMenuCommand, DialogContext};
     use accshift_app::actions::AppEffect;
     use accshift_app::folders::ItemRef;
-    use accshift_app::menu::{MenuActionBody, PlatformTask, TaskEffect};
+    use accshift_app::menu::{MenuActionBody, MenuCommand, PlatformTask, TaskEffect};
     use accshift_app::personas::{PersonaAssignment, PersonaInput};
     use accshift_app::shortcuts::AccountShortcut;
 
@@ -195,13 +196,29 @@ fn reconnect_targets_only_the_expired_profile() {
         current_folder_id: Some(&folder.id),
     };
     let open = dialogs.activate(&AppMenuCommand::Platform(command.clone()), &mut ctx);
-    assert_eq!(
-        open,
-        vec![AppEffect::RunPlatformTask(PlatformTask::RiotOpenClient)]
+    let MenuCommand::Task(open_client) = command else {
+        panic!("Reconnect opens the client first")
+    };
+    let PlatformTask::RiotOpenClient { confirm, .. } = open_client else {
+        panic!("Reconnect opens the client first")
+    };
+    assert!(
+        dialogs.confirm_dialog().is_none(),
+        "the dialog asks to sign in before the client is open"
     );
-    let launched = adapter.run_task(&PlatformTask::RiotOpenClient, backend.as_ref(), &settings);
-    assert!(launched.effects.is_empty());
-    assert_eq!(backend.calls("riot_open_client").len(), 1);
+    assert_eq!(open, vec![AppEffect::RunPlatformTask(open_client.clone())]);
+    let launched = adapter.run_task(open_client, backend.as_ref(), &settings, &CloseGame::NO);
+    // The profile is current now: the list says so, then the dialog asks to
+    // sign in.
+    assert_eq!(
+        launched.effects,
+        vec![
+            TaskEffect::RefreshAccounts,
+            TaskEffect::OpenConfirm(confirm.clone())
+        ]
+    );
+    assert!(dialogs.open_task_confirm(confirm).is_empty());
+    assert_eq!(backend.calls("riot_open_client"), [EXPIRED]);
     assert!(backend.calls("riot_reconnect_profile").is_empty());
     let confirmed = dialogs.confirm_current(&mut ctx);
     let [AppEffect::RunPlatformTask(task)] = confirmed.as_slice() else {
@@ -211,14 +228,14 @@ fn reconnect_targets_only_the_expired_profile() {
         "riot_reconnect_profile",
         Err(accshift_core::platforms::RECONNECT_UNVERIFIED),
     );
-    let failed = adapter.run_task(task, backend.as_ref(), &settings);
+    let failed = adapter.run_task(task, backend.as_ref(), &settings, &CloseGame::NO);
     assert_eq!(
         failed.effects,
         vec![TaskEffect::Toast(Text::key("session.reconnectRefused"))]
     );
     assert!(adapter.session_expired(EXPIRED));
     backend.push("riot_reconnect_profile", Ok(json!(null)));
-    let saved = adapter.run_task(task, backend.as_ref(), &settings);
+    let saved = adapter.run_task(task, backend.as_ref(), &settings, &CloseGame::NO);
     assert!(matches!(
         saved.effects.as_slice(),
         [TaskEffect::Toast(_), TaskEffect::RefreshAccounts]
@@ -280,7 +297,12 @@ fn switching_to_an_expired_profile_warns_first_then_switches() {
     let target = h.account(EXPIRED);
     // After the switch the backend re-reads the snapshots: say it renewed.
     backend.push("riot_check_sessions", Ok(json!([])));
-    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false)));
+    assert!(h.with(|loading, ctx| loading.handle_account_switch(
+        ctx,
+        &target,
+        false,
+        CloseGame::NO
+    )));
     // The notice lands on the very next frame, before the switch ends.
     let first = h.with(|loading, ctx| loading.poll(ctx));
     assert_eq!(notices(&first), 1);
@@ -314,7 +336,12 @@ fn switching_to_a_live_profile_shows_no_notice() {
     let mut h = Harness::new(backend);
     h.load();
     let target = h.account("riot-3");
-    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false)));
+    assert!(h.with(|loading, ctx| loading.handle_account_switch(
+        ctx,
+        &target,
+        false,
+        CloseGame::NO
+    )));
     let events = h.settle();
     assert_eq!(notices(&events), 0);
     // The expired profile keeps its badge after another switch.
@@ -327,7 +354,12 @@ fn a_watch_verdict_after_the_switch_landed_updates_the_badge_in_place() {
     let mut h = Harness::new(backend.clone());
     h.load();
     let target = h.account("riot-3");
-    assert!(h.with(|loading, ctx| loading.handle_account_switch(ctx, &target, false)));
+    assert!(h.with(|loading, ctx| loading.handle_account_switch(
+        ctx,
+        &target,
+        false,
+        CloseGame::NO
+    )));
     // The real switch leaves its session watch running.
     backend.set_watches_running(true);
     h.settle();

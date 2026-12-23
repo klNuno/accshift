@@ -1,4 +1,4 @@
-//! Finding the launcher's executable on disk.
+//! Finding the launcher's executable on disk, starting it and closing it.
 
 #[allow(unused_imports)]
 use super::*;
@@ -90,14 +90,13 @@ impl DescriptorService {
             }
         }
         command.args(launch.args_for(&executable));
-        crate::os::detach_stdio(&mut command).spawn().map_err(|e| {
+        crate::os::start_launcher(&mut command).map_err(|e| {
             format!(
                 "Could not launch {} {}: {e}",
                 self.descriptor.name,
                 executable.display()
             )
-        })?;
-        Ok(())
+        })
     }
 
     pub(super) fn process_names(&self) -> Vec<String> {
@@ -108,28 +107,54 @@ impl DescriptorService {
 
     pub(super) fn is_running(&self) -> bool {
         let names = self.process_names();
-        if names.is_empty() {
-            return false;
+        !names.is_empty() && self.any_running(&names)
+    }
+
+    fn any_running(&self, names: &[String]) -> bool {
+        #[cfg(test)]
+        if let Some(open) = self.probes.open.lock().unwrap().as_ref() {
+            return names.contains(open);
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        crate::os::any_process_running(&refs)
+        crate::os::own_process_running(&refs)
     }
 
     /// Closes the launcher and waits for it to actually exit, so nothing races
     /// its exit-time flush of the session files to disk.
-    pub(super) fn quit_and_wait(&self) {
-        let Ok(profile) = self.profile() else {
-            return;
+    ///
+    /// `Err` when it is still there: it would go on with the session it holds
+    /// in memory and may write it over whatever comes next. `closed` is set
+    /// when the caller has to start the launcher again if it goes no further.
+    pub(super) fn quit_and_wait(&self, closed: &mut bool) -> Result<(), String> {
+        let close = &self.profile()?.close;
+        let Some(launcher) = close.processes.first() else {
+            return Ok(());
         };
-        if profile.close.processes.is_empty() {
-            return;
-        }
-        let refs: Vec<&str> = profile.close.processes.iter().map(String::as_str).collect();
-        crate::os::quit_processes_and_wait(
+        // The launcher itself comes first in the list.
+        let was_open = self.any_running(std::slice::from_ref(launcher));
+        let refs: Vec<&str> = close.processes.iter().map(String::as_str).collect();
+        #[allow(unused_mut)]
+        let mut stuck = crate::os::quit_processes_and_wait(
             &refs,
-            profile.close.timeout_ms,
-            Duration::from_millis(profile.close.settle_ms),
+            close.timeout_ms,
+            Duration::from_millis(close.settle_ms),
         );
+        #[cfg(test)]
+        stuck.extend(self.probes.stuck.lock().unwrap().iter().cloned());
+        if stuck.is_empty() {
+            *closed = true;
+            return Ok(());
+        }
+        // While it runs there is nothing to start again.
+        let still_open = stuck.iter().any(|name| name.eq_ignore_ascii_case(launcher));
+        *closed = !still_open && (*closed || was_open);
+        stuck.sort();
+        stuck.dedup();
+        Err(format!(
+            "{}{STILL_RUNNING}{}{STILL_RUNNING_END}",
+            self.descriptor.name,
+            stuck.join(", ")
+        ))
     }
 }
 

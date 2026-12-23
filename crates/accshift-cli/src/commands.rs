@@ -13,7 +13,7 @@ use crate::personas::{self, Assignment, Persona, PersonaLookupError};
 use crate::{build_ctx, classify, exit, guard_switch, settings};
 use accshift_core::platforms::get_service;
 use accshift_core::platforms::steam::switch_params::{
-    steam_switch_params, SteamSwitchDefaults, SteamSwitchOverrides,
+    steam_switch_params, CloseGame, SteamSwitchDefaults, SteamSwitchOverrides,
 };
 use accshift_core::storage::{client_store_path, read_json_if_exists, STORE_ACCOUNT_CARD_NOTES};
 use accshift_core::{AppContext, AppCtx};
@@ -603,7 +603,7 @@ fn switch_step(ctx: &AppCtx, params: &Value, tr: Tr, step: &Assignment) -> Resul
         })
 }
 
-pub fn cmd_persona(format: Format, query: &str) -> u8 {
+pub fn cmd_persona(format: Format, query: &str, close_game: bool) -> u8 {
     let ctx = match build_ctx(format, "persona") {
         Ok(c) => c,
         Err(code) => return code,
@@ -615,7 +615,13 @@ pub fn cmd_persona(format: Format, query: &str) -> u8 {
         &saved.launch_options,
         saved.shutdown_mode.as_deref(),
     );
-    let params = steam_switch_params(&defaults, SteamSwitchOverrides::default());
+    let params = steam_switch_params(
+        &defaults,
+        SteamSwitchOverrides {
+            close_game: CloseGame::Any(close_game),
+            ..SteamSwitchOverrides::default()
+        },
+    );
     let switch_ctx = ctx.clone();
     persona_in(
         &*ctx,

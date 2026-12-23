@@ -8,7 +8,9 @@ use crate::error::AppError;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System};
+use sysinfo::{
+    Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System, UpdateKind,
+};
 
 const POLL_INTERVAL_MS: u64 = 100;
 
@@ -21,9 +23,9 @@ fn system_mutex() -> &'static Mutex<System> {
     })
 }
 
-/// Shared `System` instance. Rebuilding one per call re-allocates the whole
-/// process table; `wait_for_process_exit` polls every 100ms so this path is
-/// hot during switches. Refreshing in place reuses the allocations.
+/// Shared `System` instance, refreshed in place on Windows to reuse its
+/// allocations. On unix every call reads a new process table, so that a process
+/// has the name its last `exec` gave it.
 ///
 /// A full `ProcessesToUpdate::All` scan walks every process on the box. The
 /// hot polling path only cares about a handful of tracked pids, so it uses
@@ -36,7 +38,16 @@ fn with_refreshed_system<R>(f: impl FnOnce(&System) -> R) -> R {
     // collect cpu / memory / disk usage / exe for every process on the box,
     // pure waste on a path polled every 100ms during switches and every few
     // seconds by the streamer-mode watcher.
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut kind = ProcessRefreshKind::nothing();
+    if cfg!(unix) {
+        // sysinfo names a process once per pid and start time, and an `exec`
+        // keeps both: a launcher seen first as the script that starts it would
+        // keep the name of the shell. A new table reads every name again.
+        *system = System::new();
+        // The uid `is_own` compares.
+        kind = kind.with_user(UpdateKind::Always);
+    }
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     f(&system)
 }
 
@@ -69,6 +80,35 @@ fn is_live(process: &sysinfo::Process) -> bool {
         process.status(),
         sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
     )
+}
+
+/// Whether a process runs in the current user's own session. Another user's
+/// launcher holds another user's files, and nobody here can close it. That is
+/// also how a Windows service is left alone: services have a session of their
+/// own.
+fn is_own(system: &System, process: &sysinfo::Process) -> bool {
+    let own = system.process(Pid::from_u32(std::process::id()));
+    #[cfg(windows)]
+    return same_owner(
+        process.session_id(),
+        user_session(own.and_then(sysinfo::Process::session_id)),
+    );
+    #[cfg(not(windows))]
+    return same_owner(process.user_id(), own.and_then(sysinfo::Process::user_id));
+}
+
+/// The session to compare with. A service has no desktop, nor has what one
+/// starts, a shell over ssh for one: from there every process counts.
+#[cfg(any(windows, test))]
+fn user_session(own: Option<Pid>) -> Option<Pid> {
+    own.filter(|session| session.as_u32() != 0)
+}
+
+/// A process that does not say belongs to the system or to another user: the
+/// OS always answers for the current user's own, elevated or not. When it does
+/// not answer for this very process, there is nothing to compare with.
+fn same_owner<T: PartialEq>(theirs: Option<T>, own: Option<T>) -> bool {
+    own.is_none() || theirs == own
 }
 
 /// Holds the lowercased "`<target>` (" prefix used to match CEF helper
@@ -262,7 +302,7 @@ pub fn kill_process(process_name: &str) -> Result<(), AppError> {
         }
 
         // Graceful shutdown is the caller's responsibility (see
-        // `try_graceful_shutdown`). When we reach here, the caller wants the
+        // `request_steam_shutdown`). When we reach here, the caller wants the
         // process gone now. Send SIGKILL directly. SIGTERM lets Steam run its
         // exit handlers, which on macOS take >5 seconds and trip the wait
         // below, even though the kill itself succeeded.
@@ -302,31 +342,161 @@ pub fn kill_processes(process_names: &[&str]) {
     }
 }
 
-/// Shut a client down before touching its files: kill every process in
-/// `process_names`, wait up to `timeout_ms` for each to actually exit, then
-/// sleep `settle` so exit-time flushes (config files, leveldb, ...) land on
-/// disk. No-op when none of the processes is running.
-pub fn quit_processes_and_wait(process_names: &[&str], timeout_ms: u32, settle: Duration) {
+/// Whether any of `process_names` runs in the current user's own session.
+pub fn own_process_running(process_names: &[&str]) -> bool {
     let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
-    // One snapshot: kill every live matching process across all names.
-    let killed_any = with_refreshed_system(|system| {
-        let mut killed = false;
-        for p in system.processes().values() {
-            if is_live(p) && matchers.iter().any(|m| m.matches(p)) {
-                kill_live_process(p);
-                killed = true;
-            }
+    !own_live_matches(&matchers).is_empty()
+}
+
+/// Shut a client down before touching its files: kill every process in
+/// `process_names`, wait up to `timeout_ms` for them to actually exit, then
+/// sleep `settle` so exit-time flushes (config files, leveldb, ...) land on
+/// disk. Returns the names of what is still alive. No-op when none of the
+/// processes is running. Only the current user's own session counts.
+pub fn quit_processes_and_wait(
+    process_names: &[&str],
+    timeout_ms: u32,
+    settle: Duration,
+) -> Vec<String> {
+    let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    let mut closed_any = false;
+    // Scanned again after each round: a helper may start another one while
+    // the client goes down.
+    let timed_out = loop {
+        let watched: Vec<Pid> = with_refreshed_system(|system| {
+            system
+                .processes()
+                .values()
+                .filter(|p| is_own_match(system, p, &matchers))
+                .map(|p| {
+                    kill_live_process(p);
+                    p.pid()
+                })
+                .collect()
+        });
+        if watched.is_empty() {
+            break false;
         }
-        killed
-    });
-    if !killed_any {
-        return;
-    }
-    for process_name in process_names {
-        wait_for_process_exit(process_name, timeout_ms);
-    }
-    if !settle.is_zero() {
+        closed_any = true;
+        while pids_alive(&watched) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
+        }
+        if Instant::now() >= deadline {
+            break true;
+        }
+    };
+    if closed_any && !settle.is_zero() {
         std::thread::sleep(settle);
+    }
+    if timed_out {
+        own_live_matches(&matchers)
+    } else {
+        Vec::new()
+    }
+}
+
+fn is_own_match(system: &System, process: &sysinfo::Process, matchers: &[NameMatcher]) -> bool {
+    is_live(process) && matchers.iter().any(|m| m.matches(process)) && is_own(system, process)
+}
+
+/// The entry of `matchers` behind every live process of this session: the name
+/// as the caller wrote it, which the system may cut short.
+fn own_live_matches(matchers: &[NameMatcher]) -> Vec<String> {
+    with_refreshed_system(|system| {
+        system
+            .processes()
+            .values()
+            .filter(|p| is_own_match(system, p, matchers))
+            .filter_map(|p| matchers.iter().find(|m| m.matches(p)))
+            .map(|m| m.target.to_string())
+            .collect()
+    })
+}
+
+/// A pid is gone once it drops out of the table or stops being live
+/// (zombie/dead, see `is_live`).
+fn pids_alive(pids: &[Pid]) -> bool {
+    with_refreshed_pids(pids, |system| {
+        pids.iter()
+            .any(|pid| system.process(*pid).is_some_and(is_live))
+    })
+}
+
+/// The live processes of the current user whose executable `picks` accepts. A
+/// process Windows says nothing about belongs to someone else, or could not be
+/// ended anyway.
+fn own_processes(system: &System, picks: impl Fn(&Path) -> bool) -> Vec<&sysinfo::Process> {
+    let user = system
+        .process(Pid::from_u32(std::process::id()))
+        .and_then(sysinfo::Process::user_id);
+    system
+        .processes()
+        .values()
+        .filter(|p| is_live(p) && p.exe().is_some_and(&picks))
+        .filter(|p| user.is_some() && p.user_id() == user)
+        .collect()
+}
+
+/// Every process with its executable and its user, which the shared system
+/// does not read.
+fn system_with_owners() -> System {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::Always)
+            .with_user(UpdateKind::Always),
+    );
+    system
+}
+
+/// End the current user's processes whose executable `picks` accepts. Their
+/// windows are asked to close first, as their cross does, so a game can save.
+/// What is still up after `close_ms` is killed, and gets `exit_ms` to go. One
+/// that stays is left alone.
+pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
+    let asked: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+        .into_iter()
+        .map(sysinfo::Process::pid)
+        .filter(|pid| ask_to_close(*pid))
+        .collect();
+    if !asked.is_empty() {
+        wait_for_pids(&asked, close_ms);
+    }
+    let killed: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+        .into_iter()
+        .map(|process| {
+            kill_live_process(process);
+            process.pid()
+        })
+        .collect();
+    wait_for_pids(&killed, exit_ms);
+}
+
+/// False when `pid` has no window to ask.
+#[cfg(target_os = "windows")]
+fn ask_to_close(pid: Pid) -> bool {
+    super::imp::ask_to_close(pid.as_u32())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ask_to_close(_pid: Pid) -> bool {
+    false
+}
+
+/// Whether all of `pids` are gone within `timeout_ms`.
+fn wait_for_pids(pids: &[Pid], timeout_ms: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        if !pids_alive(pids) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
     }
 }
 
@@ -339,23 +509,7 @@ pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
         return true;
     }
 
-    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-    loop {
-        // A pid is gone once it drops out of the table or stops being live
-        // (zombie/dead, see `is_live`).
-        let still_alive = with_refreshed_pids(&tracked, |system| {
-            tracked
-                .iter()
-                .any(|pid| system.process(*pid).is_some_and(is_live))
-        });
-        if !still_alive {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
+    wait_for_pids(&tracked, timeout_ms)
 }
 
 /// Schemes the app legitimately opens: web links, mail, and the Steam /
@@ -380,16 +534,138 @@ pub fn open_url(url: &str) -> Result<(), AppError> {
             "Refusing to open URL with disallowed scheme: {url}"
         )));
     }
-    open::that_detached(url).map_err(|e| AppError::ProcessStart(e.to_string()))
+    open_detached(url.as_ref()).map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
 pub fn open_folder(path: &Path) -> Result<(), AppError> {
-    open::that_detached(path).map_err(|e| AppError::FolderOpen(e.to_string()))
+    open_detached(path.as_os_str()).map_err(|e| AppError::FolderOpen(e.to_string()))
+}
+
+fn open_detached(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some() {
+        return super::unix::open_outside_image(target);
+    }
+    open::that_detached(target)
 }
 
 #[cfg(test)]
 mod tests {
+    // Whatever runs on this machine: a process of another user, or one
+    // Windows says nothing about, is never picked.
+    #[test]
+    fn only_the_processes_of_this_user_are_picked() {
+        let system = super::system_with_owners();
+        let own = sysinfo::Pid::from_u32(std::process::id());
+        let user = system.process(own).unwrap().user_id();
+        assert!(user.is_some());
+        let picked = super::own_processes(&system, |_| true);
+        assert!(picked.iter().any(|p| p.pid() == own));
+        let others: Vec<_> = picked.iter().filter(|p| p.user_id() != user).collect();
+        assert!(others.is_empty(), "{} of another user", others.len());
+    }
+
     use super::{is_allowed_url, is_streaming_process_name, name_matches};
+
+    #[cfg(windows)]
+    #[test]
+    fn quitting_reports_only_what_is_still_alive() {
+        use super::quit_processes_and_wait;
+        use std::os::windows::process::CommandExt;
+        use std::time::Duration;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let name = format!("accshift-quit-test-{}.exe", std::process::id());
+        let exe = std::env::temp_dir().join(&name);
+        let ping = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("PING.EXE");
+        std::fs::copy(ping, &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+
+        let stuck = quit_processes_and_wait(&[&name], 8_000, Duration::ZERO);
+        assert!(stuck.is_empty(), "{stuck:?}");
+        assert!(!child.wait().unwrap().success());
+        assert!(quit_processes_and_wait(&[&name], 8_000, Duration::ZERO).is_empty());
+        let _ = std::fs::remove_file(&exe);
+    }
+
+    // Regression: the kernel cuts a name at 15 bytes, and the caller compares
+    // what comes back with its own. A process first seen before its `exec`
+    // also kept the name it had there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_long_name_is_reported_as_it_was_asked_for() {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let name = format!("accshift-long-name-{}", std::process::id());
+        let exe = std::env::temp_dir().join(&name);
+        // A script waits, then becomes a program of that name.
+        std::fs::copy(std::fs::canonicalize("/bin/sh").unwrap(), &exe).unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "read _; exec \"$0\" -c 'read _'"])
+            .arg(&exe)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let matchers = [super::NameMatcher::new(&name)];
+        assert!(super::own_live_matches(&matchers).is_empty());
+
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, b"\n").unwrap();
+        let comm = format!("/proc/{}/comm", child.id());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&comm).unwrap().trim() != &name[..15] {
+            assert!(Instant::now() < deadline, "the script never ran it");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let found = super::own_live_matches(&matchers);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(found, [name]);
+    }
+
+    // `services.exe` only runs in the session of the system.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_of_another_session_does_not_count() {
+        let me = super::Pid::from_u32(std::process::id());
+        let session = super::with_refreshed_system(|system| system.process(me)?.session_id());
+        if super::user_session(session).is_none() {
+            // Run by a service: every session counts.
+            return;
+        }
+        let found = super::own_live_matches(&[super::NameMatcher::new("services.exe")]);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(super::is_process_running("services.exe"));
+    }
+
+    #[test]
+    fn only_the_same_session_is_ours() {
+        use super::same_owner;
+        assert!(same_owner(Some(1), Some(1)));
+        assert!(!same_owner(Some(2), Some(1)));
+        // Refused by the OS: the system's, or another user's.
+        assert!(!same_owner(None, Some(1)));
+        assert!(same_owner::<u32>(Some(2), None));
+    }
+
+    // Regression: a CLI run over ssh did not see the launcher open on the
+    // desktop, and wrote session files under it.
+    #[test]
+    fn from_the_session_of_the_services_every_process_counts() {
+        use super::{same_owner, user_session, Pid};
+        let desktop = Some(Pid::from_u32(1));
+        assert!(same_owner(desktop, user_session(Some(Pid::from_u32(0)))));
+        assert!(!same_owner(desktop, user_session(Some(Pid::from_u32(2)))));
+    }
 
     // Regression: a Linux profile naming a process longer than 15 bytes
     // never matched, so the engine wrote session files under a running

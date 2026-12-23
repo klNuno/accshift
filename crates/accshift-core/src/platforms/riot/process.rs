@@ -222,6 +222,9 @@ pub(super) enum CloseError {
     /// A quit was asked or a kill tried, or a step after the close failed.
     /// The caller relaunches the client so it is never left closed.
     AfterClose(String),
+    /// Like [`Self::AfterClose`], but the live session was cleared, maybe
+    /// only in part: it is no longer the one of the profile that was current.
+    AfterClear(String),
 }
 
 impl CloseError {
@@ -233,7 +236,9 @@ impl CloseError {
 impl From<CloseError> for String {
     fn from(error: CloseError) -> Self {
         match error {
-            CloseError::Refused(message) | CloseError::AfterClose(message) => message,
+            CloseError::Refused(message)
+            | CloseError::AfterClose(message)
+            | CloseError::AfterClear(message) => message,
         }
     }
 }
@@ -359,8 +364,10 @@ pub(super) fn launch_riot_client(client_path: &Path) -> Result<(), String> {
 /// Starts `product_id` on the live patchline through `RiotClientServices.exe`,
 /// which hands it to a running client or opens one.
 pub(super) fn launch_riot_product(client_path: &Path, product_id: &str) -> Result<(), String> {
-    os::detach_stdio(os::hidden_command(client_path).args(launch_args(product_id)))
-        .spawn()
-        .map_err(|e| format!("Could not launch Riot Client: {e}"))?;
-    Ok(())
+    let mut command = os::hidden_command(client_path);
+    if let Some(install_dir) = client_path.parent() {
+        command.current_dir(install_dir);
+    }
+    os::start_launcher(command.args(launch_args(product_id)))
+        .map_err(|e| format!("Could not launch Riot Client: {e}"))
 }

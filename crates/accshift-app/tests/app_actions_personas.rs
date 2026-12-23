@@ -206,6 +206,27 @@ fn a_pin_lock_after_a_landed_platform_reports_and_stops() {
     );
 }
 
+// Regression: the toast named Steam as failed under the question about its
+// running game.
+#[test]
+fn a_running_game_is_taken_out_of_the_failures() {
+    let fail = |id: &str, error: &str| PersonaSwitchFailure {
+        platform_id: id.into(),
+        error: error.into(),
+        status: PersonaStep::Failed,
+    };
+    let mut result = PersonaSwitchResult {
+        succeeded: vec![],
+        failed: vec![
+            fail("steam", "A Steam game is running: Portal 2"),
+            fail("riot", "x"),
+        ],
+    };
+    assert_eq!(result.take_running_game().as_deref(), Some("Portal 2"));
+    assert_eq!(result.failed, [fail("riot", "x")]);
+    assert_eq!(result.take_running_game(), None);
+}
+
 #[test]
 fn keeps_the_assignment_of_a_platform_this_launch_did_not_load() {
     // A user descriptor that failed to load is missing from the context.
