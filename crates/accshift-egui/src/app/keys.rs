@@ -22,7 +22,7 @@ use super::platforms::RuntimeOs;
 use super::ui_scale::ZoomKey;
 use super::{Action, AppModel, MenuTarget};
 use crate::ui::components::bulk_edit::BulkEvent;
-use crate::ui::components::focus;
+use crate::ui::components::{account_card, focus};
 
 /// The search field's widget id.
 pub const SEARCH_ID: &str = "workspace-search";
@@ -428,6 +428,10 @@ impl AppModel {
     /// and the focused card's effects.
     fn apply_host(&mut self, ctx: &Context, host: Host) {
         if host.moved {
+            // A card armed with the real focus gives way to the arrow keys'.
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                account_card::disarm(ctx, id);
+            }
             if let Some(b) = self.booted.as_mut() {
                 b.workspace.kb_focus = host.focused.clone();
                 b.workspace.kb_reveal = true;
@@ -530,6 +534,18 @@ impl AppModel {
             CardEffect::Activate(item) => match item.kind {
                 ItemKind::Folder => self.apply_one(ctx, Action::NavigateToFolder(Some(item.id))),
                 ItemKind::Account => {
+                    // A grid card asks before it switches, as it does for a
+                    // click; a list row takes one press.
+                    if let Some(b) = self
+                        .booted
+                        .as_mut()
+                        .filter(|b| b.stores.view_mode() == ViewMode::Grid && !b.bulk.is_open())
+                    {
+                        b.workspace.kb_press = true;
+                        b.workspace.kb_reveal = true;
+                        ctx.request_repaint();
+                        return;
+                    }
                     self.apply_one(ctx, Action::AccountActivate(item.id.clone()));
                     self.apply_one(ctx, Action::AccountSwitch(item.id));
                 }

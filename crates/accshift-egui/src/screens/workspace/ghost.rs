@@ -215,6 +215,7 @@ fn ghost_card(
                     clickable_chips: &[],
                     glass: f.glass,
                     kb_focus: false,
+                    kb_press: false,
                     grid_dragging: false,
                     ghost: shadow,
                 },

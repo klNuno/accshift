@@ -134,6 +134,9 @@ pub struct Workspace {
     pub kb_focus: Option<String>,
     /// `kb_focus` scrolls into view (to its nearest edge) next frame.
     pub kb_reveal: bool,
+    /// Enter pressed the grid's `kb_focus` account card: its next draw takes
+    /// it as a click.
+    pub kb_press: bool,
     /// The last frame's folder and account cards (list rows in the list
     /// view) in order, on screen.
     pub cards: Vec<(ItemRef, Rect)>,

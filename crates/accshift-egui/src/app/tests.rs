@@ -15,6 +15,7 @@ mod active_account;
 mod backup_restore;
 mod early_boot;
 mod held;
+mod keyboard;
 mod native_regressions;
 mod palette;
 mod pump;

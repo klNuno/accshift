@@ -184,6 +184,7 @@ mod tests {
             clickable_chips: &[],
             glass: false,
             kb_focus: false,
+            kb_press: false,
             grid_dragging: false,
             ghost: false,
         };

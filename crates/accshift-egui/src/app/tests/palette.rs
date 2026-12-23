@@ -35,7 +35,7 @@ pub(super) fn frame(app: &mut AppModel, ctx: &Context) {
     frame_with(app, ctx, vec![]);
 }
 
-fn frame_with(app: &mut AppModel, ctx: &Context, events: Vec<egui::Event>) {
+pub(super) fn frame_with(app: &mut AppModel, ctx: &Context, events: Vec<egui::Event>) {
     let input = egui::RawInput {
         events,
         focused: true,
