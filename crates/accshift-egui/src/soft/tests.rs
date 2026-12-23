@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::platform::is_shortcut_press;
+use super::platform::{is_shortcut_press, is_stray_repeat};
 use super::present::{frame_buffer, holds_last_frame, Faults, Present, LOGGED_FAULTS};
 
 #[test]
@@ -10,6 +10,24 @@ fn shortcut_capture_ignores_synthetic_focus_presses() {
     assert!(!is_shortcut_press(true, true, false));
     assert!(!is_shortcut_press(false, false, false));
     assert!(is_shortcut_press(true, false, false));
+}
+
+#[test]
+fn a_repeat_pressed_in_another_window_confirms_nothing() {
+    use egui_winit::winit::keyboard::{Key, NamedKey};
+    let (enter, space) = (Key::Named(NamedKey::Enter), Key::Named(NamedKey::Space));
+    let up = |_| false;
+    assert!(is_stray_repeat(&enter, true, true, up));
+    assert!(is_stray_repeat(&space, true, true, up));
+    assert!(is_stray_repeat(&enter, true, true, |key| {
+        key == egui::Key::Space
+    }));
+    // Pressed here, a first press or a release: egui reads those right.
+    assert!(!is_stray_repeat(&enter, true, true, |_| true));
+    assert!(!is_stray_repeat(&enter, true, false, up));
+    assert!(!is_stray_repeat(&enter, false, true, up));
+    let arrow = Key::Named(NamedKey::ArrowDown);
+    assert!(!is_stray_repeat(&arrow, true, true, up));
 }
 
 /// A presenter whose buffer fails a given number of times.

@@ -18,6 +18,29 @@ fn press(app: &mut AppModel, ctx: &Context, key: Key) {
     frame(app, ctx);
 }
 
+/// `key` held down: a press, then the repeats the system sends before the
+/// release, one per frame.
+fn hold(app: &mut AppModel, ctx: &Context, key: Key) {
+    for repeat in [false, true, true, true] {
+        let event = Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        frame_with(app, ctx, vec![event]);
+    }
+    let release = Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    frame_with(app, ctx, vec![release]);
+}
+
 /// Walks to the first account card.
 fn walk_to_account(app: &mut AppModel, ctx: &Context) -> String {
     for _ in 0..30 {
@@ -100,4 +123,72 @@ fn enter_switches_a_list_row_at_once() {
     press(&mut app, &ctx, Key::Enter);
     settle(&mut app, &ctx);
     assert_eq!(switches(&app), 1);
+}
+
+#[test]
+fn a_held_enter_arms_a_card_and_never_confirms_it() {
+    // Regression: the repeats of a held Enter counted as presses, so the
+    // second one confirmed the card the first had armed.
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    walk_to_account(&mut app, &ctx);
+    hold(&mut app, &ctx, Key::Enter);
+    assert!(!switching(&app), "HELD_ENTER: a repeat switched");
+    settle(&mut app, &ctx);
+    assert_eq!(switches(&app), 0, "HELD_ENTER: a repeat switched");
+    // The card stayed armed: the next press confirms it.
+    press(&mut app, &ctx, Key::Enter);
+    settle(&mut app, &ctx);
+    assert_eq!(switches(&app), 1);
+}
+
+#[test]
+fn a_held_enter_opens_a_confirm_dialog_and_never_answers_it() {
+    // Regression: Enter held on "Delete folder" opened the confirm dialog,
+    // whose focused Cancel button the repeats then pressed.
+    for key in [Key::Enter, Key::Space] {
+        let ctx = Context::default();
+        let mut app = fixture(&ctx);
+        let folders = |app: &AppModel| {
+            let b = app.booted().unwrap();
+            b.stores.folders().folders.len()
+        };
+        let before = folders(&app);
+        press(&mut app, &ctx, Key::ArrowRight);
+        press(&mut app, &ctx, Key::Home);
+        press(&mut app, &ctx, Key::Delete);
+        press(&mut app, &ctx, Key::ArrowUp);
+        hold(&mut app, &ctx, key);
+        assert!(
+            app.dialogs.confirm_dialog().is_some(),
+            "HELD_CONFIRM: a repeat of {key:?} answered"
+        );
+        // A new press answers it: Cancel has the focus.
+        press(&mut app, &ctx, key);
+        assert!(app.dialogs.confirm_dialog().is_none());
+        assert_eq!(folders(&app), before);
+    }
+}
+
+#[test]
+fn held_arrows_keep_moving_the_card_focus() {
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    walk_to_account(&mut app, &ctx);
+    let focus = |app: &AppModel| app.booted().unwrap().workspace.kb_focus.clone();
+    press(&mut app, &ctx, Key::Home);
+    let items = app.booted().unwrap().accounts.card_focus_items();
+    let mut seen = Vec::new();
+    for repeat in [false, true] {
+        let event = Event::Key {
+            key: Key::ArrowRight,
+            physical_key: Some(Key::ArrowRight),
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        frame_with(&mut app, &ctx, vec![event]);
+        seen.push(focus(&app));
+    }
+    assert_ne!(seen[0], seen[1], "{items:?}");
 }

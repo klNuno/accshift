@@ -22,6 +22,7 @@ impl AppModel {
             o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses;
             o.zoom_with_keyboard = false;
         });
+        super::keys::drop_confirm_repeats(&ctx);
         let now = ctx.input(|i| i.time);
         self.last_time = now;
         self.poll_boot(&ctx);

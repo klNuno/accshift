@@ -74,6 +74,27 @@ fn dom_key(key: Key, shift: bool) -> Option<(String, String)> {
     }
 }
 
+/// Takes the repeats of a held Enter or Space off the frame: they answer
+/// nothing. A repeat would confirm what the first press only armed or opened.
+/// Typed spaces are text events, and a text area keeps its Enter.
+pub(super) fn drop_confirm_repeats(ctx: &Context) {
+    if focus::text_area_focused(ctx) {
+        return;
+    }
+    let confirm_repeat = |event: &Event| {
+        matches!(
+            event,
+            Event::Key {
+                key: Key::Enter | Key::Space,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        )
+    };
+    ctx.input_mut(|i| i.events.retain(|event| !confirm_repeat(event)));
+}
+
 /// A key press as the controller reads it. The physical key gives `code`,
 /// so `mod+digit1` holds on an AZERTY row.
 fn key_event(event: &Event, editable: bool) -> Option<KeyEvent> {

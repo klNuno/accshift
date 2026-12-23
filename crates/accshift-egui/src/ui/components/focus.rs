@@ -52,6 +52,23 @@ pub fn mark_text_field(ctx: &egui::Context, id: egui::Id) {
     });
 }
 
+/// Where the focused text area's id is kept between frames.
+fn text_area_key() -> egui::Id {
+    egui::Id::unique("focused-text-area")
+}
+
+/// A multiline field calls this while it holds focus: a held Enter adds
+/// lines there.
+pub fn mark_text_area(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(text_area_key(), id));
+}
+
+/// Focus is in a multiline field.
+pub fn text_area_focused(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(text_area_key()))
+        .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+}
+
 /// `isEditableTarget(document.activeElement)`: focus is in a text field.
 pub fn text_field_focused(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<egui::Id>(text_field_key()))

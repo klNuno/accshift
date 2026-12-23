@@ -20,7 +20,8 @@ use crate::window::tray::TrayAction;
 #[cfg(target_os = "linux")]
 use super::platform::edge_press;
 use super::platform::{
-    context_menu_key, frame_interval, geometry, hwnd, is_shortcut_press, take_content_lost,
+    context_menu_key, frame_interval, geometry, hwnd, is_shortcut_press, is_stray_repeat,
+    take_content_lost,
 };
 use super::present::{backdrop_op, Canvas, Faults};
 use super::window_ops::close_shell;
@@ -277,6 +278,12 @@ impl ApplicationHandler<UserEvent> for Runner {
                     crate::window::hotkeys::super_at_press(),
                 );
                 live.shell.shortcut_stroke(&self.ctx, stroke);
+            }
+        }
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+            let down = |key| self.ctx.input(|i| i.key_down(key));
+            if is_stray_repeat(&key.logical_key, key.state.is_pressed(), key.repeat, down) {
+                return;
             }
         }
         let response = live.state.on_window_event(&live.window, &event);
