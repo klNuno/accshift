@@ -177,7 +177,6 @@ fn held_arrows_keep_moving_the_card_focus() {
     walk_to_account(&mut app, &ctx);
     let focus = |app: &AppModel| app.booted().unwrap().workspace.kb_focus.clone();
     press(&mut app, &ctx, Key::Home);
-    let items = app.booted().unwrap().accounts.card_focus_items();
     let mut seen = Vec::new();
     for repeat in [false, true] {
         let event = Event::Key {
@@ -190,5 +189,5 @@ fn held_arrows_keep_moving_the_card_focus() {
         frame_with(&mut app, &ctx, vec![event]);
         seen.push(focus(&app));
     }
-    assert_ne!(seen[0], seen[1], "{items:?}");
+    assert!(seen[0] != seen[1], "the held arrow did not move the focus");
 }
