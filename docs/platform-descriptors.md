@@ -233,14 +233,16 @@ Such a launcher may also trade its session for another each time it starts. Clos
 halfway, it leaves one that nothing opens any more. So before it is closed it gets up to
 30 seconds from its start to write the next one, then the id.
 
-`nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
+`jsonFile`, `iniFile` and every other `nativeHook` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
 sign back in when that is already done, rather than replace it with no copy kept.
 With `jsonFile` and `iniFile` both also stop there without `captureWhen`, whatever
 `current` says, and when the file holds an id whose session could not be captured.
 Where a sign-out in the launcher ends the copies too, the hook says so, as
-`rockstar-auto-sign-in` does, and the user is asked to sign in again instead.
+`rockstar-auto-sign-in` does, and the user is asked to sign in again instead. With an
+id written after the session, as for `ea-user-files`, the launcher is started again and
+the user is asked to wait until it has opened.
 
 ### `state`: what is captured and restored
 
