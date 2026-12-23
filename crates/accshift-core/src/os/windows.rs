@@ -372,31 +372,45 @@ fn quote_windows_args(args: &[String]) -> String {
     out
 }
 
-pub fn kill_and_relaunch_steam_elevated(
-    steam_path: &Path,
-    launch_options: &[String],
-) -> Result<(), AppError> {
-    // The only caller reaches this path after stop_steam already tried a
-    // same-privilege kill of steam.exe/steamwebhelper.exe and got back
-    // AppError::SteamElevated, i.e. Steam is already confirmed running
-    // elevated and unkillable at our privilege level. Repeating that same
-    // kill+wait cycle here is guaranteed to fail again and only adds dead
-    // time before the UAC prompt, so go straight to the elevated relaunch
-    // and let the elevated Steam instance itself replace/exit via the
-    // runas-launched process.
-    let steam_exe = steam_path.join(steam_executable_name());
-    let args = quote_windows_args(launch_options);
-    shell_execute("runas", &steam_exe.to_string_lossy(), &args)
-}
-
-pub fn request_steam_shutdown(steam_path: &Path) -> bool {
+pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> super::ShutdownRequest {
     let steam_exe = steam_path.join(steam_executable_name());
     if !steam_exe.exists() {
-        return false;
+        return super::ShutdownRequest::default();
     }
-    super::detach_stdio(hidden_command(&steam_exe).arg("-shutdown"))
-        .spawn()
-        .is_ok()
+    request_shutdown_with(
+        elevated,
+        |args| {
+            super::detach_stdio(hidden_command(&steam_exe).args(args))
+                .spawn()
+                .map(drop)
+        },
+        |args| shell_execute("runas", &steam_exe.to_string_lossy(), args),
+    )
+}
+
+/// `-shutdown` takes the same way as the launch: started directly, and
+/// through UAC when the executable requires elevation or `elevated` asks for
+/// it. A client that runs as administrator only listens to the latter.
+fn request_shutdown_with(
+    elevated: bool,
+    spawn: impl FnOnce(&[String]) -> std::io::Result<()>,
+    run_as_admin: impl FnOnce(&str) -> Result<(), AppError>,
+) -> super::ShutdownRequest {
+    let args = ["-shutdown".to_string()];
+    let through_uac = std::cell::Cell::new(false);
+    let run_as_admin = || {
+        through_uac.set(true);
+        run_as_admin(&quote_windows_args(&args))
+    };
+    let sent = if elevated {
+        run_as_admin()
+    } else {
+        spawn_or_elevate(|| spawn(&args), run_as_admin)
+    };
+    super::ShutdownRequest {
+        delivered: sent.is_ok(),
+        through_uac: through_uac.get(),
+    }
 }
 
 pub fn launch_steam(
@@ -446,7 +460,7 @@ pub use super::picker::{select_file, select_folder};
 
 #[cfg(test)]
 mod elevation_tests {
-    use super::{spawn_or_elevate, ERROR_ELEVATION_REQUIRED};
+    use super::{request_shutdown_with, spawn_or_elevate, ERROR_ELEVATION_REQUIRED};
     use crate::error::AppError;
     use std::cell::Cell;
 
@@ -476,6 +490,52 @@ mod elevation_tests {
         );
         assert!(matches!(result, Err(AppError::ProcessStart(_))));
         assert!(!elevated.get());
+    }
+
+    // Regression: `-shutdown` had no way through UAC, so a steam.exe marked
+    // "Run as administrator" was never asked to close.
+    #[test]
+    fn a_shutdown_refused_for_elevation_goes_through_uac() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let request = request_shutdown_with(
+            false,
+            |_| Err(std::io::Error::from_raw_os_error(ERROR_ELEVATION_REQUIRED)),
+            |args| {
+                asked.borrow_mut().push(args.to_string());
+                Ok(())
+            },
+        );
+        assert_eq!(*asked.borrow(), ["-shutdown"]);
+        assert!(request.delivered && request.through_uac, "{request:?}");
+    }
+
+    #[test]
+    fn a_declined_shutdown_prompt_is_not_a_delivered_request() {
+        let request = request_shutdown_with(
+            false,
+            |_| Err(std::io::Error::from_raw_os_error(ERROR_ELEVATION_REQUIRED)),
+            |_| Err(AppError::ProcessStart("declined".into())),
+        );
+        assert!(!request.delivered && request.through_uac, "{request:?}");
+    }
+
+    #[test]
+    fn an_elevated_shutdown_never_tries_the_plain_launch() {
+        let request = request_shutdown_with(
+            true,
+            |_| panic!("an elevated client ignores a plain request"),
+            |args| {
+                assert_eq!(args, "-shutdown");
+                Ok(())
+            },
+        );
+        assert!(request.delivered && request.through_uac, "{request:?}");
+    }
+
+    #[test]
+    fn a_plain_shutdown_never_asks_for_uac() {
+        let request = request_shutdown_with(false, |_| Ok(()), |_| panic!("no elevation needed"));
+        assert!(request.delivered && !request.through_uac, "{request:?}");
     }
 
     #[test]

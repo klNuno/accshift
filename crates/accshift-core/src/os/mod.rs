@@ -183,18 +183,19 @@ pub fn clear_auto_login_user() -> Result<(), AppError> {
     imp::clear_auto_login_user()
 }
 
-/// Ask the running Steam client to exit cleanly. Returns `true` when the
-/// request was actually delivered; callers should only wait for the process
-/// to exit when this succeeds, and fall back to killing otherwise.
-pub fn request_steam_shutdown(steam_path: &Path) -> bool {
-    imp::request_steam_shutdown(steam_path)
+/// What became of a request for the running Steam client to exit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShutdownRequest {
+    /// The request went out: only then is it worth waiting for the exit.
+    pub delivered: bool,
+    /// Windows asked for administrator rights on the way, granted or not.
+    pub through_uac: bool,
 }
 
-pub fn kill_and_relaunch_steam_elevated(
-    steam_path: &Path,
-    launch_options: &[String],
-) -> Result<(), AppError> {
-    imp::kill_and_relaunch_steam_elevated(steam_path, launch_options)
+/// Ask the running Steam client to exit cleanly. `elevated` asks through UAC,
+/// for a client that runs as administrator; no other system has it.
+pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> ShutdownRequest {
+    imp::request_steam_shutdown(steam_path, elevated)
 }
 
 pub fn launch_steam(

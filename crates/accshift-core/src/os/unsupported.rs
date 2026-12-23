@@ -63,15 +63,8 @@ pub fn clear_auto_login_user() -> Result<(), AppError> {
     Err(unsupported("Steam auto-login write"))
 }
 
-pub fn kill_and_relaunch_steam_elevated(
-    _steam_path: &Path,
-    _launch_options: &[String],
-) -> Result<(), AppError> {
-    Err(unsupported("Elevated process management"))
-}
-
-pub fn request_steam_shutdown(_steam_path: &Path) -> bool {
-    false
+pub fn request_steam_shutdown(_steam_path: &Path, _elevated: bool) -> super::ShutdownRequest {
+    super::ShutdownRequest::default()
 }
 
 pub fn launch_steam(

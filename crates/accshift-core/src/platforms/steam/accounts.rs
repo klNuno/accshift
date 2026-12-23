@@ -72,20 +72,23 @@ fn kill_client(process_name: &str) -> Result<(), AppError> {
     wait_for_process_exit(process_name)
 }
 
-fn try_graceful_shutdown(steam_path: &Path) -> bool {
-    // Only wait when the shutdown request was actually delivered. Otherwise
-    // we would burn the full timeout before falling back to a kill.
-    if !os::request_steam_shutdown(steam_path) {
-        return false;
-    }
-    os::wait_for_process_exit(os::steam_process_name(), GRACEFUL_SHUTDOWN_WAIT_MS)
-        && os::wait_for_process_exit(os::steam_web_helper_process_name(), 2000)
-}
-
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum StopOutcome {
     NotRunning,
     Stopped,
     NeedsElevation,
+}
+
+/// The process side of a Steam stop, injected so its order runs in tests
+/// without a Steam client.
+struct StopIo<'a> {
+    client_running: &'a dyn Fn() -> bool,
+    /// Asks the client to exit; `true` asks with administrator rights.
+    request_shutdown: &'a dyn Fn(bool) -> os::ShutdownRequest,
+    /// Waits for the client, then its web helpers, to exit.
+    wait_for_exit: &'a dyn Fn() -> bool,
+    /// Kills what is left. The argument says whether the client still ran.
+    kill: &'a dyn Fn(bool) -> Result<(), AppError>,
 }
 
 pub(super) fn stop_steam(steam_path: &Path, force_kill: bool) -> Result<StopOutcome, AppError> {
@@ -97,21 +100,52 @@ pub(super) fn stop_steam(steam_path: &Path, force_kill: bool) -> Result<StopOutc
     if running.is_empty() {
         return Ok(StopOutcome::NotRunning);
     }
-    let mut steam_running = running.contains(&names[0]);
+    let io = StopIo {
+        client_running: &is_steam_running,
+        request_shutdown: &|elevated| os::request_steam_shutdown(steam_path, elevated),
+        wait_for_exit: &|| {
+            os::wait_for_process_exit(names[0], GRACEFUL_SHUTDOWN_WAIT_MS)
+                && os::wait_for_process_exit(names[1], 2000)
+        },
+        kill: &kill_steam_client_processes,
+    };
+    stop_running_steam(&io, running.contains(&names[0]), force_kill)
+}
 
+fn stop_running_steam(
+    io: &StopIo,
+    mut client_running: bool,
+    force_kill: bool,
+) -> Result<StopOutcome, AppError> {
     // An orphaned web helper with no client must not go through graceful
     // shutdown: delivering `-shutdown` spawns a real client just to stop it
     // again, burning the full graceful budget. Kill the orphan directly.
-    if steam_running && !force_kill {
-        if try_graceful_shutdown(steam_path) {
+    let mut uac_asked = false;
+    if client_running && !force_kill {
+        // Only wait when the shutdown request was actually delivered.
+        // Otherwise we would burn the full timeout before the kill.
+        let request = (io.request_shutdown)(false);
+        uac_asked = request.through_uac;
+        if request.delivered && (io.wait_for_exit)() {
             return Ok(StopOutcome::Stopped);
         }
         // The client may have exited while we waited on its helpers.
-        steam_running = is_steam_running();
+        client_running = (io.client_running)();
     }
 
-    match kill_steam_client_processes(steam_running) {
+    match (io.kill)(client_running) {
         Ok(()) => Ok(StopOutcome::Stopped),
+        // The client runs as administrator: it neither hears a request sent
+        // without those rights nor lets us kill it. Ask once through UAC. A
+        // web helper that lags behind the client exits on its own.
+        Err(AppError::SteamElevated)
+            if client_running
+                && !uac_asked
+                && (io.request_shutdown)(true).delivered
+                && ((io.wait_for_exit)() || !(io.client_running)()) =>
+        {
+            Ok(StopOutcome::Stopped)
+        }
         Err(AppError::SteamElevated) => Ok(StopOutcome::NeedsElevation),
         Err(e) => Err(e),
     }
@@ -198,8 +232,8 @@ pub(super) fn restore_auto_login_after_setup(
 //
 // Steam on Linux/macOS owns `registry.vdf` in memory and rewrites it at
 // shutdown, so the autologin write MUST happen *after* Steam stops. On
-// Windows the autologin lives in HKCU (OS-scope) so the order does not
-// matter, but the same flow works.
+// Windows the autologin lives in HKCU and Steam does not own it, but the
+// order is the same: a stop that fails must leave the autologin as it was.
 //
 // `pre_launch` runs after Steam is stopped and after the autologin is
 // written, so it can safely touch other Steam-owned files (e.g. persona
@@ -215,29 +249,9 @@ fn switch_autologin_and_relaunch(
 ) -> Result<(), AppError> {
     let previous = os::get_auto_login_user()?;
 
-    match stop_steam(steam_path, force_kill)? {
-        StopOutcome::NeedsElevation if run_as_admin && pre_launch.is_some() => {
-            // The elevated relaunch forwards to the still running client,
-            // which rewrites its Steam-owned files when it exits, so a
-            // pre_launch write (persona state) could only be lost. Refuse
-            // before changing anything rather than report a mode that was
-            // never applied.
-            return Err(AppError::FileRead(
-                "Steam runs as administrator and could not be closed, so the online or \
-                 invisible mode cannot be written. Close Steam, then switch again."
-                    .into(),
-            ));
-        }
-        // The existing elevated client would receive these arguments,
-        // including any custom game URI, in the previous session.
-        StopOutcome::NeedsElevation
-            if run_as_admin && extra_args.is_empty() && launch_options.trim().is_empty() =>
-        {
-            return relaunch_elevated(steam_path, next_username, &previous);
-        }
-        StopOutcome::NeedsElevation => return Err(AppError::SteamElevated),
-        StopOutcome::NotRunning | StopOutcome::Stopped => {}
-    }
+    // A client still alive would keep its account, ignore the relaunch and
+    // rewrite its files when it exits: write nothing before it is gone.
+    client_gone(stop_steam(steam_path, force_kill)?, is_steam_running)?;
 
     let mut args = parse_launch_options(launch_options);
     args.extend(extra_args.iter().map(|s| s.to_string()));
@@ -257,6 +271,18 @@ fn switch_autologin_and_relaunch(
         || revert_autologin(steam_path, &previous),
         |args| os::launch_steam(steam_path, run_as_admin, args),
     )
+}
+
+/// Whether a switch may go on after the stop. An orphaned web helper that
+/// needs elevation takes no launch arguments, so it does not block one.
+fn client_gone(
+    outcome: StopOutcome,
+    client_running: impl FnOnce() -> bool,
+) -> Result<(), AppError> {
+    match outcome {
+        StopOutcome::NeedsElevation if client_running() => Err(AppError::SteamElevated),
+        StopOutcome::NeedsElevation | StopOutcome::NotRunning | StopOutcome::Stopped => Ok(()),
+    }
 }
 
 fn stop_respawned_client() -> Result<(), AppError> {
@@ -344,25 +370,6 @@ pub(super) fn resolve_target(
         account_name: target.account_name,
         account_id,
     })
-}
-
-/// Windows-only path: elevated relaunch via UAC. The HKCU registry write is
-/// user-scope, so writing it while Steam still runs is safe (Steam does not
-/// own it).
-fn relaunch_elevated(
-    steam_path: &Path,
-    next_username: Option<&str>,
-    previous: &str,
-) -> Result<(), AppError> {
-    write_auto_login(next_username)?;
-    if let Err(e) = set_login_user_flags(steam_path, next_username) {
-        // Keep registry and loginusers.vdf consistent: undo the autologin
-        // write rather than relaunch into a mismatched state.
-        let _ = restore_auto_login_user(previous);
-        return Err(e);
-    }
-    os::kill_and_relaunch_steam_elevated(steam_path, &[])
-        .inspect_err(|_| revert_autologin(steam_path, previous))
 }
 
 /// Puts back the autologin and the loginusers.vdf flags of the account signed
@@ -814,5 +821,7 @@ fn clear_integrated_browser_cache_with(
     removed
 }
 
+#[cfg(test)]
+mod stop_tests;
 #[cfg(test)]
 mod tests;

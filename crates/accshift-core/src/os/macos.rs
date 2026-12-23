@@ -64,17 +64,6 @@ pub fn clear_auto_login_user() -> Result<(), AppError> {
     super::steam_registry::clear_auto_login_user(&registry_vdf_path()?)
 }
 
-pub fn kill_and_relaunch_steam_elevated(
-    steam_path: &Path,
-    launch_options: &[String],
-) -> Result<(), AppError> {
-    let _ = super::common::kill_process(steam_process_name());
-    let _ = super::common::kill_process(steam_web_helper_process_name());
-    super::common::wait_for_process_exit(steam_process_name(), 10_000);
-    super::common::wait_for_process_exit(steam_web_helper_process_name(), 5_000);
-    launch_steam(steam_path, false, launch_options)
-}
-
 fn resolve_installed_steam_app() -> Option<PathBuf> {
     // Ask Launch Services (via Spotlight metadata) where Steam.app is
     // actually installed instead of assuming /Applications. Covers users
@@ -94,7 +83,10 @@ fn resolve_installed_steam_app() -> Option<PathBuf> {
     Some(PathBuf::from(app_path).join("Contents/MacOS/steam_osx"))
 }
 
-pub fn request_steam_shutdown(steam_path: &Path) -> bool {
+pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> super::ShutdownRequest {
+    if elevated {
+        return super::ShutdownRequest::default();
+    }
     // Same mechanism as Windows: invoke the client binary with -shutdown,
     // which forwards the request to the running instance and exits. The
     // alternatives are dead ends: current Steam builds ignore steam://exit
@@ -120,7 +112,7 @@ pub fn request_steam_shutdown(steam_path: &Path) -> bool {
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else {
-        return false;
+        return super::ShutdownRequest::default();
     };
 
     // The messenger is itself named steam_osx and takes a few seconds to
@@ -136,7 +128,10 @@ pub fn request_steam_shutdown(steam_path: &Path) -> bool {
     // Past the timeout, assume the request was delivered; the detached
     // thread still reaps the messenger whenever it exits.
     let _ = rx.recv_timeout(std::time::Duration::from_secs(15));
-    true
+    super::ShutdownRequest {
+        delivered: true,
+        through_uac: false,
+    }
 }
 
 pub fn launch_steam(
