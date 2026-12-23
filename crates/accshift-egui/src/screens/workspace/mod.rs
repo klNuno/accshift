@@ -22,6 +22,8 @@ mod scroll;
 mod search;
 
 #[cfg(test)]
+mod a11y_tests;
+#[cfg(test)]
 mod scene_tests;
 #[cfg(test)]
 mod tests;
@@ -230,6 +232,17 @@ impl Workspace {
     /// list row).
     pub fn owns(&self, id: Id) -> bool {
         self.mount_ids.contains(&id)
+    }
+
+    /// The widget of the card or list row the arrow keys are on.
+    pub fn kb_widget(&self) -> Option<Id> {
+        let id = self.kb_focus.as_deref()?;
+        let (account, folder) = (format!("/a/{id}"), format!("/f/{id}"));
+        self.mounts
+            .iter()
+            .filter(|(key, _)| key.ends_with(&account) || key.ends_with(&folder))
+            .max_by_key(|(_, (generation, seen))| (*seen, *generation))
+            .map(|(key, (generation, _))| mount_id(key, *generation))
     }
 
     /// The card `item` on screen, as last drawn.

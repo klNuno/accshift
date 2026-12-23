@@ -244,6 +244,13 @@ impl Backend for MockBackend {
     fn open_logs_folder(&self) -> BackendResult<()> {
         self.call("open_logs_folder", json!({}))
     }
+    /// An invented folder: a scene shows no real one.
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        Some(r"C:\Users\Demo\AppData\Roaming\com.accshift.desktop\user".into())
+    }
+    fn open_settings_folder(&self) -> BackendResult<()> {
+        self.call("open_settings_folder", json!({}))
+    }
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>> {
         self.call("get_desktop_wallpaper", json!({}))
     }

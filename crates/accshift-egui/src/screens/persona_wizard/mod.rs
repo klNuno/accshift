@@ -102,7 +102,7 @@ fn name_style(v: &Vars) -> FieldStyle {
         background: v.bg,
         border_color: v.border,
         border_focus: v.fg.mix(0.35, v.border),
-        placeholder: v.fg_subtle.mix(0.55, Rgba::TRANSPARENT),
+        placeholder: v.fg_subtle,
         // Ascent and descent of the 15 px face, each rounded.
         caret_height: 20.0,
         caret_scaled: true,

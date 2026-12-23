@@ -10,12 +10,14 @@ pub(super) fn checkbox(
     rect: Rect,
     id: Id,
     checked: &mut bool,
+    label: &str,
     props: &DialogProps,
 ) -> bool {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *checked, ""));
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *checked, label));
     let focused = take_focus(ui, &response);
     let keyed = focused && ui.input(|i| i.key_pressed(Key::Space));
     if response.clicked() || keyed {

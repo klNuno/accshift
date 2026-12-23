@@ -53,7 +53,7 @@ fn label_style(vars: &Vars) -> TextStyle {
 fn description_style(vars: &Vars) -> TextStyle {
     TextStyle::new(11.0, 400)
         .line_height(LineHeight::Number(1.4))
-        .color(vars.fg_subtle.to_color32())
+        .color(vars.fg_subtle_raised().to_color32())
 }
 
 fn state_style(vars: &Vars) -> TextStyle {
