@@ -141,3 +141,73 @@ fn a_finished_journal_that_tells_of_a_doubt_is_never_copied_over() {
     assert_eq!(fs::read(&path).unwrap(), before);
     let _ = fs::remove_dir_all(&root);
 }
+
+// Regression: the doubt a cut left could not be written, and the account the
+// launcher names was believed over a session that may be two.
+#[test]
+fn nobody_is_named_when_the_doubt_cannot_be_written() {
+    let _config = config_guard();
+    let root = scratch("journal-doubt-unwritten");
+    let ctx = TempCtx { root: root.clone() };
+    let live = root.join("live");
+    let json = hook_fixture(&live).replace(r#""current": "config""#, r#""current": "identity""#);
+    let service = DescriptorService::new(
+        Descriptor::parse("test", &json).unwrap(),
+        DescriptorOrigin::Embedded,
+    );
+    seed_store(&live, SNOWFLAKE, None);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(SNOWFLAKE));
+
+    // Nothing the restore knows of is there: the launcher was used since.
+    let places = vec![journal::Place::Path {
+        live: live.join("Local Storage").join("leveldb"),
+        known: Vec::new(),
+    }];
+    let journal =
+        journal::RestoreJournal::new("discord", "bbbb2222", None, false, Vec::new(), places);
+    service.write_journal(&ctx, &journal).unwrap();
+    crate::storage::force_rename_failures(true);
+    let settled = service.settle_at_startup(&ctx);
+    crate::storage::force_rename_failures(false);
+
+    assert!(settled.is_err());
+    assert_eq!(service.current_account_id(&ctx), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+// Regression: an undo was held to the roots by the item it puts back, not by
+// the copy it takes or deletes.
+#[test]
+fn a_journal_touches_no_copy_a_restore_did_not_make() {
+    let _config = config_guard();
+    let root = scratch("journal-copies");
+    let ctx = TempCtx { root: root.clone() };
+    let live = root.join("live");
+    let service = service(&live);
+    seed_live_session(&live, b"aaaa1111");
+    let elsewhere = root.join("elsewhere.json");
+    fs::write(&elsewhere, b"not ours").unwrap();
+    let session = live.join("session.json");
+    let ours = live.join("session.json.accshift-restore-old-2");
+
+    for done in [false, true] {
+        fs::write(&ours, b"ours").unwrap();
+        let mut journal =
+            journal::RestoreJournal::new("gog", "bbbb2222", None, false, Vec::new(), Vec::new());
+        journal.done = done;
+        for backup in [&elsewhere, &live.join("other.json"), &ours] {
+            journal.steps.push(restore::Undo::File {
+                live: session.clone(),
+                backup: Some(backup.clone()),
+            });
+        }
+        service.write_journal(&ctx, &journal).unwrap();
+        service.settle_at_startup(&ctx).unwrap();
+        let expected: &[u8] = if done { b"aaaa1111" } else { b"ours" };
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"not ours");
+        assert_eq!(fs::read(&session).unwrap(), expected, "done: {done}");
+        assert!(!ours.exists());
+        seed_live_session(&live, b"aaaa1111");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
