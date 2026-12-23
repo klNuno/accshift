@@ -360,16 +360,18 @@ impl DescriptorService {
         if runtime.profile.identity.source.session_file().is_none() {
             return self.capture_current_account(app);
         }
-        let live = self.read_identity_in(runtime);
-        let captured = |id: &String| self.require_snapshot(app, runtime, id).is_ok();
-        let had_one = live.as_ref().is_some_and(captured);
-        self.capture_current_account(app)?;
-        let uncopied = match &live {
-            _ if had_one => false,
-            Some(id) => !self.blocked_ids(cfg).contains(id) && !captured(id),
-            None => self.holds_uncopied_session(app, runtime, by)?,
+        let Some(id) = self.read_identity_in(runtime) else {
+            // Never filed under the account recorded as signed in, which may
+            // not be the one that signed in.
+            if self.holds_uncopied_session(app, runtime, by)? {
+                return Err(self.unnamed_session_error());
+            }
+            return Ok(());
         };
-        if uncopied {
+        let captured = || self.require_snapshot(app, runtime, &id).is_ok();
+        let had_one = captured();
+        self.capture_current_account(app)?;
+        if !had_one && !self.blocked_ids(cfg).contains(&id) && !captured() {
             return Err(self.unnamed_session_error());
         }
         Ok(())
