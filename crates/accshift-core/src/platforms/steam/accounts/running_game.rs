@@ -1,20 +1,29 @@
-//! The game a stop of Steam would close, read before Steam is touched.
+//! The game a stop of Steam would close, read before Steam is touched, and
+//! ended before Steam once the user agreed to quit it.
 //!
 //! Steam publishes the running game's app id in its registry key and can
 //! leave it there after a crash. The id counts only while Steam runs and a
 //! process of the game's install folder is alive, so a stale one never
 //! blocks a switch.
 
+#[cfg(any(windows, test))]
+use std::path::Component;
 use std::path::Path;
 
 #[cfg(any(windows, test))]
 use super::games::load_library_paths;
 use crate::error::AppError;
 #[cfg(any(windows, test))]
+use crate::os;
+#[cfg(any(windows, test))]
 use crate::platforms::steam::vdf::vdf_tokenize_line;
 
-/// Refuses with the game's name while one runs, unless the caller was told
-/// to close it. Called before anything is stopped or written.
+/// How long a game has to be gone before Steam is asked to exit.
+#[cfg(any(windows, test))]
+const GAME_EXIT_WAIT_MS: u32 = 5_000;
+
+/// Refuses with the game's name while one runs, unless the user agreed to
+/// quit it. Ends nothing.
 pub(in crate::platforms::steam) fn refuse_running_game(
     steam_path: &Path,
     close_game: bool,
@@ -22,14 +31,38 @@ pub(in crate::platforms::steam) fn refuse_running_game(
     if close_game {
         return Ok(());
     }
-    match running_game(steam_path) {
-        Some(game) => Err(AppError::SteamGameRunning(game)),
+    settle_running_game(steam_path, false)
+}
+
+/// The first step of a Steam stop: refuses like [`refuse_running_game`], or
+/// ends the game when the user agreed to it.
+#[cfg(windows)]
+pub(super) fn settle_running_game(steam_path: &Path, close_game: bool) -> Result<(), AppError> {
+    settle(running_game(steam_path), close_game)
+}
+
+// `registry.vdf` has the same key on Linux and macOS, but nothing shows that
+// Steam keeps it current there.
+#[cfg(not(windows))]
+pub(super) fn settle_running_game(_steam_path: &Path, _close_game: bool) -> Result<(), AppError> {
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn settle(game: Option<LiveGame>, close_game: bool) -> Result<(), AppError> {
+    match game {
         None => Ok(()),
+        Some(game) if !close_game => Err(AppError::SteamGameRunning(game.name)),
+        Some(game) => {
+            // One that survives does not block: Steam is stopped over it.
+            os::end_own_processes(|exe| game.owns(exe), GAME_EXIT_WAIT_MS);
+            Ok(())
+        }
     }
 }
 
 #[cfg(windows)]
-fn running_game(steam_path: &Path) -> Option<String> {
+fn running_game(steam_path: &Path) -> Option<LiveGame> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
@@ -55,31 +88,52 @@ fn running_game(steam_path: &Path) -> Option<String> {
     live_game(steam_path, app_id, &live)
 }
 
-// `registry.vdf` has the same key on Linux and macOS, but nothing shows that
-// Steam keeps it current there.
-#[cfg(not(windows))]
-fn running_game(_steam_path: &Path) -> Option<String> {
-    None
+/// A game that runs, and the spellings of its install folder.
+#[cfg(any(windows, test))]
+struct LiveGame {
+    name: String,
+    roots: Vec<String>,
 }
 
-/// The name of the installed game `app_id` when one of the `live`
-/// executables runs from its folder.
 #[cfg(any(windows, test))]
-fn live_game(steam_path: &Path, app_id: u32, live: &[&Path]) -> Option<String> {
+impl LiveGame {
+    /// Whether `exe` runs from the game's folder and is not Steam's own.
+    fn owns(&self, exe: &Path) -> bool {
+        let steam = [
+            os::steam_process_name(),
+            os::steam_web_helper_process_name(),
+        ];
+        let exe = folded(exe);
+        let file = exe.rsplit('\\').next().unwrap_or_default();
+        if steam.iter().any(|name| name.eq_ignore_ascii_case(file)) {
+            return false;
+        }
+        self.roots.iter().any(|root| exe.starts_with(root))
+    }
+}
+
+/// The installed game `app_id` when one of the `live` executables runs from
+/// its folder.
+#[cfg(any(windows, test))]
+fn live_game(steam_path: &Path, app_id: u32, live: &[&Path]) -> Option<LiveGame> {
     let manifest_name = format!("appmanifest_{app_id}.acf");
     load_library_paths(steam_path).iter().find_map(|library| {
         let steamapps = library.join("steamapps");
         let manifest = std::fs::read_to_string(steamapps.join(&manifest_name)).ok()?;
         let folder = manifest_value(&manifest, "installdir")?;
+        // Only a folder below `common` is a game's.
+        let below = |part| matches!(part, Component::Normal(_));
+        if !Path::new(&folder).components().all(below) {
+            return None;
+        }
         let folder = steamapps.join("common").join(folder);
         // The library can sit behind a junction the process path resolves.
         let roots = [Some(folder.clone()), folder.canonicalize().ok()];
-        let roots: Vec<String> = roots.iter().flatten().map(|r| folded(r) + "\\").collect();
-        let runs = live.iter().any(|exe| {
-            let exe = folded(exe);
-            roots.iter().any(|root| exe.starts_with(root))
-        });
-        runs.then(|| manifest_value(&manifest, "name").unwrap_or_else(|| app_id.to_string()))
+        let game = LiveGame {
+            name: manifest_value(&manifest, "name").unwrap_or_else(|| app_id.to_string()),
+            roots: roots.iter().flatten().map(|r| folded(r) + "\\").collect(),
+        };
+        live.iter().any(|exe| game.owns(exe)).then_some(game)
     })
 }
 
@@ -130,6 +184,10 @@ mod tests {
         (root, game)
     }
 
+    fn name(game: Option<LiveGame>) -> Option<String> {
+        game.map(|game| game.name)
+    }
+
     #[test]
     fn a_live_process_of_the_game_folder_names_the_game() {
         let (root, game) = steam("running-game");
@@ -137,7 +195,7 @@ mod tests {
         let shouted = PathBuf::from(exe.to_string_lossy().to_uppercase());
         for exe in [&exe, &shouted] {
             assert_eq!(
-                live_game(&root, 730, &[Path::new("/other/app.exe"), exe]).as_deref(),
+                name(live_game(&root, 730, &[Path::new("/other/app.exe"), exe])).as_deref(),
                 Some("Counter-Strike 2"),
             );
         }
@@ -149,10 +207,10 @@ mod tests {
         let (root, game) = steam("stale-game");
         let neighbour = PathBuf::from(format!("{} Beta/cs2.exe", game.display()));
         // The game's process is gone, only a folder with a close name runs.
-        assert_eq!(live_game(&root, 730, &[&neighbour]), None);
-        assert_eq!(live_game(&root, 730, &[]), None);
+        assert_eq!(name(live_game(&root, 730, &[&neighbour])), None);
+        assert_eq!(name(live_game(&root, 730, &[])), None);
         // An app with no manifest: nothing can tell whether it still runs.
-        assert_eq!(live_game(&root, 570, &[&game.join("cs2.exe")]), None);
+        assert_eq!(name(live_game(&root, 570, &[&game.join("cs2.exe")])), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -168,5 +226,106 @@ mod tests {
     #[test]
     fn a_caller_told_to_close_the_game_is_not_asked_again() {
         assert!(refuse_running_game(Path::new("/nowhere"), true).is_ok());
+    }
+
+    // What runs in the game's folder is ended after a yes, so nothing else may
+    // pass for the game.
+    #[test]
+    fn steam_and_the_rest_of_the_library_never_pass_for_the_game() {
+        let (root, game) = steam("not-the-game");
+        let common = game.parent().unwrap();
+        std::fs::create_dir_all(common).unwrap();
+        for own in [
+            os::steam_process_name(),
+            os::steam_web_helper_process_name(),
+        ] {
+            assert_eq!(
+                name(live_game(&root, 730, &[&game.join(own)])),
+                None,
+                "{own}"
+            );
+        }
+
+        let manifest = common.with_file_name("appmanifest_730.acf");
+        for folder in ["..", ".", "../common"] {
+            std::fs::write(
+                &manifest,
+                format!("\"AppState\"\n{{\n\t\"installdir\"\t\t\"{folder}\"\n}}\n"),
+            )
+            .unwrap();
+            let other = common.canonicalize().unwrap().join("Other/other.exe");
+            assert_eq!(
+                name(live_game(&root, 730, &[&other])),
+                None,
+                "installdir {folder}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    const STAY: &str = "accshift-stay-up";
+
+    /// Not a test: the copies of this binary below run it alone and stay up
+    /// until they are ended.
+    #[test]
+    fn stay_up() {
+        if std::env::args().any(|arg| arg == STAY) {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    /// A harmless copy of this binary, running from `folder`.
+    #[cfg(windows)]
+    struct Copy(std::process::Child);
+
+    #[cfg(windows)]
+    impl Copy {
+        fn run(folder: &Path) -> Self {
+            std::fs::create_dir_all(folder).unwrap();
+            let exe = folder.join("game.exe");
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let mut command = os::hidden_command(&exe);
+            command
+                .args(["--exact", &format!("{module}::stay_up"), "--", STAY])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            Self(command.spawn().unwrap())
+        }
+
+        fn is_up(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Copy {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    // Regression: "Quit game" only stopped Steam and could leave the game up.
+    #[cfg(windows)]
+    #[test]
+    fn a_yes_ends_the_game_and_nothing_else() {
+        let (root, folder) = steam("quit-game");
+        let mut game = Copy::run(&folder.join("bin"));
+        let mut neighbour = Copy::run(&PathBuf::from(format!("{} Beta", folder.display())));
+        let live = || live_game(&root, 730, &[&folder.join("bin/game.exe")]);
+
+        assert!(matches!(
+            settle(live(), false),
+            Err(AppError::SteamGameRunning(name)) if name == "Counter-Strike 2"
+        ));
+        assert!(game.is_up(), "ended without a yes");
+
+        settle(live(), true).unwrap();
+        assert!(!game.is_up(), "the game is still up");
+        assert!(neighbour.is_up(), "another program was ended");
+
+        drop((game, neighbour));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -19,6 +19,7 @@ pub(crate) use games::{
     list_account_games, load_app_names, steam_user_data_path, NON_GAME_APP_IDS,
 };
 pub(super) use running_game::refuse_running_game;
+use running_game::settle_running_game;
 
 const KILL_WAIT_MS: u32 = 5000;
 // Windows exits in 2-5s; the wait stops as soon as it does.
@@ -74,9 +75,18 @@ fn kill_client(process_name: &str) -> Result<(), AppError> {
     wait_for_process_exit(process_name)
 }
 
+/// What the user asked of a stop of Steam.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StopOptions {
+    /// Kill the client at once instead of asking it to exit.
+    pub force_kill: bool,
+    /// The user agreed to quit the running game. Without it, a running game
+    /// refuses the stop.
+    pub close_game: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum StopOutcome {
-    NotRunning,
+enum StopOutcome {
     Stopped,
     NeedsElevation,
 }
@@ -84,6 +94,8 @@ pub(super) enum StopOutcome {
 /// The process side of a Steam stop, injected so its order runs in tests
 /// without a Steam client.
 struct StopIo<'a> {
+    /// Refuses the stop over a running game, or ends the game.
+    settle_game: &'a dyn Fn() -> Result<(), AppError>,
     client_running: &'a dyn Fn() -> bool,
     /// Asks the client to exit; `true` asks with administrator rights.
     request_shutdown: &'a dyn Fn(bool) -> os::ShutdownRequest,
@@ -93,16 +105,19 @@ struct StopIo<'a> {
     kill: &'a dyn Fn(bool) -> Result<(), AppError>,
 }
 
-pub(super) fn stop_steam(steam_path: &Path, force_kill: bool) -> Result<StopOutcome, AppError> {
+/// Stops Steam, its running game first. False when Steam did not run. On an
+/// error the client may still be up: nothing of its own may be written.
+pub(super) fn stop_steam(steam_path: &Path, options: StopOptions) -> Result<bool, AppError> {
     let names = [
         os::steam_process_name(),
         os::steam_web_helper_process_name(),
     ];
     let running = os::running_process_names(&names);
     if running.is_empty() {
-        return Ok(StopOutcome::NotRunning);
+        return Ok(false);
     }
     let io = StopIo {
+        settle_game: &|| settle_running_game(steam_path, options.close_game),
         client_running: &is_steam_running,
         request_shutdown: &|elevated| os::request_steam_shutdown(steam_path, elevated),
         wait_for_exit: &|| {
@@ -111,7 +126,15 @@ pub(super) fn stop_steam(steam_path: &Path, force_kill: bool) -> Result<StopOutc
         },
         kill: &kill_steam_client_processes,
     };
-    stop_running_steam(&io, running.contains(&names[0]), force_kill)
+    stop_client(&io, running.contains(&names[0]), options.force_kill)?;
+    Ok(true)
+}
+
+/// The whole stop: the game, the client, then whether the caller may go on.
+fn stop_client(io: &StopIo, client_running: bool, force_kill: bool) -> Result<(), AppError> {
+    (io.settle_game)()?;
+    let outcome = stop_running_steam(io, client_running, force_kill)?;
+    client_gone(outcome, io.client_running)
 }
 
 fn stop_running_steam(
@@ -246,14 +269,14 @@ fn switch_autologin_and_relaunch(
     run_as_admin: bool,
     launch_options: &str,
     extra_args: &[&str],
-    force_kill: bool,
+    stop: StopOptions,
     pre_launch: Option<impl FnOnce() -> Result<(), AppError>>,
 ) -> Result<(), AppError> {
     let previous = os::get_auto_login_user()?;
 
     // A client still alive would keep its account, ignore the relaunch and
     // rewrite its files when it exits: write nothing before it is gone.
-    client_gone(stop_steam(steam_path, force_kill)?, is_steam_running)?;
+    stop_steam(steam_path, stop)?;
 
     let mut args = parse_launch_options(launch_options);
     args.extend(extra_args.iter().map(|s| s.to_string()));
@@ -275,15 +298,16 @@ fn switch_autologin_and_relaunch(
     )
 }
 
-/// Whether a switch may go on after the stop. An orphaned web helper that
-/// needs elevation takes no launch arguments, so it does not block one.
+/// Whether the caller may go on after the stop. An orphaned web helper that
+/// needs elevation writes none of the client's files and takes no launch
+/// arguments, so it blocks nobody.
 fn client_gone(
     outcome: StopOutcome,
     client_running: impl FnOnce() -> bool,
 ) -> Result<(), AppError> {
     match outcome {
         StopOutcome::NeedsElevation if client_running() => Err(AppError::SteamElevated),
-        StopOutcome::NeedsElevation | StopOutcome::NotRunning | StopOutcome::Stopped => Ok(()),
+        StopOutcome::NeedsElevation | StopOutcome::Stopped => Ok(()),
     }
 }
 
@@ -630,7 +654,7 @@ pub fn switch_account(
     username: &str,
     run_as_admin: bool,
     launch_options: &str,
-    force_kill: bool,
+    stop: StopOptions,
 ) -> Result<(), AppError> {
     switch_autologin_and_relaunch(
         steam_path,
@@ -638,7 +662,7 @@ pub fn switch_account(
         run_as_admin,
         launch_options,
         &[],
-        force_kill,
+        stop,
         None::<fn() -> Result<(), AppError>>,
     )
 }
@@ -649,7 +673,7 @@ pub fn switch_account_and_launch_game(
     app_id: &str,
     run_as_admin: bool,
     launch_options: &str,
-    force_kill: bool,
+    stop: StopOptions,
 ) -> Result<(), AppError> {
     if app_id.is_empty() || !app_id.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::FileRead("Invalid app id".into()));
@@ -660,7 +684,7 @@ pub fn switch_account_and_launch_game(
         run_as_admin,
         launch_options,
         &["-applaunch", app_id],
-        force_kill,
+        stop,
         None::<fn() -> Result<(), AppError>>,
     )
 }
@@ -669,7 +693,7 @@ pub fn add_account(
     steam_path: &Path,
     run_as_admin: bool,
     launch_options: &str,
-    force_kill: bool,
+    stop: StopOptions,
 ) -> Result<(), AppError> {
     switch_autologin_and_relaunch(
         steam_path,
@@ -677,13 +701,17 @@ pub fn add_account(
         run_as_admin,
         launch_options,
         &[],
-        force_kill,
+        stop,
         None::<fn() -> Result<(), AppError>>,
     )
 }
 
-pub fn forget_account(steam_path: &Path, steam_id: &str) -> Result<(), AppError> {
-    forget_account_with(steam_path, steam_id, || stop_steam(steam_path, false))
+pub fn forget_account(
+    steam_path: &Path,
+    steam_id: &str,
+    stop: StopOptions,
+) -> Result<(), AppError> {
+    forget_account_with(steam_path, steam_id, || stop_steam(steam_path, stop))
 }
 
 /// `forget_account` with the Steam stop injected, so the read/stop/write order
@@ -691,7 +719,7 @@ pub fn forget_account(steam_path: &Path, steam_id: &str) -> Result<(), AppError>
 fn forget_account_with(
     steam_path: &Path,
     steam_id: &str,
-    stop: impl FnOnce() -> Result<StopOutcome, AppError>,
+    stop: impl FnOnce() -> Result<bool, AppError>,
 ) -> Result<(), AppError> {
     // Remove account entry from loginusers.vdf.
     let loginusers_path = steam_path.join("config").join("loginusers.vdf");
@@ -708,10 +736,7 @@ fn forget_account_with(
     // Steam keeps loginusers.vdf in memory and rewrites it on exit. Editing it
     // while Steam runs silently resurrects the entry. Stop Steam first
     // (graceful, then kill); it stays closed afterwards.
-    match stop()? {
-        StopOutcome::NeedsElevation => return Err(AppError::SteamElevated),
-        StopOutcome::NotRunning | StopOutcome::Stopped => {}
-    }
+    stop()?;
 
     // Read again: what Steam flushed while it shut down (MostRecent,
     // timestamps, an account added this session) must survive the edit.
@@ -751,7 +776,7 @@ pub fn switch_account_mode(
     mode: &str,
     run_as_admin: bool,
     launch_options: &str,
-    force_kill: bool,
+    stop: StopOptions,
 ) -> Result<(), AppError> {
     let (target, state) = prepare_mode(steam_path, username, steam_id, mode)?;
     let account_id = target.account_id;
@@ -762,7 +787,7 @@ pub fn switch_account_mode(
         run_as_admin,
         launch_options,
         &[],
-        force_kill,
+        stop,
         Some(|| {
             replaced = Some(set_persona_state(steam_path, account_id, state)?);
             Ok(())
@@ -784,11 +809,14 @@ pub fn switch_account_mode(
 /// Delete Steam's web cache with Steam stopped the way a switch stops it
 /// (graceful first, so it is not killed mid-write of its VDFs), then start it
 /// again if it was running.
-pub fn clear_integrated_browser_cache(steam_path: &Path) -> Result<(), AppError> {
+pub fn clear_integrated_browser_cache(
+    steam_path: &Path,
+    stop: StopOptions,
+) -> Result<(), AppError> {
     let steam_was_running = is_steam_running();
     clear_integrated_browser_cache_with(
         &os::steam_htmlcache_path()?,
-        || stop_steam(steam_path, false),
+        || stop_steam(steam_path, stop),
         || {
             if steam_was_running {
                 os::launch_steam(steam_path, false, &[])
@@ -801,14 +829,10 @@ pub fn clear_integrated_browser_cache(steam_path: &Path) -> Result<(), AppError>
 
 fn clear_integrated_browser_cache_with(
     htmlcache_path: &Path,
-    stop: impl FnOnce() -> Result<StopOutcome, AppError>,
+    stop: impl FnOnce() -> Result<bool, AppError>,
     relaunch: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<(), AppError> {
-    let stopped = match stop()? {
-        StopOutcome::NeedsElevation => return Err(AppError::SteamElevated),
-        StopOutcome::NotRunning => false,
-        StopOutcome::Stopped => true,
-    };
+    let stopped = stop()?;
 
     let removed = if htmlcache_path.exists() {
         fs::remove_dir_all(htmlcache_path).map_err(|e| AppError::FileRead(e.to_string()))

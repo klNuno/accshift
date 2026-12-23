@@ -1,6 +1,6 @@
 //! The order of a Steam stop, without a Steam client.
 
-use super::{client_gone, stop_running_steam, StopIo, StopOutcome};
+use super::{client_gone, stop_client, stop_running_steam, StopIo, StopOutcome};
 use crate::error::AppError;
 use crate::os::ShutdownRequest;
 use std::cell::{Cell, RefCell};
@@ -41,6 +41,7 @@ impl ElevatedClient {
 
     fn stop(&self, force_kill: bool) -> StopOutcome {
         let io = StopIo {
+            settle_game: &|| Ok(()),
             client_running: &|| self.running.get(),
             request_shutdown: &|elevated| {
                 self.calls
@@ -103,6 +104,7 @@ fn a_declined_prompt_is_not_asked_again() {
 #[test]
 fn an_orphaned_elevated_helper_never_starts_a_client() {
     let io = StopIo {
+        settle_game: &|| Ok(()),
         client_running: &|| false,
         request_shutdown: &|_| panic!("a request would open a client"),
         wait_for_exit: &|| panic!("nothing was asked"),
@@ -121,4 +123,62 @@ fn a_switch_goes_on_only_once_the_client_is_gone() {
     assert!(matches!(elevated, Err(AppError::SteamElevated)));
     assert!(client_gone(StopOutcome::NeedsElevation, || false).is_ok());
     assert!(client_gone(StopOutcome::Stopped, || panic!("already stopped")).is_ok());
+}
+
+// Regression: a bulk edit, a forget and a cache clear failed with Steam
+// already closed when only a web helper outlived it.
+#[test]
+fn a_helper_that_outlives_the_client_blocks_no_caller() {
+    let client = ElevatedClient::new(SENT, SENT, false);
+    let stop = |exits: bool| {
+        let io = StopIo {
+            settle_game: &|| Ok(()),
+            client_running: &|| client.running.get(),
+            request_shutdown: &|_| {
+                client.running.set(!exits);
+                SENT
+            },
+            // The helper is still up.
+            wait_for_exit: &|| false,
+            kill: &|_| Err(AppError::SteamElevated),
+        };
+        client.running.set(true);
+        stop_client(&io, true, false)
+    };
+    stop(true).unwrap();
+    assert!(matches!(stop(false), Err(AppError::SteamElevated)));
+}
+
+#[test]
+fn the_game_is_settled_before_anything_of_steam_is_touched() {
+    let calls = RefCell::new(Vec::new());
+    let stop = |force_kill: bool, settled: fn() -> Result<(), AppError>| {
+        calls.borrow_mut().clear();
+        let io = StopIo {
+            settle_game: &|| {
+                calls.borrow_mut().push("game");
+                settled()
+            },
+            client_running: &|| false,
+            request_shutdown: &|_| {
+                calls.borrow_mut().push("ask");
+                SENT
+            },
+            wait_for_exit: &|| true,
+            kill: &|_| {
+                calls.borrow_mut().push("kill");
+                Ok(())
+            },
+        };
+        stop_client(&io, true, force_kill)
+    };
+    for (force_kill, touched) in [(false, "ask"), (true, "kill")] {
+        let refused = stop(force_kill, || {
+            Err(AppError::SteamGameRunning("Portal 2".into()))
+        });
+        assert!(matches!(refused, Err(AppError::SteamGameRunning(_))));
+        assert_eq!(*calls.borrow(), ["game"]);
+        stop(force_kill, || Ok(())).unwrap();
+        assert_eq!(*calls.borrow(), ["game", touched]);
+    }
 }

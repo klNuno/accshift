@@ -121,6 +121,13 @@ impl SteamSwitchParams {
         serde_json::from_value(params).map_err(|e| format!("Invalid Steam switch params: {e}"))
     }
 
+    pub fn stop_options(&self) -> super::accounts::StopOptions {
+        super::accounts::StopOptions {
+            force_kill: self.force_kill(),
+            close_game: self.close_game,
+        }
+    }
+
     pub fn force_kill(&self) -> bool {
         ShutdownMode::from_setting(self.shutdown_mode.as_deref()) == ShutdownMode::Force
     }
