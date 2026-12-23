@@ -51,13 +51,18 @@ pub(super) fn live_owners(live: &Path) -> [String; 3] {
     ]
 }
 
+/// The copies a restore left, at any depth: each sits beside its live item.
 pub(super) fn leftovers(live: &Path) -> Vec<String> {
-    fs::read_dir(live)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains(".accshift-restore-"))
-        .collect()
+    let mut found = Vec::new();
+    for entry in fs::read_dir(live).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.contains(".accshift-restore-") {
+            found.push(name);
+        } else if entry.path().is_dir() {
+            found.extend(leftovers(&entry.path()));
+        }
+    }
+    found
 }
 
 /// `aaaa` signed in, `bbbb` captured, and a switch to it cut at `step`.

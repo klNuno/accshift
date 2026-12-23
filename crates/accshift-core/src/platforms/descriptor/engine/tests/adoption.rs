@@ -55,6 +55,25 @@ fn a_switch_keeps_the_session_of_an_account_nobody_tracks() {
 }
 
 #[test]
+fn a_switch_stops_when_the_untracked_account_cannot_be_listed() {
+    let _config = config_guard();
+    let root = scratch("adopt-not-listed");
+    let (service, ctx, live) = drifted(&root);
+
+    let config = crate::storage::portable_config_path(&*ctx).unwrap();
+    let blocked = crate::storage::block_temp_file(&config);
+    let captured = service.capture_current_account(&*ctx);
+    drop(blocked);
+    assert!(
+        captured.is_err(),
+        "nothing on screen would lead to the captured session"
+    );
+    assert_eq!(service.read_identity(&*ctx).as_deref(), Some(OTHER));
+    assert!(live.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_switch_keeps_an_untracked_session_when_no_account_is_recorded() {
     let _config = config_guard();
     let root = scratch("adopt-no-marker");

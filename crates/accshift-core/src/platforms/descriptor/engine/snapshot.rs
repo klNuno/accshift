@@ -435,8 +435,11 @@ impl DescriptorService {
             self.delete_snapshot(app, &target);
             return Ok(());
         }
-        let _ = config_bridge::touch_account(app, &self.descriptor.id, &target, now_unix_ms());
+        let touched =
+            config_bridge::touch_account(app, &self.descriptor.id, &target, now_unix_ms());
         if !tracked {
+            // Nothing would lead back to the capture without a row.
+            touched?;
             let found = self
                 .runtime(app)
                 .ok()

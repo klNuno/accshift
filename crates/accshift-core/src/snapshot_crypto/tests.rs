@@ -31,6 +31,8 @@ fn a_duplicated_snapshot_outlives_the_one_it_was_copied_from() {
     let first = dir.join("first");
     write_encrypted_bytes(&first.join("nested").join("a.dat"), b"alpha").unwrap();
     fs::write(first.join("legacy.dat"), b"plain").unwrap();
+    // The session had this folder and nothing in it.
+    fs::create_dir_all(first.join("empty")).unwrap();
     let second = dir.join("second");
 
     duplicate_snapshot(&first, &second).unwrap();
@@ -45,6 +47,7 @@ fn a_duplicated_snapshot_outlives_the_one_it_was_copied_from() {
         decrypted(&second.join("legacy.dat")).as_deref(),
         Some(&b"plain"[..])
     );
+    assert!(second.join("empty").is_dir());
     assert!(!second.join("missing").exists());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -127,6 +130,38 @@ fn a_swap_interrupted_between_its_renames_is_recovered() {
     let error = replace_dir_with(&dest, |_| Err("still locked".to_string())).unwrap_err();
 
     assert_eq!(error, "still locked");
+    assert_eq!(
+        decrypted(&dest.join("a.dat")).as_deref(),
+        Some(&b"alpha"[..])
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// Regression: the capture went on without the one set aside, then dropped it.
+#[cfg(windows)]
+#[test]
+fn a_capture_waits_until_the_one_set_aside_is_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = scratch_dir("replace-dir-held");
+    let dest = dir.join("session");
+    let aside = capture_sibling(&dest, CAPTURE_OLD_SUFFIX);
+    write_encrypted_bytes(&aside.join("a.dat"), b"alpha").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(aside.join("a.dat"))
+        .unwrap();
+    let mut staged = false;
+    let replaced = replace_dir_with(&dest, |to| {
+        staged = true;
+        write_encrypted_bytes(&to.join("b.dat"), b"beta")
+    });
+    assert!(settle_interrupted_captures(&dir).is_err());
+    drop(held);
+
+    assert!(replaced.is_err() && !staged);
+    settle_interrupted_captures(&dir).unwrap();
     assert_eq!(
         decrypted(&dest.join("a.dat")).as_deref(),
         Some(&b"alpha"[..])
