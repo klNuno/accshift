@@ -25,12 +25,12 @@ pub mod wayland;
 use accshift_app::lifecycle::boot::{BOOT_FAILSAFE, BOOT_FAILSAFE_MESSAGE, BOOT_FAILSAFE_SOURCE};
 use accshift_app::lifecycle::deep_link;
 use accshift_app::lifecycle::single_instance::SingleInstance;
-use accshift_app::real::RealBackend;
-use accshift_core::config;
+use accshift_app::real::{RealBackend, CLOSE_LOCK_TIMEOUT};
+use accshift_core::{config, lock};
 use accshift_theme::WindowBackdrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long after the last move the geometry is saved.
@@ -71,7 +71,7 @@ impl Geometry {
     }
 }
 
-/// The geometry waiting to be saved, and whether a save thread runs.
+/// The last geometry not on disk yet, and whether a save thread runs.
 #[derive(Default)]
 struct Saver {
     pending: Mutex<Option<Geometry>>,
@@ -79,22 +79,24 @@ struct Saver {
 }
 
 impl Saver {
-    fn take(&self) -> Option<Geometry> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+    fn pending(&self) -> MutexGuard<'_, Option<Geometry>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
-}
 
-fn save(backend: &RealBackend, g: Geometry) {
-    let _ = config::save_window_geometry(
-        backend.context().as_ref(),
-        g.width,
-        g.height,
-        g.position,
-        Some(g.scale),
-    );
+    /// Writes the last geometry, once a running operation gives the storage
+    /// back or `wait` elapses. It is read under the lock, so of two saves
+    /// waiting together none puts an older geometry over a newer one, and it
+    /// stays pending until it is on disk.
+    fn write(&self, backend: &RealBackend, wait: Duration) -> Result<(), String> {
+        let ctx = backend.context().as_ref();
+        let _lock = lock::acquire_for_write(ctx, wait).map_err(|e| e.to_string())?;
+        let Some(g) = *self.pending() else {
+            return Ok(());
+        };
+        config::save_window_geometry(ctx, g.width, g.height, g.position, Some(g.scale))?;
+        self.pending().take_if(|pending| *pending == g);
+        Ok(())
+    }
 }
 
 /// The main window's frame. Windows and Linux: borderless, the app draws
@@ -415,7 +417,9 @@ impl Host {
     }
 
     /// On every move: the last
-    /// geometry lands 700 ms after the moves stop, off the UI thread.
+    /// geometry lands 700 ms after the moves stop, off the UI thread, or once
+    /// a running operation ends. One that cannot be written waits for the
+    /// next move or the close.
     pub fn moved(&self, geometry: Option<Geometry>) {
         if !self.save_allowed() {
             return;
@@ -423,7 +427,7 @@ impl Host {
         let Some(geometry) = geometry else {
             return;
         };
-        *self.saver.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(geometry);
+        *self.saver.pending() = Some(geometry);
         if self.saver.running.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -431,29 +435,32 @@ impl Host {
         let backend = Arc::clone(&self.backend);
         std::thread::spawn(move || loop {
             std::thread::sleep(GEOMETRY_SAVE_DEBOUNCE);
-            match saver.take() {
-                Some(geometry) => save(&backend, geometry),
-                None => {
-                    saver.running.store(false, Ordering::SeqCst);
-                    // A move between the take and the release.
-                    let missed = saver
-                        .pending
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some();
-                    if missed && !saver.running.swap(true, Ordering::SeqCst) {
-                        continue;
-                    }
-                    break;
-                }
+            if saver.write(&backend, CLOSE_LOCK_TIMEOUT).is_err() {
+                saver.running.store(false, Ordering::SeqCst);
+                break;
+            }
+            if saver.pending().is_some() {
+                continue;
+            }
+            saver.running.store(false, Ordering::SeqCst);
+            // A move between the check and the release.
+            let missed = saver.pending().is_some();
+            if !missed || saver.running.swap(true, Ordering::SeqCst) {
+                break;
             }
         });
     }
 
     /// First step of the close: the
-    /// save runs on its own thread (the config lock may wait 5 s on the
-    /// CLI); the receiver says when it landed. `None`: nothing queued.
-    pub fn start_close_save(&self, geometry: Option<Geometry>) -> Option<Receiver<()>> {
+    /// save runs on its own thread and waits up to `lock_wait` for a running
+    /// operation; the receiver says how it went. Without a `geometry`
+    /// (a maximized window), the last one a move left waiting is saved.
+    /// `None`: nothing to save.
+    pub fn start_close_save(
+        &self,
+        geometry: Option<Geometry>,
+        lock_wait: Duration,
+    ) -> Option<Receiver<Result<(), String>>> {
         if !self.save_allowed() {
             let _ = accshift_core::logging::append_app_log(
                 self.backend.context(),
@@ -464,14 +471,15 @@ impl Host {
             );
             return None;
         }
-        let geometry = geometry?;
-        // Newer than anything the debounce holds, and never undone by it.
-        self.saver.take();
+        {
+            let mut pending = self.saver.pending();
+            *pending = Some(geometry.or(*pending)?);
+        }
+        let saver = Arc::clone(&self.saver);
         let backend = Arc::clone(&self.backend);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            save(&backend, geometry);
-            let _ = tx.send(());
+            let _ = tx.send(saver.write(&backend, lock_wait));
         });
         Some(rx)
     }

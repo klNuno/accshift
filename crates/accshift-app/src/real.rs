@@ -53,8 +53,8 @@ use std::time::Duration;
 /// Cross-process lock budget of every mutating command.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long the last store writes at close wait for a running operation,
-/// their window already hidden. Longer than the slowest switch: Riot waits
+/// How long the last store writes and the window geometry wait at close for
+/// a running operation, their window already hidden. Longer than the slowest switch: Riot waits
 /// 45 s for an identity it cannot confirm, on top of its close and launch.
 pub const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 
