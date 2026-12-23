@@ -493,6 +493,9 @@ impl CardPass<'_> {
         };
         let _sense = crate::bench::span("card_sense");
         sense_only(ui, screen, id, &label);
+        if let Node::Account(a) = &p.node {
+            a11y::account(ui.ctx(), id, a, a.active, f.locale);
+        }
         if !matches!(p.node, Node::Header(_)) {
             entrance(ui, id, f.v);
         }

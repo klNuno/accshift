@@ -146,6 +146,33 @@ fn the_active_and_the_ticked_cards_say_so() {
     assert_eq!(tick(&mut run), Some(Toggled::True));
 }
 
+/// Regression: a card scrolled out of the window was a bare button.
+#[test]
+fn a_card_out_of_the_window_still_says_its_state() {
+    let mut run = open("workspace-huge-100");
+    let active = |nodes: Vec<Node>| -> Vec<String> {
+        nodes
+            .iter()
+            .filter(|node| node.is_selected() == Some(true) && node.description().is_some())
+            .filter_map(|node| node.label().map(str::to_string))
+            .collect()
+    };
+    let shown = active(nodes(&mut run));
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    run.send(Event::PointerMoved(pos2(430.0, 300.0)));
+    run.send(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -3000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    wait(&mut run, 600);
+    let (_, _, y, _, h) = run.boxes().into_iter().find(|b| b.0 == shown[0]).unwrap();
+    assert!(y + h < 0.0, "the card is still in the window, at {y}");
+    assert_eq!(active(nodes(&mut run)), shown);
+}
+
 #[test]
 fn the_theme_editor_names_its_boxes() {
     let mut run = open("theme-editor-glass-dark-100");
