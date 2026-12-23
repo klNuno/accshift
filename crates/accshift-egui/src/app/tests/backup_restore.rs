@@ -698,6 +698,70 @@ fn a_descriptor_install_that_fails_while_the_restore_waits_cancels_it() {
 }
 
 #[test]
+fn a_restore_naming_eight_platforms_stays_in_the_window_and_scrolls() {
+    let ctx = Context::default();
+    let (mut app, _mock) = restore_app_with(&ctx, |commands| {
+        let platforms: Vec<Value> = (0..8)
+            .map(|n| {
+                json!({
+                    "name": format!("Platform {n}"), "replaces": n % 2 == 0,
+                    "program": format!("client-{n}.exe --profile=main --no-splash")
+                })
+            })
+            .collect();
+        let mut preview = commands["backup_restore"][0]["result"]["preview"].clone();
+        preview["platforms"] = json!(platforms);
+        commands["backup_select_import_file"] = json!([{ "args": {}, "result": "C:/b.json" }]);
+        commands["backup_preview"] = json!([{ "args": {}, "result": preview }]);
+    });
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(860.0, 440.0));
+    let draw = |app: &mut AppModel, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(window),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.frame(ui));
+        output.textures_delta.clear();
+    };
+    draw(&mut app, vec![]);
+    app.toggle_settings_panel();
+    app.apply_settings(&ctx, SettingsAction::ImportBackup);
+    pump_until(&mut app, &ctx, |app| app.confirm_mount.is_some());
+    // The faces load over the first frames.
+    for _ in 0..5 {
+        draw(&mut app, vec![]);
+    }
+    let id = egui::Id::unique(crate::ui::components::dialog::CONFIRM_ID)
+        .with(app.confirm_mount.unwrap());
+    let part = |name: &str| ctx.read_response(id.with(name)).map(|r| r.rect).unwrap();
+    for name in ["box", "cancel", "confirm"] {
+        assert!(
+            window.contains_rect(part(name)),
+            "{name} leaves the window: {:?}",
+            part(name)
+        );
+    }
+    let offset = || ctx.data(|d| d.get_temp::<f32>(id.with("scroll"))).unwrap();
+    assert_eq!(offset(), 0.0);
+    draw(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(part("box").center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    draw(&mut app, vec![]);
+    assert!(offset() > 0.0, "the list does not scroll");
+}
+
+#[test]
 fn a_descriptor_changed_since_its_preview_says_to_add_it_again() {
     let changed = accshift_core::platforms::descriptor::library::CHANGED_SINCE_PREVIEW;
     let ctx = Context::default();

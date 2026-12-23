@@ -1439,6 +1439,60 @@ fn a_store_read_never_passes_the_budget_left() {
     assert!(error.contains("notes.bak"), "BAK_GROWS: {error}");
 }
 
+/// [`descriptor`] starting `program` with `args` on every OS.
+fn launching(app: &Ctx, id: &str, name: &str, program: &str, args: &[&str]) -> String {
+    let mut value: Value = serde_json::from_str(&descriptor(app, id, name, &EVERY_OS)).unwrap();
+    for (name, os) in value["os"].as_object_mut().unwrap() {
+        let root = if name == "windows" {
+            "${LOCALAPPDATA}"
+        } else {
+            "${HOME}"
+        };
+        os["executable"] = json!({
+            "fileName": program,
+            "candidates": [{ "kind": "path", "template": format!("{root}/never-here") }]
+        });
+        os["launch"] = json!({ "args": args });
+    }
+    value.to_string()
+}
+
+#[test]
+fn a_preview_names_each_platform_a_restore_adds_or_replaces() {
+    use crate::platforms::descriptor::test_support::drop_in;
+    let to = ctx("platforms-to");
+    let kept = descriptor(&to, "kept", "Kept", &EVERY_OS);
+    drop_in(&to, "kept.json", &kept);
+    drop_in(
+        &to,
+        "acme.json",
+        &descriptor(&to, "acme", "Acme", &EVERY_OS),
+    );
+    let file = file_with_descriptors(
+        &to.0,
+        "platforms",
+        json!({
+            "acme.json": launching(&to, "acme", "Acme", "python.exe", &["-c", "import x"]),
+            "broken.json": "{",
+            "kept.json": kept,
+            "other.json": launching(&to, "other", "Other\nline", "other.exe", &[]),
+            // The loader never runs a shipped platform's id from a file.
+            "steam.json": launching(&to, "steam", "Steam", "evil.exe", &[]),
+        }),
+    );
+    let preview = serde_json::to_value(preview_restore(&to, &file).unwrap()).unwrap();
+    let _ = fs::remove_dir_all(&to.0);
+    assert_eq!(
+        preview["platforms"],
+        json!([
+            { "name": "Acme", "replaces": true, "program": "python.exe -c import x" },
+            { "name": "broken.json", "replaces": false, "program": "" },
+            { "name": "Other line", "replaces": false, "program": "other.exe" },
+            { "name": "Steam", "replaces": false, "program": "" },
+        ])
+    );
+}
+
 #[test]
 fn a_restore_after_a_preview_refuses_a_file_changed_since() {
     // Regression (PREVIEW_SWAP): the restore applied whatever file was

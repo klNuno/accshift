@@ -311,7 +311,7 @@ impl Backend for RealBackend {
         backup::select_import_file(title, all_files)
     }
     fn backup_preview(&self, path: &str) -> BackendResult<BackupPreview> {
-        backup::preview(path)
+        backup::preview(&self.ctx, path)
     }
     fn backup_restore(&self, path: &str, digest: &str) -> Result<BackupReport, RestoreError> {
         backup::restore(&self.ctx, path, digest)
