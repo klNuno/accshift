@@ -460,3 +460,33 @@ fn a_copy_left_by_an_undo_is_deleted_later() {
     assert!(!service.journal_path(&ctx).unwrap().exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+// Regression: only the files a journal names were held to the roots of the
+// descriptor, not its registry values.
+#[test]
+fn a_journal_writes_no_registry_value_outside_the_roots() {
+    const ELSEWHERE: &str = "Software\\AccshiftElsewhere";
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("cut-roots");
+    let (service, ctx, live) = cut(&root, 1);
+    let path = service.journal_path(&ctx).unwrap();
+    let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut moved = 0;
+    for step in journal["steps"].as_array_mut().unwrap() {
+        if let Some(key) = step.pointer_mut("/value/item/key") {
+            *key = ELSEWHERE.into();
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 1);
+    fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(
+        reg::read(RegistryHive::CurrentUser, ELSEWHERE, "userId"),
+        None
+    );
+    assert_eq!(live_owners(&live), ["aaaa"; 3]);
+    let _ = fs::remove_dir_all(&root);
+}

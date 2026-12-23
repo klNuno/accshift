@@ -1149,6 +1149,30 @@ fn accounts_added_outside_the_app_are_discovered_and_stay_forgotten_once_forgott
     let _ = fs::remove_dir_all(&root);
 }
 
+// Regression: only the profiles that ask for the blocklist read it back, while
+// every one that has to remember a forgotten account writes to it.
+#[test]
+fn a_forgotten_account_is_not_discovered_again_when_the_config_tracks_who_is_in() {
+    let _config = config_guard();
+    let root = scratch("discovery-config");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    fs::create_dir_all(live.join("savegames").join(UUID_ONE)).unwrap();
+    let json = log_fixture(&live)
+        .replace(
+            r#""blocklistOnForget": true"#,
+            r#""blocklistOnForget": false"#,
+        )
+        .replace(r#""current": "identity""#, r#""current": "config""#);
+    let descriptor = Descriptor::parse("test", &json).unwrap();
+    let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+    assert_eq!(service.read_accounts(&ctx).unwrap().len(), 1);
+
+    service.forget(&ctx, UUID_ONE).unwrap();
+    assert_eq!(service.read_accounts(&ctx).unwrap().len(), 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_path_with_several_candidates_uses_the_one_that_exists() {
     let _config = config_guard();

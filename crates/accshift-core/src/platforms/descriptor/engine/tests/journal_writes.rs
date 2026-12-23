@@ -115,3 +115,29 @@ fn only_a_finished_journal_is_copied_over() {
     assert_ne!(fs::read(&path).unwrap(), before);
     let _ = fs::remove_dir_all(&root);
 }
+
+// Regression: a finished journal may still say that nobody knows whose session
+// is live, and nothing else does.
+#[test]
+fn a_finished_journal_that_tells_of_a_doubt_is_never_copied_over() {
+    let root = scratch("journal-doubt");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service(&root.join("live"));
+    let mut journal =
+        journal::RestoreJournal::new("gog", "bbbb2222", None, true, Vec::new(), Vec::new());
+    service.mark_done(&ctx, &mut journal).unwrap();
+    let path = service.journal_path(&ctx).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    journal.steps.push(restore::Undo::File {
+        live: root.join("live").join("session.json"),
+        backup: None,
+    });
+    crate::storage::force_rename_failures(true);
+    let written = service.write_journal(&ctx, &journal);
+    crate::storage::force_rename_failures(false);
+
+    assert!(written.is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let _ = fs::remove_dir_all(&root);
+}
