@@ -9,7 +9,7 @@
 //!
 //! PRIVACY CONSTRAINT: only the account id leaves this module.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::{HookContext, HookIdentity, NativeHook};
@@ -20,9 +20,9 @@ const USERS_PATH: &str = "users";
 const SESSION_PATH: &str = "session";
 
 /// How long after the settings, in milliseconds, a session is still the one of
-/// their account: the app writes both when it starts. An estimate, no real start
-/// was timed.
-const SAME_START: u64 = 60_000;
+/// their account. The app writes both when it starts, the session first and the
+/// settings about a second later: this is for a version that does the reverse.
+const SAME_START: u64 = 5_000;
 
 pub struct UserFilesHook;
 
@@ -38,22 +38,16 @@ impl NativeHook for UserFilesHook {
     }
 
     fn identity(&self, ctx: &HookContext) -> Option<HookIdentity> {
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(ctx.path(USERS_PATH)?).ok()? {
-            let entry = entry.ok()?;
-            if is_user_file(&entry.file_name().to_string_lossy()) {
-                // One whose date is unknown may be the newest.
-                files.push((written(&entry.path())?, entry.path()));
-            }
-        }
+        let files = user_files(ctx)?;
         let newest = files.iter().map(|(written, _)| *written).max()?;
         if !ctx.is_current(newest) {
             return None;
         }
-        // Renewed since, or the one of somebody who signed in since: the next
-        // start of the app tells.
-        let session = ctx.path(SESSION_PATH).and_then(written);
-        if session.is_some_and(|session| session > newest + SAME_START) {
+        // Without one, the app is on its sign-in form. A newer one was renewed
+        // since, or is the one of somebody who signed in since: the next start of
+        // the app tells.
+        let session = ctx.path(SESSION_PATH).and_then(written)?;
+        if session > newest + SAME_START {
             return None;
         }
         // An older one names another account, so nobody is better than a guess
@@ -73,6 +67,26 @@ impl NativeHook for UserFilesHook {
     fn late_session(&self) -> Option<&'static str> {
         Some(SESSION_PATH)
     }
+
+    fn opening_since(&self, ctx: &HookContext, started: u64) -> Option<u64> {
+        let session = ctx.path(SESSION_PATH).and_then(written)?;
+        let named = user_files(ctx).and_then(|files| files.iter().map(|file| file.0).max());
+        let opened = session >= started && named.is_some_and(|named| named >= session);
+        (!opened).then(|| session.max(started))
+    }
+}
+
+/// The settings of the accounts, and when each was last written. `None` when a
+/// date is unknown: that one may be the newest.
+fn user_files(ctx: &HookContext) -> Option<Vec<(u64, PathBuf)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(ctx.path(USERS_PATH)?).ok()? {
+        let entry = entry.ok()?;
+        if is_user_file(&entry.file_name().to_string_lossy()) {
+            files.push((written(&entry.path())?, entry.path()));
+        }
+    }
+    Some(files)
 }
 
 /// `user_unknown.ini` is the one of nobody.
@@ -138,7 +152,9 @@ mod tests {
 
     impl Users {
         fn new() -> Self {
-            Self(crate::test_fs::TempDir::new("accshift-ea-users"))
+            let users = Self(crate::test_fs::TempDir::new("accshift-ea-users"));
+            users.write("cookie.ini", b"sealed", 500);
+            users
         }
 
         /// Writes a settings file, last written `at` seconds after 1970.
@@ -153,13 +169,16 @@ mod tests {
             self
         }
 
-        fn named(&self) -> Option<String> {
+        fn context(&self) -> HookContext {
             let paths = [
                 (USERS_PATH.to_string(), self.0.to_path_buf()),
                 (SESSION_PATH.to_string(), self.0.join("cookie.ini")),
             ];
-            let ctx = HookContext::new(paths.into_iter().collect());
-            USER_FILES.identity(&ctx).map(|found| found.id)
+            HookContext::new(paths.into_iter().collect())
+        }
+
+        fn named(&self) -> Option<String> {
+            USER_FILES.identity(&self.context()).map(|found| found.id)
         }
     }
 
@@ -213,6 +232,39 @@ mod tests {
         ] {
             users.write("cookie.ini", b"sealed", at);
             assert_eq!(users.named().is_some(), named, "session written at {at}");
+        }
+    }
+
+    #[test]
+    fn no_session_names_nobody() {
+        let users = Users::new();
+        users.write("user_1.ini", ONE.as_bytes(), 1000);
+        assert!(users.named().is_some());
+        std::fs::remove_file(users.0.join("cookie.ini")).unwrap();
+        assert_eq!(users.named(), None);
+        assert_eq!(USER_FILES.opening_since(&users.context(), 2_000_000), None);
+    }
+
+    /// In seconds: the session, the settings, the start of the app.
+    #[test]
+    fn a_start_is_over_once_the_session_and_then_the_settings_are_written() {
+        let users = Users::new();
+        for (session, settings, started, since) in [
+            // From the last start.
+            (1000, 1001, 2000, Some(2000)),
+            // Put there by a switch.
+            (1999, 1001, 2000, Some(2000)),
+            // The next one, not yet named.
+            (2001, 1001, 2000, Some(2001)),
+            (2001, 2002, 2000, None),
+            // Somebody signed in long after the start.
+            (9000, 2002, 2000, Some(9000)),
+            (9000, 9001, 2000, None),
+        ] {
+            users.write("cookie.ini", b"sealed", session);
+            users.write("user_1.ini", ONE.as_bytes(), settings);
+            let found = USER_FILES.opening_since(&users.context(), started * 1000);
+            assert_eq!(found, since.map(|since| since * 1000), "{session}");
         }
     }
 

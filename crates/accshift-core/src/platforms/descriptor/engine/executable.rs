@@ -189,6 +189,53 @@ impl DescriptorService {
         })
     }
 
+    /// When the launcher started, or what starts it while it is not there yet.
+    fn started(&self, names: &[String], folders: Option<&LauncherFolders>) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(started) = *self.probes.started.lock().unwrap() {
+            return self.any_running(names, folders).then_some(started);
+        }
+        let look = |names: &[String]| {
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            with_picks(folders, |picks| {
+                crate::os::own_process_started(&refs, picks)
+            })
+        };
+        look(names.get(..1)?).or_else(|| look(&names[1..]))
+    }
+
+    /// Leaves a launcher that is opening its session the time to get the next
+    /// one: see [`NativeHook::opening_since`](hooks::NativeHook).
+    fn let_it_open(
+        &self,
+        app: &dyn AppContext,
+        profile: &OsProfile,
+        folders: Option<&LauncherFolders>,
+    ) {
+        let IdentitySource::NativeHook { name, paths } = &profile.identity.source else {
+            return;
+        };
+        let Some(hook) = hooks::hook(name).filter(|hook| hook.late_session().is_some()) else {
+            return;
+        };
+        let Ok(runtime) = self.runtime(app) else {
+            return;
+        };
+        let ctx = runtime.hook_context(paths);
+        let opening = || {
+            self.started(&profile.close.processes, folders)
+                .and_then(|started| hook.opening_since(&ctx, started))
+                .is_some_and(|since| {
+                    now_unix_ms().saturating_sub(since) < OPENING_LIMIT.as_millis() as u64
+                })
+        };
+        // The clock may have been set back since.
+        let asked = Instant::now();
+        while asked.elapsed() < OPENING_LIMIT && opening() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Closes the launcher and waits for it to actually exit, so nothing races
     /// its exit-time flush of the session files to disk.
     ///
@@ -206,6 +253,7 @@ impl DescriptorService {
             return Ok(());
         };
         let folders = self.launcher_folders(app, profile);
+        self.let_it_open(app, profile, folders.as_ref());
         // The launcher itself comes first in the list.
         let was_open = self.any_running(std::slice::from_ref(launcher), folders.as_ref());
         let refs: Vec<&str> = close.processes.iter().map(String::as_str).collect();

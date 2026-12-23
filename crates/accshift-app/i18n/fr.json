@@ -436,6 +436,7 @@
   "toast.launcherReplaced": "{launcher} est en cours de mise à jour, donc sa session n'a pas été touchée. Attends la fin, puis réessaie.",
   "toast.unnamedSession": "{launcher} : Accshift ne peut pas savoir quel compte est connecté, donc ne peut pas garder sa session. Déconnecte-toi là-bas, ou reconnecte-toi si c'est déjà fait, puis réessaie.",
   "toast.unnamedAutoSignIn": "{launcher} : Accshift ne peut pas savoir quel compte est connecté, donc ne peut pas garder sa session. Reconnecte-toi là-bas en cochant \"Auto Sign In\" (connexion automatique), puis réessaie.",
+  "toast.unnamedYet": "{launcher} : Accshift ne peut pas encore savoir quel compte est connecté, donc ne peut pas garder sa session. Attends que l'application soit ouverte, puis réessaie.",
   "toast.noRiotProfilesFound": "Aucun profil Riot pour l'instant. Clique sur + pour en ajouter un.",
   "toast.noBattleNetAccountsFound": "Aucun compte Battle.net trouvé. Connecte-toi à Battle.net au moins une fois puis rafraîchis.",
   "toast.noUbisoftAccountsFound": "Aucun compte Ubisoft trouvé. Connecte-toi à Ubisoft Connect au moins une fois puis rafraîchis.",

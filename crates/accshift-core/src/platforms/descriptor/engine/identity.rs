@@ -96,15 +96,7 @@ impl DescriptorService {
             IdentitySource::Synthetic => None,
             IdentitySource::NativeHook { name, paths } => {
                 let hook = hooks::hook(name)?;
-                // Only paths the descriptor declared, and only after the
-                // sandbox has cleared them: a hook cannot widen its own reach.
-                let resolved = paths
-                    .iter()
-                    .filter_map(|(key, template)| {
-                        runtime.path(template).ok().map(|path| (key.clone(), path))
-                    })
-                    .collect();
-                let mut ctx = HookContext::new(resolved);
+                let mut ctx = runtime.hook_context(paths);
                 if let (Some(put), Some(key)) = (&runtime.last_switch, hook.late_session()) {
                     if ctx.path(key).and_then(file_mark) == put.log_mark {
                         // The session is still the one put in place, and the

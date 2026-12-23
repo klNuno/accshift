@@ -83,6 +83,12 @@ pub fn own_process_running(process_names: &[&str], picks: Option<Picks<'_>>) -> 
     common::own_process_running(process_names, picks)
 }
 
+/// When the last of `process_names` to start did, in Unix milliseconds cut down
+/// to the second. `None` when none runs in the current user's own session.
+pub fn own_process_started(process_names: &[&str], picks: Option<Picks<'_>>) -> Option<u64> {
+    common::own_process_started(process_names, picks)
+}
+
 /// Kill `process_names`, wait up to `timeout_ms` for them to exit, then sleep
 /// `settle` so exit-time file flushes complete. Returns the names of what is
 /// still alive. No-op when nothing is running. Only the current user's own

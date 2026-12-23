@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -176,6 +176,8 @@ struct TestProbes {
     stuck: std::sync::Mutex<Vec<String>>,
     /// The one process that runs, `None` to look at the machine.
     open: std::sync::Mutex<Option<String>>,
+    /// When it was started, in Unix milliseconds.
+    started: std::sync::Mutex<Option<u64>>,
     /// Panics before this step of a restore, which stops it with nothing
     /// cleaned up, as a power cut would.
     power_cut_at: std::sync::Mutex<Option<usize>>,
@@ -381,6 +383,15 @@ impl Runtime<'_> {
         Ok(resolved)
     }
 
+    /// What a hook gets: only paths the descriptor declared, and only after the
+    /// sandbox has cleared them, so it cannot widen its own reach.
+    fn hook_context(&self, paths: &BTreeMap<String, PathTemplate>) -> HookContext {
+        let resolved = paths
+            .iter()
+            .filter_map(|(key, template)| Some((key.clone(), self.path(template).ok()?)));
+        HookContext::new(resolved.collect())
+    }
+
     /// Refuses a file of `jsonMembers` that something else in the state also
     /// takes. The validation compares the paths as they are written, and two
     /// variables may lead to one place.
@@ -492,8 +503,15 @@ fn session_names_itself(source: &IdentitySource) -> bool {
     matches!(source, IdentitySource::NativeHook { .. }) || source.session_file().is_some()
 }
 
+/// How long a launcher may take to open its session. One that starts with
+/// Windows was seen to take 12 s, and one with no network never gets there.
+const OPENING_LIMIT: Duration = Duration::from_secs(30);
+
 /// What the user is told when nobody can say whose session is there.
 fn unnamed_end(source: &IdentitySource) -> &'static str {
+    if late_session(source).is_some() {
+        return UNNAMED_YET;
+    }
     let hook = match source {
         IdentitySource::NativeHook { name, .. } => hooks::hook(name),
         _ => None,
@@ -655,6 +673,15 @@ const UNNAMED_AUTO_SIGN_IN: &str = ": could not tell which account is signed in,
 /// [`unnamed_session`], where the user is to sign in and never to sign out.
 pub fn unnamed_auto_sign_in(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_AUTO_SIGN_IN)
+}
+
+/// The same, for a launcher that names its account at each start: see
+/// [`NativeHook::late_session`](hooks::NativeHook).
+const UNNAMED_YET: &str = ": could not tell yet which account is signed in, so its session cannot be kept. Wait until it has opened, then try again.";
+
+/// [`unnamed_session`], where the user only has to wait.
+pub fn unnamed_yet(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_YET)
 }
 
 /// What follows the name of a launcher that was replaced during an operation.

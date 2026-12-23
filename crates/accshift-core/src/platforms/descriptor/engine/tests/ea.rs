@@ -251,7 +251,7 @@ fn a_session_the_app_replaced_and_did_not_name_is_not_captured() {
 
         assert_eq!(ea.current(), None, "opened: {opened}");
         let error = ea.switch(TWO).unwrap_err();
-        assert!(unnamed_session(&error).is_some(), "{error}");
+        assert!(unnamed_yet(&error).is_some(), "{error}");
         assert_eq!(ea.cookie(), live, "the live session was replaced");
         assert_eq!([ONE, TWO].map(|id| ea.captured(id)), before);
 
@@ -273,7 +273,7 @@ fn a_session_used_after_a_cut_is_never_replaced_without_a_copy() {
         let live = ea.cookie();
 
         let error = ea.switch(other).unwrap_err();
-        assert!(unnamed_session(&error).is_some(), "{error}");
+        assert!(unnamed_yet(&error).is_some(), "{error}");
         assert_eq!(ea.cookie(), live, "replaced, cut at step {step}");
 
         // What a switch that failed does.
@@ -292,13 +292,92 @@ fn a_session_renewed_while_the_app_is_open_waits_for_its_next_start() {
     ea.wait_an_hour();
     ea.new_session(TWO);
     let error = ea.switch(ONE).unwrap_err();
-    assert!(unnamed_session(&error).is_some(), "{error}");
+    assert!(unnamed_yet(&error).is_some(), "{error}");
 
     // What a switch that failed does.
     assert_eq!(ea.start().as_deref(), Some(TWO));
     let live = ea.cookie();
     ea.switch(ONE).unwrap();
     assert_eq!(ea.captured(TWO), live);
+}
+
+/// The name of a process nobody has.
+const NO_LAUNCHER: &str = "accshift-no-launcher.exe";
+
+/// Runs since `started`, in Unix milliseconds.
+fn running(started: u64) -> Machine {
+    let ea = machine_with("ea-running", |profile| {
+        profile.launch = None;
+        profile.close.processes = vec![NO_LAUNCHER.to_string()];
+    })
+    .with_two_accounts();
+    *ea.service.probes.started.lock().unwrap() = Some(started);
+    ea
+}
+
+/// The server has taken the session the app opened, and the app has not
+/// written the next one: closed there, it leaves a session nobody can open.
+#[test]
+fn an_app_that_opens_its_session_is_closed_once_it_has_the_next_one() {
+    for (put_there, add) in [(true, false), (true, true), (false, false)] {
+        let ea = running(now_unix_ms());
+        if put_there {
+            ea.switch(TWO).unwrap();
+            ea.switch(ONE).unwrap();
+        } else {
+            // `ONE` since the last time the app ran.
+            ea.switch(ONE).unwrap();
+            ea.start().unwrap();
+            for name in ["cookie.ini", "user_0000001.ini"] {
+                let file = fs::File::options().write(true).open(ea.at(name)).unwrap();
+                file.set_modified(SystemTime::now() - Duration::from_secs(3600))
+                    .unwrap();
+            }
+        }
+        *ea.service.probes.open.lock().unwrap() = Some(NO_LAUNCHER.to_string());
+        let (session, settings) = (ea.at("cookie.ini"), ea.at("user_0000001.ini"));
+        let app = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            fs::write(session, format!("{ONE} next")).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            fs::write(settings, format!("user.userid={ONE}\r\n")).unwrap();
+        });
+        if add {
+            ea.begin();
+        } else {
+            ea.switch(TWO).unwrap();
+        }
+        app.join().unwrap();
+        let kept = ea.captured(ONE);
+        assert_eq!(kept, Some(format!("{ONE} next")), "{put_there} {add}");
+    }
+}
+
+/// With no network, it never gets the next one.
+#[test]
+fn an_app_open_for_long_is_closed_at_once() {
+    let ea = running(now_unix_ms() - 3_600_000);
+    ea.switch(ONE).unwrap();
+    let file = fs::File::options()
+        .write(true)
+        .open(ea.at("cookie.ini"))
+        .unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(7200))
+        .unwrap();
+    *ea.service.probes.open.lock().unwrap() = Some(NO_LAUNCHER.to_string());
+    let asked = std::time::Instant::now();
+    ea.switch(TWO).unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(10));
+}
+
+/// It opens on the sign-in form, whatever the newest settings say.
+#[test]
+fn an_app_with_no_session_has_nobody_signed_in() {
+    let ea = machine("ea-signed-out").with_two_accounts();
+    fs::remove_file(ea.at("cookie.ini")).unwrap();
+    assert_eq!(ea.current(), None);
+    ea.switch(ONE).unwrap();
+    assert_eq!(ea.start().as_deref(), Some(ONE));
 }
 
 #[test]

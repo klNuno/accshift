@@ -229,6 +229,10 @@ there is one nobody is named. Nor is anybody when the session is clearly newer t
 id beside it: the launcher renewed it, or somebody else signed in since, and its next
 start tells which.
 
+Such a launcher may also trade its session for another each time it starts. Closed
+halfway, it leaves one that nothing opens any more. So before it is closed it gets up to
+30 seconds from its start to write the next one, then the id.
+
 `nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to

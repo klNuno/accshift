@@ -89,6 +89,14 @@ pub trait NativeHook: Sync {
         None
     }
 
+    /// Since when, in Unix milliseconds, a launcher that runs since `started` has
+    /// been opening its session, for one that gets another in exchange. `None`
+    /// once the next one is written and named. Closed before that, the launcher
+    /// may leave a session that nothing opens any more.
+    fn opening_since(&self, _ctx: &HookContext, _started: u64) -> Option<u64> {
+        None
+    }
+
     /// Whether a sign-out in the launcher ends the sessions accshift keeps, and
     /// only a sign-in with "Auto Sign In" ticked says who is there. The user is
     /// then never told to sign out.
