@@ -155,3 +155,98 @@ fn an_ini_file_without_sections_is_read_too() {
         Some("2222")
     );
 }
+
+/// The service, with or without what tells that there is a session.
+fn gated(live: &Path, kind: &str, gate: bool, adopts: bool) -> DescriptorService {
+    let mut service = service(live, kind);
+    for profile in service.descriptor.os.values_mut() {
+        profile.setup.adopt_signed_in = adopts;
+        if !gate {
+            profile.state.capture_when.clear();
+        }
+    }
+    service
+}
+
+/// Neither an add nor a switch goes on, and the session stays.
+fn assert_stops(service: &DescriptorService, ctx: &dyn AppContext, live: &Path, case: &str) {
+    let files =
+        || ["account", "session.json", "auth/token"].map(|file| fs::read(live.join(file)).ok());
+    let before = files();
+    for switches in [false, true] {
+        let error = if switches {
+            service.switch(ctx, LISTED).err()
+        } else {
+            service.begin(ctx).err()
+        };
+        let case = format!("{case}, switches {switches}");
+        let said = error.as_deref().and_then(unnamed_session);
+        assert_eq!(said, Some("Test Launcher"), "{case}: {error:?}");
+        assert!(files() == before, "{case}: the session changed");
+    }
+}
+
+/// An account to switch to.
+const LISTED: &str = "9999";
+
+fn list_one(service: &DescriptorService, ctx: &dyn AppContext, live: &Path, kind: &str) {
+    sign_in(live, kind, LISTED);
+    service.capture_current_account(ctx).unwrap();
+    assert!(service.has_snapshot(ctx, LISTED));
+}
+
+/// The sign-in is somewhere the descriptor does not look.
+#[test]
+fn an_id_with_no_session_beside_it_stops_an_add_and_a_switch() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        for (gate, adopts) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("{kind}, gate {gate}, adopts {adopts}");
+            let root = scratch("file-id-alone");
+            let live = root.join("live");
+            let ctx = TempCtx { root: root.clone() };
+            let service = gated(&live, kind, gate, adopts);
+            let lose_the_session = || {
+                fs::remove_file(live.join("session.json")).unwrap();
+                fs::remove_dir_all(live.join("auth")).unwrap();
+            };
+            list_one(&service, &ctx, &live, kind);
+            sign_in(&live, kind, "1111");
+            lose_the_session();
+            assert_stops(&service, &ctx, &live, &case);
+            assert!(!service.snapshot_root(&ctx, "1111").unwrap().exists());
+
+            // Signed back in, then out: the account has its capture.
+            for switches in [true, false] {
+                sign_in(&live, kind, "1111");
+                service.capture_current_account(&ctx).unwrap();
+                assert!(service.snapshot_has_content(&ctx, "1111"), "{case}");
+                lose_the_session();
+                if switches {
+                    service.switch(&ctx, LISTED).unwrap();
+                    continue;
+                }
+                let status = service.begin(&ctx).unwrap();
+                assert_eq!(status.state, "waiting_for_client", "{case}");
+                assert!(!live.join("account").exists(), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_session_with_no_id_stops_an_add_and_a_switch() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        for gate in [true, false] {
+            let root = scratch("file-id-missing");
+            let live = root.join("live");
+            let ctx = TempCtx { root: root.clone() };
+            let service = gated(&live, kind, gate, true);
+            list_one(&service, &ctx, &live, kind);
+            // Too short for the declared format.
+            sign_in(&live, kind, "22");
+            assert_stops(&service, &ctx, &live, &format!("{kind}, gate {gate}"));
+        }
+    }
+}

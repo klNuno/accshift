@@ -20,6 +20,7 @@ mod packaged;
 mod previous;
 mod registry_values;
 mod rockstar;
+mod uncopied;
 mod used_after_a_cut;
 
 /// Over a folder a test keeps, or its own.

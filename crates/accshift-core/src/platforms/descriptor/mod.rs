@@ -657,4 +657,17 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn half_a_jagex_session_is_not_captured() {
+        // Nothing names the account: what is left of a session would be listed
+        // as one more. An account is only added once both halves are there.
+        let (loaded, _) = load_embedded();
+        let jagex = loaded.iter().find(|d| d.id == ids::JAGEX).unwrap();
+        for profile in jagex.os.values() {
+            let gate = &profile.state.capture_when;
+            assert_eq!(gate.len(), 2);
+            assert_eq!(format!("{gate:?}"), format!("{:?}", profile.setup.confirm));
+        }
+    }
 }

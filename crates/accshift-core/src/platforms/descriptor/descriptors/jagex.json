@@ -47,6 +47,17 @@
             "clearOnSetup": true,
             "snapshotMarker": true
           }
+        ],
+        "captureWhen": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${LOCALAPPDATA}/Microsoft/Credentials/C5F6B4FF052E05B4F26961945E953169"
+          },
+          {
+            "kind": "pathNonEmpty",
+            "path": "${LOCALAPPDATA}/jagex launcher/auth",
+            "recursive": true
+          }
         ]
       },
       "close": {

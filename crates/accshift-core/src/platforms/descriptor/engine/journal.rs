@@ -25,9 +25,9 @@ pub(super) struct RestoreJournal {
     pub(super) steps: Vec<Undo>,
     /// Every live item, to tell whether someone used the launcher since.
     pub(super) places: Vec<Place>,
-    /// The live state may mix two accounts, on a platform where only the
-    /// launcher's own id names it: nobody is named, and no capture of it
-    /// replaces another. Lasts until a session is put in place or captured.
+    /// The live state may mix two accounts, on a platform where nothing else
+    /// remembers it: nobody is named, and no capture of it replaces another or
+    /// lists an account. Lasts until a session is put in place or captured.
     pub(super) in_doubt: bool,
 }
 
@@ -305,7 +305,7 @@ impl DescriptorService {
                     .iter()
                     .any(|place| place.touched(&journal.steps));
             if used {
-                journal.in_doubt = self.only_the_launcher_names();
+                journal.in_doubt = self.writes_doubt_down();
                 // Only accshift writes in the account folders: a swap of two
                 // captures is undone, or one cut halfway would lose both.
                 let (live, mut swaps) = std::mem::take(&mut journal.steps)
@@ -473,12 +473,15 @@ impl DescriptorService {
         Ok(())
     }
 
-    /// Whether no record can say that nobody is signed in: the launcher's own
-    /// id is read as it is.
-    fn only_the_launcher_names(&self) -> bool {
+    /// Whether only the journal can say that the live state is in doubt. The
+    /// launcher's own id is read as it is. Without any id, a record that names
+    /// nobody is also what a cancelled add leaves, before a sign-in to keep.
+    fn writes_doubt_down(&self) -> bool {
         self.profile().is_ok_and(|profile| {
-            profile.identity.current == CurrentSource::Identity
-                && !matches!(profile.identity.source, IdentitySource::LogTail { .. })
+            let identity = &profile.identity;
+            matches!(identity.source, IdentitySource::Synthetic)
+                || identity.current == CurrentSource::Identity
+                    && !matches!(identity.source, IdentitySource::LogTail { .. })
         })
     }
 
@@ -486,12 +489,15 @@ impl DescriptorService {
     /// to its end, or it left a doubt. A journal that cannot be read right now
     /// may say so.
     pub(super) fn live_in_doubt(&self, app: &dyn AppContext) -> bool {
-        if !self.only_the_launcher_names() {
+        if !self.writes_doubt_down() {
             return false;
         }
         match self.journal_path(app).map(fs::read) {
             Ok(Ok(bytes)) => serde_json::from_slice::<RestoreJournal>(&bytes)
-                .map_or(true, |journal| journal.in_doubt || !journal.done),
+                // With no place, it only swaps what is stored.
+                .map_or(true, |journal| {
+                    journal.in_doubt || !journal.done && !journal.places.is_empty()
+                }),
             Ok(Err(e)) => e.kind() != std::io::ErrorKind::NotFound,
             Err(_) => false,
         }
@@ -527,7 +533,9 @@ impl DescriptorService {
     /// touches none of them, and the account has no capture until it is undone.
     pub(crate) fn settle_at_startup(&self, app: &dyn AppContext) -> Result<(), String> {
         let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
-        remove(&snapshots.join(IDENTITY_SCRATCH_DIR))?;
+        let scratch = snapshots.join(IDENTITY_SCRATCH_DIR);
+        free_dir_secrets(&scratch);
+        remove(&scratch)?;
         snapshot_crypto::settle_interrupted_captures(&snapshots)?;
         // 2.0.3 swapped every item of a capture on its own.
         for account in fs::read_dir(&snapshots).into_iter().flatten().flatten() {

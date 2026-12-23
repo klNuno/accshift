@@ -213,6 +213,14 @@ and drops the newer.
 Set `beforeCapture` too, so a switch refused because the launcher stays open
 captures nothing.
 
+When accshift put no account in place, an add takes the session it finds as the
+account being added, whatever `adoptSignedIn` says, unless a listed account already
+has a copy of all that `clearOnSetup` would delete. A switch lists such a session too,
+under an id of its own, before it replaces it. It compares the whole session, since it
+also writes over what `clearOnSetup` leaves alone. A forgotten account that is still
+signed in is listed again this way. After a restore cut halfway, what is live may be
+half a session: both stop, as below, until the user signs out.
+
 A hook may read an id that the launcher writes beside the session, once it has started
 on the account, as `ea-user-files` does. A switch or an add then remembers the account
 it put in place. That account stays the answer while the session is the very same file.
@@ -225,6 +233,8 @@ start tells which.
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
 sign back in when that is already done, rather than replace it with no copy kept.
+With `jsonFile` and `iniFile` both also stop there without `captureWhen`, and when
+the file holds an id for which no session was ever captured.
 Where a sign-out in the launcher ends the copies too, the hook says so, as
 `rockstar-auto-sign-in` does, and the user is asked to sign in again instead.
 
@@ -352,7 +362,8 @@ captured. `captureWhen` takes the same conditions:
 | `sinceStart`        | `ms` have passed since the add started.                                                           |
 
 `adoptSignedIn` takes the session already on the machine as the new account,
-instead of wiping it and asking the user to sign in again.
+instead of wiping it and asking the user to sign in again. With `synthetic`, an add
+does it without being asked.
 
 ### `successor`: a launcher that was replaced
 

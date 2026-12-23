@@ -205,6 +205,27 @@ impl Machine {
             .collect()
     }
 
+    /// Leaves what was signed in to since the cut for `id`. With no id to tell
+    /// whose it is, that waits until the user signs out.
+    fn leave_for(&self, id: &str, case: &str) {
+        if case.starts_with("synthetic") {
+            let there = || {
+                let files = self.launcher.files.iter();
+                let read = files.map(|(file, _)| fs::read(self.live.join(file)).ok());
+                read.collect::<Vec<_>>()
+            };
+            let before = there();
+            let error = self.service.switch(&self.ctx, id).err();
+            let said = error.as_deref().and_then(unnamed_session);
+            assert_eq!(said, Some("Test Launcher"), "{case}: {error:?}");
+            assert!(there() == before, "{case}: the session changed");
+            for (file, _) in self.launcher.files {
+                fs::remove_file(self.live.join(file)).unwrap();
+            }
+        }
+        self.service.switch(&self.ctx, id).unwrap();
+    }
+
     fn named(&self) -> Option<String> {
         self.service.current_account_id(&self.ctx)
     }
@@ -251,7 +272,7 @@ fn a_session_signed_in_to_after_a_cut_replaces_no_good_capture() {
             assert_eq!(leftovers(&machine.live), Vec::<String>::new(), "{case}");
         }
 
-        machine.service.switch(&machine.ctx, outgoing).unwrap();
+        machine.leave_for(outgoing, case);
         assert!(machine.capture_is(outgoing, "good"), "{case}");
         assert!(machine.capture_is(incoming, "good"), "{case}");
         assert!(machine.live_is(outgoing, "good"), "{case}");
@@ -272,8 +293,8 @@ fn a_session_half_rewritten_after_a_cut_replaces_no_good_capture() {
             if startup {
                 machine.service.settle_at_startup(&machine.ctx).unwrap();
             }
-            machine.service.switch(&machine.ctx, outgoing).unwrap();
             let case = format!("{case}, item {only} rewritten");
+            machine.leave_for(outgoing, &case);
             assert!(machine.capture_is(outgoing, "good"), "{case}");
             assert!(machine.capture_is(incoming, "good"), "{case}");
             assert!(machine.live_is(outgoing, "good"), "{case}");
@@ -289,7 +310,7 @@ fn an_account_first_signed_in_to_after_a_cut_is_still_captured() {
         if startup {
             machine.service.settle_at_startup(&machine.ctx).unwrap();
         }
-        machine.service.switch(&machine.ctx, outgoing).unwrap();
+        machine.leave_for(outgoing, case);
         assert!(machine.capture_is(outgoing, "good"), "{case}");
         assert!(machine.capture_is(incoming, "good"), "{case}");
         // An opaque session names nobody to store it for.

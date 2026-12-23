@@ -459,8 +459,12 @@ fn a_forgotten_account_does_not_come_back_with_the_session_put_back() {
     service.forget(&ctx, "aaaa1111").unwrap();
 
     service.switch(&ctx, "bbbb2222").unwrap();
-    assert_eq!(config_bridge::accounts(&ctx, "gog").len(), 1);
     assert!(!service.has_snapshot(&ctx, "aaaa1111"));
+    // Nothing says that the session put back is the forgotten one: it is kept,
+    // like any other that no account has.
+    let accounts = config_bridge::accounts(&ctx, "gog");
+    assert!(accounts.iter().all(|row| row.account_id != "aaaa1111"));
+    assert_eq!(accounts.len(), 2);
     let _ = fs::remove_dir_all(&root);
 }
 
