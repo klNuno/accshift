@@ -399,7 +399,11 @@ fn delete_folder_confirm_deletes_on_confirm_and_keeps_on_cancel() {
     assert!(demo.stores.folders().folder(SMURFS).is_some());
 
     demo.activate(STEAM, &AppMenuCommand::DeleteFolder(folder));
-    assert_eq!(demo.confirm(), vec![AppEffect::RefreshCurrentItems]);
+    let effects = demo.confirm();
+    let [AppEffect::RefreshCurrentItems, AppEffect::FolderDeleted(deleted)] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(deleted.name(), "Smurfs");
     assert!(demo.stores.folders().folder(SMURFS).is_none());
     assert!(demo.dialogs.confirm_dialog().is_none());
 }

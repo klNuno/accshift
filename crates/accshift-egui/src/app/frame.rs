@@ -208,6 +208,7 @@ impl AppModel {
     fn tick_toasts(&mut self, ctx: &Context) {
         let instant = Instant::now();
         self.toasts.tick(instant);
+        self.tick_undo();
         if let Some(deadline) = self.toasts.next_deadline() {
             ctx.request_repaint_after(deadline.saturating_duration_since(instant));
         }

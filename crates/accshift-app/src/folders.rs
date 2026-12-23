@@ -80,6 +80,27 @@ pub struct FolderSection {
     pub account_items: Vec<ItemRef>,
 }
 
+/// What [`FolderStore::delete_folder`] took out, for
+/// [`FolderStore::restore_folder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedFolder {
+    id: String,
+    /// The folder and its subtree, each with its index in the folder list.
+    folders: Vec<(usize, FolderInfo)>,
+    /// The items of each of them.
+    buckets: BTreeMap<String, Vec<ItemRef>>,
+    /// The items around the folder, itself included.
+    siblings: Vec<ItemRef>,
+}
+
+impl DeletedFolder {
+    /// The deleted folder's name, empty for a store without it.
+    pub fn name(&self) -> &str {
+        let own = self.folders.iter().find(|(_, folder)| folder.id == self.id);
+        own.map_or("", |(_, folder)| &folder.name)
+    }
+}
+
 /// The `itemOrder` key of a platform's root.
 pub fn root_key(platform: &str) -> String {
     format!("{ROOT_KEY_PREFIX}{platform}")
@@ -468,14 +489,23 @@ impl FolderStore {
     }
 
     /// Deletes a folder: it and its subtree go; their accounts take the
-    /// folder's place in its parent. Returns whether the folder existed.
-    pub fn delete_folder(&mut self, folder_id: &str) -> bool {
-        let Some(folder) = self.folder(folder_id).cloned() else {
-            return false;
-        };
+    /// folder's place in its parent. Returns what it took out, `None` for an
+    /// unknown folder.
+    pub fn delete_folder(&mut self, folder_id: &str) -> Option<DeletedFolder> {
+        let folder = self.folder(folder_id).cloned()?;
         let parent_key = bucket_key(folder.parent_id.as_deref(), &folder.platform);
-        self.item_order.entry(parent_key.clone()).or_default();
+        let siblings = self.item_order.entry(parent_key.clone()).or_default();
+        let siblings = siblings.clone();
         let to_delete = self.folder_tree_ids(folder_id);
+        let folders = self.folders.iter().cloned().enumerate();
+        let mut deleted = DeletedFolder {
+            id: folder.id,
+            folders: folders
+                .filter(|(_, folder)| to_delete.contains(&folder.id))
+                .collect(),
+            buckets: BTreeMap::new(),
+            siblings,
+        };
         let mut moved = Vec::new();
         self.nested_account_items(folder_id, &to_delete, &mut BTreeSet::new(), &mut moved);
         if let Some(parent_items) = self.item_order.get_mut(&parent_key) {
@@ -489,14 +519,92 @@ impl FolderStore {
                 None => parent_items.extend(moved),
             }
         }
+        for id in &to_delete {
+            if let Some(items) = self.item_order.remove(id) {
+                deleted.buckets.insert(id.clone(), items);
+            }
+        }
         for items in self.item_order.values_mut() {
             items.retain(|item| item.kind != ItemKind::Folder || !to_delete.contains(&item.id));
         }
-        for id in &to_delete {
-            self.item_order.remove(id);
-        }
         self.folders
             .retain(|folder| !to_delete.contains(&folder.id));
+        Some(deleted)
+    }
+
+    /// The reverse of [`Self::delete_folder`]. The folder and its subtree come
+    /// back next to the items they sat beside, at the root if their parent is
+    /// gone. Only the accounts still where the deletion left them go back in:
+    /// one moved or forgotten since stays as it is. Returns whether the store
+    /// changed.
+    pub fn restore_folder(&mut self, deleted: &DeletedFolder) -> bool {
+        let at = |id: &str| {
+            deleted
+                .folders
+                .iter()
+                .find(|(_, folder)| folder.id == id)
+                .map(|(_, folder)| folder)
+        };
+        let Some(folder) = at(&deleted.id).filter(|folder| self.folder(&folder.id).is_none())
+        else {
+            return false;
+        };
+        let parent_id = folder.parent_id.clone();
+        let parent_id = parent_id.filter(|id| self.folder(id).is_some());
+        let around = self
+            .item_order
+            .entry(bucket_key(parent_id.as_deref(), &folder.platform))
+            .or_default();
+
+        let held: BTreeSet<&str> = deleted
+            .buckets
+            .values()
+            .flatten()
+            .filter(|item| item.kind == ItemKind::Account)
+            .map(|item| item.id.as_str())
+            .collect();
+        let mut taken = BTreeSet::new();
+        around.retain(|item| {
+            let back = item.kind == ItemKind::Account && held.contains(item.id.as_str());
+            if back {
+                taken.insert(item.id.clone());
+            }
+            !back
+        });
+
+        // Beside the nearest item it had around it.
+        let own = ItemRef::folder(deleted.id.clone());
+        let siblings = &deleted.siblings;
+        let place = siblings.iter().position(|item| item.same(&own));
+        let (before, after) = siblings.split_at(place.unwrap_or(siblings.len()));
+        let find = |item: &ItemRef| around.iter().position(|entry| entry.same(item));
+        let index = before
+            .iter()
+            .rev()
+            .find_map(|item| find(item).map(|index| index + 1))
+            .or_else(|| after.iter().find_map(find))
+            .unwrap_or(if parent_id == folder.parent_id {
+                0
+            } else {
+                around.len()
+            });
+        around.insert(index, own);
+
+        for (id, items) in &deleted.buckets {
+            let kept = items.iter().filter(|item| match item.kind {
+                ItemKind::Account => taken.contains(&item.id),
+                ItemKind::Folder => at(&item.id).is_some(),
+            });
+            self.item_order.insert(id.clone(), kept.cloned().collect());
+        }
+        for (index, folder) in &deleted.folders {
+            let mut folder = folder.clone();
+            if folder.id == deleted.id {
+                folder.parent_id = parent_id.clone();
+            }
+            self.folders
+                .insert((*index).min(self.folders.len()), folder);
+        }
         true
     }
 

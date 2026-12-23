@@ -26,6 +26,7 @@ mod shortcuts;
 mod steam_close;
 mod switch_feedback;
 mod telemetry;
+mod undo;
 mod updates;
 mod zoom;
 

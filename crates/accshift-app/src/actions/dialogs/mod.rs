@@ -174,8 +174,9 @@ impl AppDialogs {
                     effects.push(AppEffect::RunPlatformTask(task))
                 }
                 ConfirmPurpose::DeleteFolder { folder_id } => {
-                    ctx.stores.delete_folder(&folder_id);
+                    let deleted = ctx.stores.delete_folder(&folder_id);
                     effects.push(AppEffect::RefreshCurrentItems);
+                    effects.extend(deleted.map(AppEffect::FolderDeleted));
                 }
                 ConfirmPurpose::Request(_) => {}
             }

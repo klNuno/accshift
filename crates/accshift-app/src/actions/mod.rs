@@ -34,6 +34,7 @@ pub mod toasts;
 
 use crate::accounts::loader::LoadOptions;
 use crate::accounts::Toast;
+use crate::folders::DeletedFolder;
 use crate::menu::PlatformTask;
 use crate::platforms::PlatformAccount;
 use crate::stores::ViewMode;
@@ -73,6 +74,8 @@ pub enum AppEffect {
     NavigateToFolder(Option<String>),
     /// Reread the open folder's items from the stores.
     RefreshCurrentItems,
+    /// A folder was deleted: say so and offer to put it back.
+    FolderDeleted(DeletedFolder),
     /// Seed the avatars of the accounts on screen.
     PrepareVisibleAccounts,
     /// Recompute the grid padding on the next frame.

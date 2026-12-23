@@ -290,6 +290,7 @@ impl AppModel {
             task_jobs: Vec::new(),
             menu_switch: None,
             waiting_switch: None,
+            undo: Default::default(),
             logs_job: None,
             running_game: None,
             rename_jobs: Vec::new(),

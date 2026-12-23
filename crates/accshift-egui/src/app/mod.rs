@@ -54,6 +54,7 @@ pub mod shortcuts;
 mod theme;
 pub mod theme_editor;
 mod ui_scale;
+mod undo;
 mod updates;
 pub mod vars;
 mod wallpaper;
@@ -323,6 +324,8 @@ pub struct AppModel {
     /// A menu switch owns the same launchers as a grid or persona switch.
     menu_switch: Option<effects::MenuSwitch>,
     waiting_switch: Option<WaitingSwitch>,
+    /// The deletion that can still be undone.
+    undo: undo::Undo,
     /// The logs folder opening from a toast.
     logs_job: Option<Pending<BackendResult<()>>>,
     /// The switch a running Steam game held back, while its confirm shows.

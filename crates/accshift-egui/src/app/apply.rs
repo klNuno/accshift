@@ -415,6 +415,9 @@ impl AppModel {
                 self.logs_job = Some(self.jobs.run(|backend| backend.open_logs_folder()));
             }
             ToastEvent::Action(id) => {
+                if self.undo_clicked(id) {
+                    return;
+                }
                 if self.backup.holds_writes() || self.backup.restart_needed() {
                     return;
                 }

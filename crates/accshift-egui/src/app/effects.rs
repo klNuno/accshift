@@ -59,6 +59,7 @@ impl AppModel {
                 }
                 AppEffect::LoadAccounts(options) => self.load_accounts(options),
                 AppEffect::RefreshCurrentItems => self.refresh_current_items(),
+                AppEffect::FolderDeleted(deleted) => self.offer_folder_undo(deleted),
                 AppEffect::CopyToClipboard { text, label } => {
                     self.copy_to_clipboard(ctx, text, label);
                 }
@@ -135,7 +136,7 @@ impl AppModel {
     }
 
     /// Re-reads the open folder's items from the stores.
-    fn refresh_current_items(&mut self) {
+    pub(super) fn refresh_current_items(&mut self) {
         if let Some(b) = self.booted.as_mut() {
             b.accounts
                 .navigation
