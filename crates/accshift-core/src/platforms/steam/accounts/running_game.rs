@@ -18,7 +18,7 @@ use crate::os;
 #[cfg(any(windows, test))]
 use crate::platforms::steam::vdf::vdf_tokenize_line;
 
-/// How long a game has to be gone before Steam is asked to exit.
+/// How long a game has to close by itself, then to be gone once it is killed.
 #[cfg(windows)]
 const GAME_EXIT_WAIT_MS: u32 = 5_000;
 
@@ -264,13 +264,56 @@ mod tests {
     }
 
     const STAY: &str = "accshift-stay-up";
+    const WITH_A_WINDOW: &str = "accshift-with-a-window";
+    #[cfg(windows)]
+    const SAVED: i32 = 42;
 
     /// Not a test: the copies of this binary below run it alone and stay up
     /// until they are ended.
     #[test]
     fn stay_up() {
+        #[cfg(windows)]
+        if std::env::args().any(|arg| arg == WITH_A_WINDOW) {
+            wait_for_the_cross();
+            std::process::exit(SAVED);
+        }
         if std::env::args().any(|arg| arg == STAY) {
             std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    /// Holds a window nobody sees until it is asked to close.
+    #[cfg(windows)]
+    fn wait_for_the_cross() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, IsWindow, MSG,
+        };
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let none = std::ptr::null_mut();
+        // SAFETY: a stock class, a null-terminated name, and a message loop on
+        // the thread that made the window.
+        unsafe {
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                none,
+                none,
+                none,
+                std::ptr::null(),
+            );
+            assert!(!window.is_null());
+            let ready = std::env::current_exe().unwrap().with_file_name("ready");
+            std::fs::write(ready, "").unwrap();
+            let mut message: MSG = std::mem::zeroed();
+            while IsWindow(window) != 0 && GetMessageW(&mut message, none, 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
         }
     }
 
@@ -280,14 +323,14 @@ mod tests {
 
     #[cfg(windows)]
     impl Copy {
-        fn run(folder: &Path) -> Self {
+        fn run(folder: &Path, kind: &str) -> Self {
             std::fs::create_dir_all(folder).unwrap();
             let exe = folder.join("game.exe");
             std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
             let (_, module) = module_path!().split_once("::").unwrap();
             let mut command = os::hidden_command(&exe);
             command
-                .args(["--exact", &format!("{module}::stay_up"), "--", STAY])
+                .args(["--exact", &format!("{module}::stay_up"), "--", kind])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             Self(command.spawn().unwrap())
@@ -311,8 +354,8 @@ mod tests {
     #[test]
     fn a_yes_ends_the_game_and_nothing_else() {
         let (root, folder) = steam("quit-game");
-        let mut game = Copy::run(&folder.join("bin"));
-        let mut neighbour = Copy::run(&PathBuf::from(format!("{} Beta", folder.display())));
+        let mut game = Copy::run(&folder.join("bin"), STAY);
+        let mut neighbour = Copy::run(&PathBuf::from(format!("{} Beta", folder.display())), STAY);
         let live = || live_game(&root, 730, &[&folder.join("bin/game.exe")]);
 
         assert!(matches!(
@@ -326,6 +369,23 @@ mod tests {
         assert!(neighbour.is_up(), "another program was ended");
 
         drop((game, neighbour));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // A game killed at once loses what it saves on the way out.
+    #[cfg(windows)]
+    #[test]
+    fn a_game_with_a_window_closes_by_itself() {
+        let (root, folder) = steam("ask-game");
+        let mut game = Copy::run(&folder, WITH_A_WINDOW);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !folder.join("ready").exists() {
+            assert!(std::time::Instant::now() < deadline, "no window");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        settle(live_game(&root, 730, &[&folder.join("game.exe")]), true).unwrap();
+        assert_eq!(game.0.wait().unwrap().code(), Some(SAVED));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -880,6 +880,18 @@ mod dpapi_tests {
     }
 }
 
+/// Ask the windows of `pid` to close, as their cross does. False when it has
+/// none, or when it cannot be asked.
+pub(super) fn ask_to_close(pid: u32) -> bool {
+    // Without `/F`, taskkill only posts WM_CLOSE.
+    hidden_command("taskkill")
+        .args(["/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// Terminate `pid` through a handle that asks for `PROCESS_TERMINATE` only.
 /// sysinfo kills through `taskkill /F`, which is refused ("Access is
 /// denied") on the Riot Client's processes while Vanguard is loaded; this

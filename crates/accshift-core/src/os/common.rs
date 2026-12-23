@@ -361,19 +361,50 @@ fn system_with_owners() -> System {
     system
 }
 
-/// End the current user's processes whose executable `picks` accepts, and
-/// wait up to `timeout_ms` for them to exit. One that stays is left alone.
+/// End the current user's processes whose executable `picks` accepts. Their
+/// windows are asked to close first, as their cross does, so a game can save.
+/// What is still up after `timeout_ms` is killed, and gets as long to go. One
+/// that stays is left alone.
 pub fn end_own_processes(picks: impl Fn(&Path) -> bool, timeout_ms: u32) {
-    let system = system_with_owners();
-    let ended: Vec<Pid> = own_processes(&system, picks)
+    let asked: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+        .into_iter()
+        .map(sysinfo::Process::pid)
+        .filter(|pid| ask_to_close(*pid))
+        .collect();
+    if !asked.is_empty() {
+        wait_for_pids(&asked, timeout_ms);
+    }
+    let killed: Vec<Pid> = own_processes(&system_with_owners(), &picks)
         .into_iter()
         .map(|process| {
             kill_live_process(process);
             process.pid()
         })
         .collect();
+    wait_for_pids(&killed, timeout_ms);
+}
+
+/// False when `pid` has no window to ask.
+#[cfg(target_os = "windows")]
+fn ask_to_close(pid: Pid) -> bool {
+    super::imp::ask_to_close(pid.as_u32())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ask_to_close(_pid: Pid) -> bool {
+    false
+}
+
+/// Whether all of `pids` are gone within `timeout_ms`.
+fn wait_for_pids(pids: &[Pid], timeout_ms: u32) -> bool {
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-    while pids_alive(&ended) && Instant::now() < deadline {
+    loop {
+        if !pids_alive(pids) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
     }
 }
@@ -396,16 +427,7 @@ pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
         return true;
     }
 
-    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-    loop {
-        if !pids_alive(&tracked) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
+    wait_for_pids(&tracked, timeout_ms)
 }
 
 /// Schemes the app legitimately opens: web links, mail, and the Steam /
