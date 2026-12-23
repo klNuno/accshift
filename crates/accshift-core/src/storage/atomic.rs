@@ -116,9 +116,9 @@ pub(super) fn unique_tmp_path(path: &Path) -> std::path::PathBuf {
 }
 
 /// Writes `bytes` to a new temp file next to `path`, synced.
-fn stage_tmp(path: &Path, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+fn stage_tmp(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<std::path::PathBuf, String> {
     let tmp_path = unique_tmp_path(path);
-    let written = temp_blocked(path).and_then(|()| write_synced(&tmp_path, bytes));
+    let written = temp_blocked(path).and_then(|()| write_synced(&tmp_path, bytes, mode));
     if let Err(e) = written {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
@@ -180,19 +180,23 @@ impl Drop for TempBlock {
 /// deletes the original before the new content lands, and `read_json_if_exists`
 /// recovers from the .bak if a crash interrupts the copy.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_with_fallback(path, bytes, mode_of(path))
+}
+
+/// [`write_bytes_atomic`] for a file prepared to take the place of `live`: it
+/// has the mode of `live` from its creation, or is the owner's alone when
+/// there is no `live`.
+pub fn write_bytes_in_place_of(path: &Path, live: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_with_fallback(path, bytes, mode_of(live).or(Some(0o600)))
+}
+
+fn write_with_fallback(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create directory {}: {e}", parent.display()))?;
     }
 
-    let tmp_path = stage_tmp(path, bytes)?;
-    // The rename replaces the file and with it its mode: keep a launcher's
-    // owner-only session file owner-only.
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = fs::set_permissions(&tmp_path, meta.permissions());
-    }
-
+    let tmp_path = stage_tmp(path, bytes, mode)?;
     let bak_path = backup_path(path);
     if rename_with_retry(&tmp_path, path).is_ok() {
         sync_parent_dir(path);
@@ -220,11 +224,7 @@ pub fn write_bytes_replacing(path: &Path, bytes: &[u8]) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create directory {}: {e}", parent.display()))?;
     }
-    let tmp_path = stage_tmp(path, bytes)?;
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = fs::set_permissions(&tmp_path, meta.permissions());
-    }
+    let tmp_path = stage_tmp(path, bytes, mode_of(path))?;
     match rename_with_retry(&tmp_path, path) {
         Ok(()) => {
             sync_parent_dir(path);
@@ -271,12 +271,42 @@ pub(crate) fn force_rename_failures(on: bool) {
     RENAME_FAILS.with(|fails| fails.set(on));
 }
 
+/// The permission bits of the file at `path`. A rename replaces a file and with
+/// it its mode: a launcher's owner-only session file must stay owner-only.
+#[cfg(unix)]
+fn mode_of(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::metadata(path).ok()?;
+    Some(meta.permissions().mode() & 0o7777)
+}
+
+/// Windows has no mode: the folder says who may read a file.
+#[cfg(not(unix))]
+fn mode_of(_: &Path) -> Option<u32> {
+    None
+}
+
 /// Write and flush to disk before the caller renames the file into place.
 /// Without the flush, a power cut after the rename can leave the new name
 /// pointing at empty or zeroed data on NTFS and ext4.
-pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// The file has `mode` before it holds a byte, on the systems that have one.
+fn write_synced(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = fs::File::create(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    }
+    let mut file = options.open(path)?;
+    // The umask took bits off.
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        let _ = file.set_permissions(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
     file.write_all(bytes)?;
     file.sync_all()
 }

@@ -751,7 +751,8 @@ fn stage_file(
             .map_err(|e| format!("Could not create directory {}: {e}", parent.display()))?;
     }
     let staging = staging_path(&live);
-    let result = decrypted_copy_file(&source, &staging);
+    let result = read_decrypted_bytes(&source)
+        .and_then(|bytes| crate::storage::write_bytes_in_place_of(&staging, &live, &bytes));
     steps.push(RestoreStep::File {
         staging,
         live,
@@ -813,7 +814,9 @@ fn stage_members(
     if whole == text {
         return Ok(());
     }
-    let written = crate::storage::write_bytes_replacing(&staging, whole.as_bytes());
+    // Its text is in memory: a write that fails has nothing to back up.
+    let _ = fs::remove_file(&staging);
+    let written = crate::storage::write_bytes_in_place_of(&staging, &live, whole.as_bytes());
     if !staged {
         steps.push(RestoreStep::File {
             staging,

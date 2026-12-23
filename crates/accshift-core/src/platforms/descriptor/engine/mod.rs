@@ -29,8 +29,7 @@ use crate::platforms::{
     PlatformService, SetupStatus,
 };
 use crate::snapshot_crypto::{
-    self, decrypted_copy_file, free_dir_secrets, read_decrypted_bytes, DirCopyOptions,
-    PREVIOUS_CAPTURE_DIR,
+    self, free_dir_secrets, read_decrypted_bytes, DirCopyOptions, PREVIOUS_CAPTURE_DIR,
 };
 use crate::{AppContext, AppCtx};
 
