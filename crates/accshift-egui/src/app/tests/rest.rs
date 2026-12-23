@@ -12,6 +12,9 @@ use std::time::Duration;
 const SIZE: [f32; 2] = [1000.0, 680.0];
 /// The refresh rate of the simulated screen.
 const HZ: f64 = 120.0;
+/// The most a screen at rest draws in a second: the PIN field's caret blinks
+/// twice.
+const AT_REST: f64 = 5.0;
 
 /// A booted shell left on the screen `name`, and its clock.
 fn shell_on(ctx: &Context, name: &str) -> (Shell, f64) {
@@ -98,9 +101,10 @@ fn frame_rate(shell: &mut Shell, ctx: &Context, mut t: f64, window: Window) -> f
         });
         let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         let delay = delay.clamp(Duration::from_secs_f64(1.0 / HZ), Duration::from_secs(2));
-        // The app's timers run on the wall clock: a near one passes for real,
-        // or it would stay as near for every frame.
-        if delay < Duration::from_millis(100) {
+        // The app's timers run on the wall clock: one near enough to look like
+        // a screen that draws passes for real, or it would stay as near for
+        // every frame.
+        if delay < Duration::from_secs_f64(1.0 / AT_REST) {
             std::thread::sleep(delay);
         }
         t += delay.as_secs_f64();
@@ -120,8 +124,7 @@ fn screens_at_rest_let_the_processor_sleep() {
             let ctx = Context::default();
             let (mut shell, t) = shell_on(&ctx, name);
             let rate = frame_rate(&mut shell, &ctx, t, Window::Shown);
-            // The PIN field's caret blinks twice a second.
-            (rate > 5.0).then(|| format!("{name} {rate:.0} fps"))
+            (rate > AT_REST).then(|| format!("{name} {rate:.0} fps"))
         })
         .collect();
     assert!(rates.is_empty(), "never at rest: {}", rates.join(", "));
@@ -147,7 +150,7 @@ fn covers_rest_while_the_window_is_out_of_sight() {
             // The cover fades out first.
             frame_rate(&mut shell, &ctx, t, window);
             let rate = frame_rate(&mut shell, &ctx, t + 2.0, window);
-            assert!(rate <= 5.0, "{name}, {window:?}: {rate:.0} fps");
+            assert!(rate <= AT_REST, "{name}, {window:?}: {rate:.0} fps");
         }
     }
 }
