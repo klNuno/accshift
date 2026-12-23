@@ -339,3 +339,71 @@ fn palette_uses_persona_lists_and_rejects_disabled_or_locked_targets() {
         0
     );
 }
+
+#[test]
+fn palette_commands_on_the_grid_leave_settings_and_personas() {
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let switch = results(&app, "76561198100000002")[0].action.clone();
+    for action in [
+        switch,
+        PaletteAction::AddAccount,
+        PaletteAction::RefreshAccounts,
+        PaletteAction::NewFolder,
+        PaletteAction::ToggleViewMode,
+        PaletteAction::ToggleBulkEdit,
+    ] {
+        for personas in [false, true] {
+            let b = app.booted.as_mut().unwrap();
+            b.nav.show_settings = !personas;
+            b.nav.show_personas = personas;
+            assert!(results(&app, "bulk edit")
+                .iter()
+                .any(|c| c.action == PaletteAction::ToggleBulkEdit));
+            app.run_palette(&ctx, action.clone(), "");
+            let nav = &app.booted().unwrap().nav;
+            assert!(!nav.show_settings && !nav.show_personas, "{action:?}");
+            assert_eq!(nav.active_tab, "steam");
+            settle(&mut app, &ctx);
+        }
+    }
+}
+
+#[test]
+fn palette_reads_the_lists_it_lacks_when_it_opens() {
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let mock = app.mock.clone().unwrap();
+    assert!(results(&app, "hiddenstar").is_empty());
+    assert_eq!(app.palette_commands().missing, ["Roblox"]);
+    app.set_palette_open(&ctx, true);
+    pump::until(&mut app, &ctx, frame, |app| {
+        !results(app, "hiddenstar").is_empty()
+    });
+    assert!(app.palette_commands().missing.is_empty());
+    app.set_palette_open(&ctx, false);
+    app.set_palette_open(&ctx, true);
+    frame(&mut app, &ctx);
+    assert_eq!(mock.seen("platform_get_accounts"), 1);
+    assert_eq!(app.booted().unwrap().nav.active_tab, "steam");
+}
+
+#[test]
+fn palette_says_no_result_before_every_list_is_read() {
+    let ctx = Context::default();
+    let app = fixture(&ctx);
+    let commands = app.palette_commands().commands;
+    let mut palette = CommandPalette::new();
+    palette.set_query("zzz");
+    let rows = palette.rows(&commands, Locale::En);
+    assert_eq!(rows[0], PaletteRow::NoResults);
+    // The list that is not read yet can still be searched on its tab.
+    assert_eq!(
+        palette.enter(&commands, Locale::En),
+        Some(PaletteAction::SearchPlatform("roblox".into()))
+    );
+    palette.set_query("76561198100000002");
+    assert!(!palette
+        .rows(&commands, Locale::En)
+        .contains(&PaletteRow::NoResults));
+}

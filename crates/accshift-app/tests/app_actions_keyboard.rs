@@ -883,3 +883,42 @@ fn every_binding_resolves_in_every_scope() {
         .filter(|b| b.scopes == Scopes::All)
         .all(|b| b.prevent_default));
 }
+
+#[test]
+fn the_shortcut_list_names_the_table_in_the_systems_own_words() {
+    use accshift_app::actions::keyboard::{listed_shortcuts, shortcut_label};
+    let combos = |is_mac, key| {
+        listed_shortcuts(is_mac)
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, combos)| combos)
+    };
+    let palette = "settings.shortcutsOpenPalette";
+    assert_eq!(combos(false, palette).as_deref(), Some("Ctrl+K"));
+    assert_eq!(combos(true, palette).as_deref(), Some("Cmd+K"));
+    assert_eq!(
+        combos(false, "titlebar.refresh").as_deref(),
+        Some("Ctrl+R, F5")
+    );
+    assert_eq!(
+        combos(false, "settings.shortcutsTabByNumber").as_deref(),
+        Some("Ctrl+1-9")
+    );
+    assert_eq!(
+        combos(false, "settings.shortcutsZoomIn").as_deref(),
+        Some("Ctrl++")
+    );
+    assert_eq!(
+        shortcut_label(KeyCommand::TabByIndex(9), false),
+        None,
+        "no tenth digit"
+    );
+    for (key, _) in listed_shortcuts(false) {
+        for locale in [
+            accshift_app::i18n::Locale::En,
+            accshift_app::i18n::Locale::Fr,
+        ] {
+            assert_ne!(accshift_app::i18n::translate(locale, key), key);
+        }
+    }
+}

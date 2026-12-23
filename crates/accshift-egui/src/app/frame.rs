@@ -186,6 +186,7 @@ impl AppModel {
         );
         self.apply_loading_events(ctx, events);
         self.apply_add_flow_events(flow_events);
+        self.poll_palette_lists();
         self.finish_palette_switch();
         self.finish_waiting_switch();
     }

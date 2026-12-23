@@ -73,6 +73,8 @@ const DOT: f32 = 8.0;
 const BADGE_PAD: (f32, f32) = (7.0, 1.0);
 /// `.palette-empty { padding: 22px 12px }`.
 const EMPTY_PAD: f32 = 22.0;
+/// Between the empty state and the line on the lists still to read.
+const MISSING_GAP: f32 = 4.0;
 
 /// The field's widget id for a mount.
 pub fn input_id(mount: u64) -> Id {
@@ -109,6 +111,8 @@ pub struct PaletteProps<'a> {
     pub commands: &'a [PaletteCommand],
     /// Each command's dot colour, parallel to `commands`.
     pub accents: &'a [Option<Rgba>],
+    /// The platforms whose accounts are not read yet.
+    pub missing: &'a [String],
     pub mount: u64,
     pub now: f64,
 }
@@ -178,37 +182,30 @@ fn vh(n: f32, vp: Rect, ppp: f32) -> f32 {
 /// top, before scrolling).
 #[derive(Clone, Copy, Debug)]
 struct Placed {
-    row: Option<PaletteRow>,
+    row: PaletteRow,
     top: f32,
     height: f32,
 }
 
-/// Lays the rows out down the list; `None` is the empty state. Returns the
-/// rows and the scrollable height (both paddings included).
+/// Lays the rows out down the list, `missing_h` being what the line on the
+/// missing lists adds to the empty state. Returns the rows and the scrollable height (both paddings included).
 fn place(
     ctx: &egui::Context,
     rows: &[PaletteRow],
     commands: &[PaletteCommand],
     f: &Fonts,
     border: f32,
+    missing_h: f32,
 ) -> (Vec<Placed>, f32) {
     let mut y = LIST_PAD;
     let mut out = Vec::new();
-    if rows.is_empty() {
-        let h = 2.0 * EMPTY_PAD + line(ctx, &f.empty);
-        out.push(Placed {
-            row: None,
-            top: y,
-            height: h,
-        });
-        y += h;
-    }
     let section_h = SECTION_PAD.1 + line(ctx, &f.section) + SECTION_PAD.2;
     let title = line(ctx, &f.item);
     let badge = line(ctx, &f.badge) + 2.0 * BADGE_PAD.1 + 2.0 * border;
     let hint = line(ctx, &f.hint);
     for row in rows {
         let height = match row {
+            PaletteRow::NoResults => 2.0 * EMPTY_PAD + line(ctx, &f.empty) + missing_h,
             PaletteRow::Header(_) => section_h,
             PaletteRow::Command { command, .. } => {
                 let c = &commands[*command];
@@ -226,7 +223,7 @@ fn place(
             }
         };
         out.push(Placed {
-            row: Some(*row),
+            row: *row,
             top: y,
             height,
         });
@@ -334,7 +331,7 @@ pub fn command_palette(
         .iter()
         .filter_map(|row| match row {
             PaletteRow::Command { command, .. } => Some(*command),
-            PaletteRow::Header(_) => None,
+            PaletteRow::Header(_) | PaletteRow::NoResults => None,
         })
         .collect();
     let (moved, enter) = if focused {
@@ -357,7 +354,17 @@ pub fn command_palette(
     let width = WIDTH.min(crate::zoom::viewport(&ctx).x - 48.0);
     let input_line = line(&ctx, &f.input);
     let input_h = 2.0 * INPUT_PAD.1 + input_line + rule;
-    let (placed, content_h) = place(&ctx, &rows, props.commands, &f, rule);
+    let missing = (!props.missing.is_empty()).then(|| {
+        let names = props.missing.join(", ");
+        i18n::translate_with(locale, "palette.notLoaded", &[("platforms", names.into())])
+    });
+    let missing_style = f.hint.clone().nowrap(false).align(TextAlign::Center);
+    let missing_w = width - 2.0 * (border + LIST_PAD + 12.0) - scroll::WIDTH;
+    let missing_h = missing.as_ref().map_or(0.0, |text| {
+        let at = Rect::from_min_size(pos2(0.0, 0.0), vec2(missing_w, 0.0));
+        MISSING_GAP + text::layout(&ctx, text, &missing_style, at).map_or(0.0, |l| l.height)
+    });
+    let (placed, content_h) = place(&ctx, &rows, props.commands, &f, rule, missing_h);
     let max_list = vh(0.46, vp, ppp);
     let list_h = content_h.min(max_list);
     let height = 2.0 * border + input_h + list_h;
@@ -375,7 +382,7 @@ pub fn command_palette(
         let active = view.model.active_index();
         if let Some(p) = placed
             .iter()
-            .find(|p| matches!(p.row, Some(PaletteRow::Command { index, .. }) if index == active))
+            .find(|p| matches!(p.row, PaletteRow::Command { index, .. } if index == active))
         {
             // The scroll offset lands on a whole device pixel.
             let to = nearest(view.scroll, list.height(), p.top, p.top + p.height);
@@ -465,7 +472,7 @@ pub fn command_palette(
             let x0 = list.left() + LIST_PAD;
             let rect = Rect::from_min_size(pos2(x0, y), vec2(content_w - 2.0 * LIST_PAD, p.height));
             match p.row {
-                None => {
+                PaletteRow::NoResults => {
                     let text_rect = Rect::from_min_max(
                         pos2(list.left() + 12.0 + LIST_PAD, y + EMPTY_PAD),
                         pos2(
@@ -475,15 +482,21 @@ pub fn command_palette(
                     );
                     let label = i18n::translate(locale, "palette.noResults");
                     text::paint(&painter, text_rect, &label, &f.empty);
+                    if let Some(missing) = &missing {
+                        let top = text_rect.top() + line(&ctx, &f.empty) + MISSING_GAP;
+                        let left = text_rect.center().x - missing_w / 2.0;
+                        let at = Rect::from_min_size(pos2(left, top), vec2(missing_w, 0.0));
+                        text::paint(&painter, at, missing, &missing_style);
+                    }
                 }
-                Some(PaletteRow::Header(section)) => {
+                PaletteRow::Header(section) => {
                     paint_header(&painter, &f, rect, section, locale);
                 }
-                Some(PaletteRow::Command {
+                PaletteRow::Command {
                     index,
                     command,
                     reason,
-                }) => {
+                } => {
                     let c = &props.commands[command];
                     let response = child.interact(
                         rect.intersect(clip),

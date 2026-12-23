@@ -82,6 +82,7 @@ pub struct WorkspaceInput<'a> {
     /// Bulk edit is open: the grid and the list keep 52 px free at the
     /// bottom for its bar.
     pub bulk_edit: bool,
+    pub is_mac: bool,
     pub now: f64,
 }
 
@@ -439,6 +440,7 @@ struct Frame<'a> {
     dark: bool,
     glass: bool,
     bulk_edit: bool,
+    is_mac: bool,
     now: f64,
     frame: u64,
     panel_key: &'a str,
@@ -487,6 +489,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, ws: &mut Workspace, input: WorkspaceInput) 
         dark,
         glass,
         bulk_edit,
+        is_mac,
         now,
     } = input;
     let accent = platform.map_or(v.accent, |p| p.accent);
@@ -542,6 +545,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, ws: &mut Workspace, input: WorkspaceInput) 
         dark,
         glass,
         bulk_edit,
+        is_mac,
         now,
         frame,
         panel_key,

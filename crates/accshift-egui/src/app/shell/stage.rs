@@ -216,6 +216,7 @@ impl Stage<'_> {
                 dark: fv.dark,
                 glass: self.theme.theme.glass,
                 bulk_edit: self.bulk.is_open(),
+                is_mac: fv.os == crate::app::platforms::RuntimeOs::Macos,
                 now: fv.now,
             };
             let ws = &mut *self.ws;
@@ -381,6 +382,7 @@ impl Stage<'_> {
             viewport: fv.window,
             commands: &cmds.commands,
             accents: &cmds.accents,
+            missing: &cmds.missing,
             mount: state.mount,
             now: fv.now,
         };
