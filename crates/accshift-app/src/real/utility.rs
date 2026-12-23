@@ -1,10 +1,11 @@
-//! Utility commands: open a URL, open the logs folder, custom themes,
-//! streaming detection.
+//! Utility commands: open a URL, open the logs or the settings folder,
+//! custom themes, streaming detection.
 
 use crate::error::BackendResult;
 use crate::types::{CustomTheme, CustomThemeList};
 use accshift_core::error::PlatformError;
 use accshift_core::{os, storage, themes, AppContext};
+use std::path::PathBuf;
 
 /// Backs `Backend::open_url`: `accshift_core::os::open_url`, which
 /// trims, refuses any scheme outside `http`, `https`, `mailto`, `steam` and
@@ -18,6 +19,19 @@ pub(super) fn open_logs_folder(c: &dyn AppContext) -> BackendResult<()> {
     let dir = storage::app_log_root(c).map_err(PlatformError::other)?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| PlatformError::other(format!("create log dir: {e}")))?;
+    os::open_folder(&dir).map_err(|e| PlatformError::from(e).into())
+}
+
+/// Backs `Backend::settings_dir`.
+pub(super) fn settings_dir(c: &dyn AppContext) -> Result<PathBuf, String> {
+    let file = storage::client_store_path(c, storage::STORE_SETTINGS)?;
+    let dir = file.parent().ok_or("settings.json has no folder")?;
+    Ok(dir.to_path_buf())
+}
+
+/// Backs `Backend::open_settings_folder`.
+pub(super) fn open_settings_folder(c: &dyn AppContext) -> BackendResult<()> {
+    let dir = settings_dir(c).map_err(PlatformError::other)?;
     os::open_folder(&dir).map_err(|e| PlatformError::from(e).into())
 }
 

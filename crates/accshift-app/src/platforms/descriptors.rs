@@ -201,8 +201,10 @@ pub fn install_descriptor_file(
     registry: &mut PlatformRegistry,
     backend: &dyn Backend,
     path: &str,
+    digest: &str,
 ) -> BackendResult<UserPlatformReport> {
-    Ok(adopt(registry, backend.descriptor_install_file(path)?))
+    let report = backend.descriptor_install_file(path, digest)?;
+    Ok(adopt(registry, report))
 }
 
 pub fn remove_descriptor(

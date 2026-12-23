@@ -572,15 +572,17 @@ impl SettingsPanel {
         });
     }
 
-    /// Installs the previewed descriptor.
+    /// Installs the previewed descriptor, if its file still holds it.
     fn install_descriptor(&mut self, jobs: &Jobs, gate: &WriteGate) {
         let Some(preview) = self.descriptor_preview.as_ref() else {
             return;
         };
         let name = preview.descriptor.name.clone();
+        let digest = preview.digest.clone();
         let path = self.preview_path.clone();
         self.run_descriptor_task(jobs, gate, DescriptorTask::Install { name }, move |b| {
-            b.descriptor_install_file(&path).map(DescriptorDone::Report)
+            b.descriptor_install_file(&path, &digest)
+                .map(DescriptorDone::Report)
         });
     }
 }

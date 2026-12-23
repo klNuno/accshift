@@ -561,6 +561,7 @@ pub fn descriptor_preview_dialog(
         props,
         id,
         &title,
+        None,
         width,
         &[(body_h, 0.0), (actions_h, 0.0)],
         |ui, column| {
@@ -570,14 +571,14 @@ pub fn descriptor_preview_dialog(
             content.set_clip_rect(snap::rect(viewport, ppp).intersect(ui.clip_rect()));
             let painter = content.painter().clone();
             let mut y = viewport.top() - offset;
-            for (gap, block) in &body {
+            for (i, (gap, block)) in body.iter().enumerate() {
                 y += gap;
                 let h = block.height();
                 let r = Rect::from_min_size(pos2(viewport.left(), y), vec2(content_w, h));
                 match block {
                     Block::Inline(i) => i.paint(&painter, r.min),
                     Block::Para(text, style, _) => {
-                        text::paint(&painter, r, text, style);
+                        a11y::label(&content, r, id.with(("text", i)), text, style);
                     }
                     Block::Blocked(text, style, _) => {
                         BoxStyle {
@@ -595,7 +596,7 @@ pub fn descriptor_preview_dialog(
                             pos2(r.left() + 10.0, r.top() + 8.0),
                             pos2(r.right() - 10.0, r.bottom() - 8.0),
                         );
-                        text::paint(&painter, text_rect, text, style);
+                        a11y::alert(&content, text_rect, id.with(("text", i)), text, style);
                     }
                 }
                 y += h;

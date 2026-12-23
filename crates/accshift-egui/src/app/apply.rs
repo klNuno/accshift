@@ -277,12 +277,22 @@ impl AppModel {
         b.accounts.change_tab(&self.jobs, &mut b.stores, &tab);
     }
 
-    /// The PIN lock: a new attempt, its window buttons.
+    /// The PIN lock: a new attempt, its help, its window buttons.
     fn apply_pin(&mut self, ctx: &Context, event: PinEvent) {
         match event {
             PinEvent::Attempt(value) => {
                 if let Some(b) = self.booted.as_mut() {
                     b.secure.set_pin_attempt(&value);
+                }
+            }
+            PinEvent::Help(open) => {
+                if let Some(b) = self.booted.as_mut() {
+                    b.secure.show_pin_help(open);
+                }
+            }
+            PinEvent::OpenFolder => {
+                if let Some(b) = self.booted.as_mut() {
+                    b.secure.open_settings_folder(&self.jobs);
                 }
             }
             PinEvent::Minimize => self.apply_one(ctx, Action::Minimize),

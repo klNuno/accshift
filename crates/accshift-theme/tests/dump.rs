@@ -1,5 +1,6 @@
 //! Compares the engine with the values captured on `<html>` for every case
-//! in `tests/data`, before the app moved to egui.
+//! in `tests/data`, before the app moved to egui. A token the app retunes since
+//! is updated there by hand: `--fg-subtle` so far.
 
 use std::fs;
 use std::path::PathBuf;

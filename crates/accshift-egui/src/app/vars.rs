@@ -167,6 +167,26 @@ impl Vars {
         }
     }
 
+    /// Faint text on a settings row, whose fill is lighter than the card: in a
+    /// dark theme `--fg-subtle` alone falls under 4.5:1 there.
+    pub fn fg_subtle_raised(&self) -> Rgba {
+        if self.dark {
+            self.fg_subtle.mix(0.6, self.fg)
+        } else {
+            self.fg_subtle
+        }
+    }
+
+    /// The text of a tinted badge or error in `tone`: `on_dark` in a dark
+    /// theme, a deep shade of the tone in a light one.
+    pub fn tone_text(&self, tone: Rgba, on_dark: Rgba) -> Rgba {
+        if self.dark {
+            on_dark
+        } else {
+            tone.mix(0.3, self.fg)
+        }
+    }
+
     /// `--grid-card-width`: `calc(100px * var(--density-scale))`.
     pub fn grid_card_width(&self) -> f32 {
         100.0 * self.density_scale
@@ -235,6 +255,71 @@ mod tests {
         assert_eq!(v.grid_card_min_height(), 136.0);
         assert_eq!(v.radius_md, 8.0);
         assert_eq!(v.avatar_radius, 6.0);
+    }
+
+    /// Text painted on `under`, both flattened over the window's colour.
+    fn ratio(text: Rgba, under: &[Rgba]) -> f64 {
+        use accshift_theme::contrast::{blend, contrast_ratio, Rgb};
+        let rgb = |c: Rgba| Rgb::new(f64::from(c.r), f64::from(c.g), f64::from(c.b));
+        let ground = under.iter().fold(Rgb::new(0.0, 0.0, 0.0), |back, layer| {
+            blend(rgb(*layer), f64::from(layer.a), back)
+        });
+        contrast_ratio(blend(rgb(text), f64::from(text.a), ground), ground)
+    }
+
+    /// Hints, placeholders and tinted texts of the settings reach the 4.5:1 of
+    /// small text on every surface they are painted on, in every built-in theme.
+    #[test]
+    fn small_text_reads_on_every_settings_surface() {
+        const WHITE: Rgba = Rgba::hex(0xffffff, 1.0);
+        const BLACK: Rgba = Rgba::hex(0x000000, 1.0);
+        let mut faint = Vec::new();
+        for theme in ThemeRegistry::new().built_in_themes() {
+            let v = Vars {
+                dark: theme.color_scheme == accshift_theme::ColorScheme::Dark,
+                ..vars(&theme.id, 100.0, true)
+            };
+            let card = v.bg_card.mix(0.84, BLACK);
+            let mut check = |name: &str, text: Rgba, under: &[Rgba]| {
+                let ratio = ratio(text, under);
+                if ratio < 4.5 {
+                    faint.push(format!("{} {name} {ratio:.2}", theme.id));
+                }
+            };
+            check("hint on a card", v.fg_subtle, &[v.bg_solid, card]);
+            // Liquid Glass rows show the desktop through: no fixed ratio there.
+            let rows: &[f32] = if theme.liquid { &[] } else { &[0.88, 0.84] };
+            for &lit in rows {
+                let row = v.bg_card.mix(lit, WHITE);
+                check(
+                    "hint on a row",
+                    v.fg_subtle_raised(),
+                    &[v.bg_solid, card, row],
+                );
+            }
+            let field = crate::ui::components::controls::text_input::settings_style(&v);
+            check(
+                "placeholder",
+                field.placeholder,
+                &[v.bg_solid, card, field.background],
+            );
+            let field = crate::ui::components::controls::text_input::dialog_style(&v);
+            check("dialog placeholder", field.placeholder, &[field.background]);
+            for (name, tone, on_dark) in [
+                ("green badge", 0x22c55e, 0x4ade80),
+                ("red badge", 0xef4444, 0xfca5a5),
+                ("yellow badge", 0xeab308, 0xfde047),
+            ] {
+                let tone = Rgba::hex(tone, 1.0);
+                let text = v.tone_text(tone, Rgba::hex(on_dark, 1.0));
+                check(
+                    name,
+                    text,
+                    &[v.bg_solid, card, tone.mix(0.14, Rgba::TRANSPARENT)],
+                );
+            }
+        }
+        assert!(faint.is_empty(), "{faint:#?}");
     }
 
     #[test]

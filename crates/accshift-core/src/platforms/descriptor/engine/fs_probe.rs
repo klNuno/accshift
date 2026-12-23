@@ -208,3 +208,23 @@ pub(super) fn dir_has_nonempty_file(dir: &Path) -> bool {
     }
     false
 }
+
+/// What a JSON text holds at `key`, member names joined by dots.
+pub(super) fn json_value(text: &str, key: &str) -> Option<Value> {
+    let mut value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    for name in key.split('.') {
+        value = value.get_mut(name)?.take();
+    }
+    Some(value)
+}
+
+/// A value that says nothing: null, or an empty text, list or object.
+pub(super) fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(members) => members.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}

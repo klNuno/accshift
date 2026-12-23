@@ -84,7 +84,9 @@ pub fn dispatch(
         "reload_user_platforms" => json(b.reload_user_platforms()),
         "descriptor_select_file" => json(b.descriptor_select_file()),
         "descriptor_preview_file" => json(b.descriptor_preview_file(&a.str("path"))),
-        "descriptor_install_file" => json(b.descriptor_install_file(&a.str("path"))),
+        "descriptor_install_file" => {
+            json(b.descriptor_install_file(&a.str("path"), &a.str("digest")))
+        }
         "descriptor_remove" => json(b.descriptor_remove(&a.str("platformId"))),
         "open_descriptors_folder" => json(b.open_descriptors_folder()),
         "backup_select_export_path" => {
@@ -101,6 +103,7 @@ pub fn dispatch(
         ),
         "open_url" => json(b.open_url(&a.str("url"))),
         "open_logs_folder" => json(b.open_logs_folder()),
+        "open_settings_folder" => json(b.open_settings_folder()),
         "get_desktop_wallpaper" => json(b.get_desktop_wallpaper()),
         "steam_set_api_key" => json(b.steam_set_api_key(&a.str("key"))),
         "steam_has_api_key" => json(b.steam_has_api_key()),
@@ -318,6 +321,7 @@ pub const COMMANDS: &[&str] = &[
     "backup_restore",
     "open_url",
     "open_logs_folder",
+    "open_settings_folder",
     "get_desktop_wallpaper",
     "steam_set_api_key",
     "steam_has_api_key",

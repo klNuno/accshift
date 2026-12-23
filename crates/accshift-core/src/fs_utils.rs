@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-fn should_ignore_name(name: &str, ignored_names: &[&str]) -> bool {
+pub(crate) fn should_ignore_name(name: &str, ignored_names: &[&str]) -> bool {
     ignored_names
         .iter()
         .any(|ignored| ignored.eq_ignore_ascii_case(name))

@@ -106,6 +106,130 @@
           { "snapshot": "GameUserSettings.ini", "section": "RememberMe", "key": "Enable", "equals": "False" },
           { "snapshot": "GameUserSettings.ini", "section": "RememberMe", "key": "Data" }
         ]
+      },
+      "successor": {
+        "roots": {
+          "files": [
+            "${LOCALAPPDATA}/com.epicgames.eglv2",
+            "${LOCALAPPDATA}/Epic Games/Epic Online Services",
+            "${LOCALAPPDATA}/Epic Games/EOSOverlay"
+          ],
+          "credentials": ["credentials.com.epicgames.eglv2.prod"]
+        },
+        "detect": { "executableResolves": true },
+        "executable": {
+          "fileName": "EpicGamesLauncher.exe",
+          "candidates": [
+            {
+              "kind": "path",
+              "template": "${LOCALAPPDATA}/Epic Games/Launcher/EpicGamesLauncher.exe"
+            },
+            { "kind": "uninstallEntry", "displayName": "Epic Games Launcher" }
+          ]
+        },
+        "identity": {
+          "source": {
+            "kind": "nativeHook",
+            "name": "epic-access-token",
+            "paths": { "token": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/access-token-prod.dpapi" }
+          },
+          "format": { "charset": "hex", "maxLength": 32, "minLength": 32, "lowercase": true },
+          "current": "identity",
+          "discovery": [
+            {
+              "kind": "directoryEntries",
+              "path": "${LOCALAPPDATA}/com.epicgames.eglv2/cache/prod/account",
+              "entries": "directories"
+            }
+          ],
+          "blocklistOnForget": true
+        },
+        "state": {
+          "credentials": [
+            {
+              "target": "credentials.com.epicgames.eglv2.prod",
+              "snapshot": "credential.json",
+              "clearOnSetup": true
+            }
+          ],
+          "files": [
+            {
+              "live": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/auth.json",
+              "snapshot": "auth.json",
+              "clearOnSetup": true,
+              "snapshotMarker": true
+            },
+            {
+              "live": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/access-token-prod.dpapi",
+              "snapshot": "access-token-prod.dpapi",
+              "clearOnSetup": true
+            }
+          ],
+          "caches": [
+            "${LOCALAPPDATA}/Epic Games/Epic Online Services/UI Helper/Cache/Cache",
+            "${LOCALAPPDATA}/Epic Games/Epic Online Services/UI Helper/Cache/GPUCache",
+            "${LOCALAPPDATA}/Epic Games/EOSOverlay/BrowserCache/Cache"
+          ],
+          "captureWhen": [
+            {
+              "kind": "anyOf",
+              "conditions": [
+                { "kind": "credentialPresent", "target": "credentials.com.epicgames.eglv2.prod" },
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/auth.json",
+                  "key": "prod.encrypted_tokens"
+                }
+              ]
+            }
+          ]
+        },
+        "close": {
+          "processes": ["EpicGamesLauncher.exe"],
+          "timeoutMs": 8000,
+          "settleMs": 500,
+          "beforeCapture": true
+        },
+        "launch": {},
+        "setup": {
+          "trigger": [
+            { "kind": "newIdentity" },
+            {
+              "kind": "pathNonEmpty",
+              "path": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/access-token-prod.dpapi"
+            },
+            {
+              "kind": "anyOf",
+              "conditions": [
+                { "kind": "credentialPresent", "target": "credentials.com.epicgames.eglv2.prod" },
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/auth.json",
+                  "key": "prod.encrypted_tokens"
+                }
+              ]
+            }
+          ],
+          "confirm": [
+            {
+              "kind": "pathNonEmpty",
+              "path": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/access-token-prod.dpapi"
+            },
+            {
+              "kind": "anyOf",
+              "conditions": [
+                { "kind": "credentialPresent", "target": "credentials.com.epicgames.eglv2.prod" },
+                {
+                  "kind": "jsonValue",
+                  "path": "${LOCALAPPDATA}/com.epicgames.eglv2/auth/auth.json",
+                  "key": "prod.encrypted_tokens"
+                }
+              ]
+            }
+          ],
+          "displayNameFromId": true,
+          "missingSnapshotHint": "Sign in to this account once first."
+        }
       }
     }
   }

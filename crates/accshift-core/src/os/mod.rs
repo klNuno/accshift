@@ -5,6 +5,8 @@ use std::time::Duration;
 #[cfg(any(not(target_os = "windows"), test))]
 mod appimage;
 mod common;
+#[cfg(target_os = "windows")]
+pub mod credentials;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

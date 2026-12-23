@@ -158,7 +158,10 @@ pub(super) fn list_row(
         .interact(painted, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    ctx.accesskit_node_builder(id, |node| node.set_role(Role::Button));
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_role(Role::Button);
+        node.set_selected(look.selected);
+    });
     let hovered = components::css_hovered(&response) && !look.ghost;
     let (background, border) = row_colors(look, hovered, v, props.accent);
     let background = anim::transition(&ctx, id.with("row-bg"), background, &T_ROW);
@@ -177,10 +180,10 @@ pub(super) fn list_row(
             ..BoxStyle::default()
         }
         .paint(ui.painter(), painted);
-        if focused && props.focus_visible {
-            auto_ring(ui.painter(), painted, 6.0, props.dark, ppp);
-        } else if look.kb_focus {
+        if look.kb_focus {
             components::focus::card_ring(ui, painted, 6.0, v);
+        } else if focused && props.focus_visible {
+            auto_ring(ui.painter(), painted, 6.0, props.dark, ppp);
         }
     }
     // Shift+F10 and the Menu key open the menu, as on a grid card.

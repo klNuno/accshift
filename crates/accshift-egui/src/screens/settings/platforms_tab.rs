@@ -191,7 +191,7 @@ fn chip_label_style(v: &crate::app::vars::Vars) -> TextStyle {
 fn chip_status_style(v: &crate::app::vars::Vars) -> TextStyle {
     TextStyle::new(10.0, 400)
         .line_height(LineHeight::Number(1.5))
-        .color(v.fg_subtle.to_color32())
+        .color(v.fg_subtle_raised().to_color32())
 }
 
 /// `.platform-chip`'s horizontal inset: border plus `padding: 10px 12px`.
@@ -663,7 +663,11 @@ fn search_pill(ui: &mut Ui, pill: Rect, c: &Ctx) -> Option<String> {
     } else {
         Rgba::TRANSPARENT
     };
-    let fg = if focused { v.fg_muted } else { v.fg_subtle };
+    let fg = if focused {
+        v.fg_muted
+    } else {
+        v.fg_subtle_raised()
+    };
     let bg = anim::transition(&ctx, field_id.with("bg"), bg, &T120);
     let border = anim::transition(&ctx, field_id.with("border"), border, &T120);
     let fg = anim::transition(&ctx, field_id.with("fg"), fg, &T120);
@@ -697,7 +701,7 @@ fn search_pill(ui: &mut Ui, pill: Rect, c: &Ctx) -> Option<String> {
         background: Rgba::TRANSPARENT,
         border_color: Rgba::TRANSPARENT,
         border_focus: Rgba::TRANSPARENT,
-        placeholder: v.fg_subtle,
+        placeholder: v.fg_subtle_raised(),
         // The field keeps `line-height: normal` inside its 18 px line: the
         // caret spans Segoe UI's ascent and descent, 16 px, 1 px wide.
         caret_height: 16.0,
