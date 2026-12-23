@@ -437,7 +437,7 @@
   "steam.clearedIntegratedBrowserCache": "Session navigateur Steam réinitialisée",
   "steam.copySettingsFrom": "Copier les paramètres depuis",
   "steam.copiedSettingsToCurrent": "Paramètres de {game} copiés vers le compte courant",
-  "steam.copiedNoSettings": "Rien de copié pour {game} : aucun paramètre reconnu",
+  "steam.copiedNoSettings": "{game} : aucun paramètre à copier",
   "steam.copiedSettingsPartial": "Copie partielle ({copied}/{total}) : ferme {game} et réessaie",
   "steam.forget": "Oublier",
   "steam.forgetConfirmTitle": "Oublier \"{display}\" ?",

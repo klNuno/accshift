@@ -437,7 +437,7 @@
   "steam.clearedIntegratedBrowserCache": "Sessão do navegador do Steam reposta",
   "steam.copySettingsFrom": "Copiar definições de",
   "steam.copiedSettingsToCurrent": "Definições de {game} copiadas para a conta atual",
-  "steam.copiedNoSettings": "Nada copiado de {game}: nenhuma definição reconhecida",
+  "steam.copiedNoSettings": "{game}: sem definições para copiar",
   "steam.copiedSettingsPartial": "Cópia parcial ({copied}/{total}): fecha {game} e tenta de novo",
   "steam.forget": "Esquecer",
   "steam.forgetConfirmTitle": "Esquecer «{display}»?",

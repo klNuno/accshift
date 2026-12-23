@@ -513,6 +513,57 @@ fn copy_game_settings_refuses_a_linked_target() {
 }
 
 #[test]
+fn copy_game_settings_works_with_a_userdata_moved_to_another_disk() {
+    let root = copy_test_root("moved-userdata");
+    let moved = root.join("moved");
+    let _ = fs::remove_dir_all(root.join("userdata"));
+    crate::test_fs::link_folder(&root.join("userdata"), &{
+        fs::create_dir_all(&moved).unwrap();
+        moved.clone()
+    });
+    write_game_file(&game_folder(&root, "1"), "local/cfg/config.cfg", "source");
+    write_game_file(&game_folder(&root, "2"), "local/cfg/config.cfg", "target");
+
+    let result = copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
+
+    assert_eq!((result.copied, result.total, result.error), (1, 1, None));
+    let landed = fs::read_to_string(moved.join("2/730/local/cfg/config.cfg")).unwrap();
+    assert_eq!(landed, "source");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn copy_game_settings_replaces_a_file_the_player_made_read_only() {
+    let root = copy_test_root("read-only");
+    write_game_file(
+        &game_folder(&root, "1"),
+        "local/cfg/cs2_video.txt",
+        "source",
+    );
+    let target = game_folder(&root, "2");
+    write_game_file(&target, "local/cfg/cs2_video.txt", "target");
+    let file = target.join("local/cfg/cs2_video.txt");
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only.clone()).unwrap();
+
+    let result = copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
+
+    assert_eq!((result.copied, result.total, result.error), (1, 1, None));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "source");
+    assert!(fs::metadata(&file).unwrap().permissions().readonly());
+
+    // A failed copy leaves the attribute as well as the bytes.
+    let blocked = crate::storage::block_temp_file(&file);
+    assert!(copy_game_settings(&root, FROM_ID, TO_ID, "730").is_err());
+    drop(blocked);
+    assert!(fs::metadata(&file).unwrap().permissions().readonly());
+    fs::set_permissions(&file, writable).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn copy_game_settings_tells_how_many_files_landed() {
     let root = copy_test_root("partial");
     let source = game_folder(&root, "1");

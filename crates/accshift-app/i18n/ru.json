@@ -437,7 +437,7 @@
   "steam.clearedIntegratedBrowserCache": "Сессия браузера Steam сброшена",
   "steam.copySettingsFrom": "Копировать настройки из",
   "steam.copiedSettingsToCurrent": "Настройки {game} скопированы в текущий аккаунт",
-  "steam.copiedNoSettings": "Для {game} ничего не скопировано: настройки не распознаны",
+  "steam.copiedNoSettings": "{game}: нет настроек для копирования",
   "steam.copiedSettingsPartial": "Скопировано частично ({copied}/{total}): закройте {game} и повторите",
   "steam.forget": "Забыть",
   "steam.forgetConfirmTitle": "Забыть «{display}»?",

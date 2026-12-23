@@ -56,8 +56,8 @@ const SAVE_PREFIXES: [&str; 4] = ["save", "slot", "autosave", "quicksave"];
 const SAVE_EXTENSIONS: [&str; 4] = ["sav", "save", "savegame", "sl2"];
 
 /// What [`copy_one`] takes, by path from the game's folder: every
-/// [`preference`], and any other file under a settings folder. Never a save,
-/// nor the index Steam Cloud keeps of the folder.
+/// [`preference`], and any other file under a settings folder that nothing
+/// in its path calls a save. Never the index Steam Cloud keeps of the folder.
 fn setting(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
@@ -72,17 +72,23 @@ fn setting(path: &Path) -> bool {
     {
         return false;
     }
+    let says_save = path.iter().any(|part| {
+        let part = part.to_string_lossy().to_ascii_lowercase();
+        part.contains("save")
+    });
     preference(path)
-        || path.parent().is_some_and(|folders| {
-            folders.iter().any(|folder| {
-                SETTINGS_FOLDERS
-                    .iter()
-                    .any(|name| folder.eq_ignore_ascii_case(name))
+        || !says_save
+            && path.parent().is_some_and(|folders| {
+                folders.iter().any(|folder| {
+                    SETTINGS_FOLDERS
+                        .iter()
+                        .any(|name| folder.eq_ignore_ascii_case(name))
+                })
             })
-        })
 }
 
 // A directory junction can redirect several recipients to the same folder.
+// Not checked on `userdata` itself: players move it whole to another disk.
 fn directory(path: &Path) -> io::Result<()> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,
@@ -105,7 +111,6 @@ fn directory(path: &Path) -> io::Result<()> {
 fn account_root(steam: &Path, id: &str) -> Result<PathBuf, String> {
     validate_steam_id(id)?;
     let path = accounts::steam_user_data_path(steam, id)?;
-    directory(&steam.join("userdata")).map_err(|e| e.to_string())?;
     directory(&path).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -204,6 +209,26 @@ fn check_recipient(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> Result<(), St
     Ok(())
 }
 
+/// Replaces the settings file `path`. One the player made read-only to keep
+/// its settings, which Windows refuses to replace, stays read-only.
+// The lint is about Unix, where this makes a file world writable.
+#[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Ok(info) = fs::metadata(path) {
+        let read_only = info.permissions();
+        if read_only.readonly() {
+            let mut writable = read_only.clone();
+            writable.set_readonly(false);
+            fs::set_permissions(path, writable).map_err(|e| e.to_string())?;
+            let written = crate::storage::write_bytes_replacing(path, bytes);
+            let _ = fs::set_permissions(path, read_only);
+            return written;
+        }
+    }
+    crate::storage::write_bytes_replacing(path, bytes)
+}
+
 /// Writes `configs` into the game folder `root`, each file whole or not at
 /// all. Stops at the first failure: how many files landed, and that failure.
 fn write_configs(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> (usize, Result<(), String>) {
@@ -211,7 +236,7 @@ fn write_configs(root: &Path, configs: &[(PathBuf, Vec<u8>)]) -> (usize, Result<
         return (0, Err(error));
     }
     for (written, (relative, bytes)) in configs.iter().enumerate() {
-        if let Err(error) = crate::storage::write_bytes_replacing(&root.join(relative), bytes) {
+        if let Err(error) = replace(&root.join(relative), bytes) {
             return (written, Err(error));
         }
     }
@@ -326,6 +351,10 @@ mod tests {
             "remote/config/career.SAV",
             "remote/config/career.sav.bak",
             "remote/config/ER0000.sl2",
+            "remote/config/autosave/level1.dat",
+            "remote/Config/QuickSave/level1.json",
+            "remote/config/gamesave.dat",
+            "remote/settings/world_save.json",
         ] {
             assert!(!setting(Path::new(path)), "{path}");
         }

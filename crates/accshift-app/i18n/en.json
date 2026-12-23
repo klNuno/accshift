@@ -437,7 +437,7 @@
   "steam.clearedIntegratedBrowserCache": "Steam browser session reset",
   "steam.copySettingsFrom": "Copy settings from",
   "steam.copiedSettingsToCurrent": "Copied {game} settings to current account",
-  "steam.copiedNoSettings": "Nothing copied for {game}: no recognized settings",
+  "steam.copiedNoSettings": "{game}: no settings to copy",
   "steam.copiedSettingsPartial": "Partial copy ({copied}/{total}): close {game} and retry",
   "steam.forget": "Forget",
   "steam.forgetConfirmTitle": "Forget \"{display}\"?",
