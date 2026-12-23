@@ -7,7 +7,6 @@
 //! blocks a switch.
 
 #[cfg(any(windows, test))]
-use crate::platforms::steam::switch_params::CloseGame;
 use std::path::Component;
 use std::path::Path;
 
@@ -16,6 +15,7 @@ use super::games::load_library_paths;
 use crate::error::AppError;
 #[cfg(any(windows, test))]
 use crate::os;
+use crate::platforms::steam::switch_params::CloseGame;
 #[cfg(any(windows, test))]
 use crate::platforms::steam::vdf::vdf_tokenize_line;
 
