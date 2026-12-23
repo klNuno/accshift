@@ -194,7 +194,9 @@ fn redact_steam_userdata_dirs(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut copied = 0;
     let mut i = 0;
-    while let Some(found) = value[i..].find(FOLDER) {
+    // Same length, so its offsets are those of `value`.
+    let lowered = value.to_ascii_lowercase();
+    while let Some(found) = lowered[i..].find(FOLDER) {
         let name = i + found + FOLDER.len();
         let id = skip_bytes(bytes, name, |b| matches!(b, b'/' | b'\\'));
         i = skip_bytes(bytes, id, |b| b.is_ascii_digit());

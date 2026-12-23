@@ -422,6 +422,10 @@ fn a_steam_userdata_folder_is_redacted() {
             "/srv/Steam/userdata/12345678",
             "/srv/Steam/userdata/<steamid>",
         ),
+        (
+            r"D:\Steam\UserData\12345678\730",
+            r"D:\Steam\UserData\<steamid>\730",
+        ),
         ("userdata/anonymous/7", "userdata/anonymous/7"),
         ("userdata 12345678 é", "userdata 12345678 é"),
         ("userdata/", "userdata/"),
