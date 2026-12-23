@@ -256,7 +256,7 @@ fn capture_target(
             (live, present)
         }
         StateItem::Value(value) => {
-            let present = reg::read(value.root, &value.key, &value.value).is_some();
+            let present = reg::SavedValue::read(value.root, &value.key, &value.value).is_some();
             let note = if present { "" } else { "not set" };
             return Ok((reg::display(value.root, &value.key, &value.value), note));
         }

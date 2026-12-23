@@ -705,10 +705,10 @@ fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Resu
             snapshot_crypto::write_encrypted_bytes(dest, members::object_of(&picked).as_bytes())?;
         }
         StateItem::Value(value) => {
-            let Some(data) = reg::read(value.root, &value.key, &value.value) else {
+            let Some(data) = reg::SavedValue::read(value.root, &value.key, &value.value) else {
                 return Ok(false);
             };
-            snapshot_crypto::write_encrypted_bytes(dest, data.as_bytes())?;
+            snapshot_crypto::write_encrypted_bytes(dest, &data.to_bytes())?;
         }
         StateItem::Dir(dir) => {
             let live = runtime.spec_path(&dir.live)?;
@@ -852,16 +852,15 @@ fn stage_value(
         }
         return Ok(());
     }
-    let bytes = read_decrypted_bytes(source)?;
-    let data = String::from_utf8(bytes).map_err(|_| {
+    let data = reg::SavedValue::from_bytes(read_decrypted_bytes(source)?).ok_or_else(|| {
         format!(
-            "Snapshot of {} is not text",
+            "Snapshot of {} is not a registry value",
             reg::display(item.root, &item.key, &item.value)
         )
     })?;
     steps.push(RestoreStep::Value {
         item: item.clone(),
-        data: data.trim().to_string(),
+        data,
     });
     Ok(())
 }

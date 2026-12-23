@@ -164,6 +164,29 @@ pub enum RawValue {
 const FAKE_KIND: u32 = u32::MAX;
 
 impl RawValue {
+    /// Whether [`write`] would store it under the same type.
+    fn is_plain_text(&self) -> bool {
+        match *self {
+            #[cfg(windows)]
+            RawValue::Native(ref value) => value.vtype == winreg::enums::REG_SZ,
+            #[cfg(test)]
+            RawValue::Fake(_) => true,
+        }
+    }
+
+    /// Whether [`read`] can answer with it.
+    fn is_text(&self) -> bool {
+        match *self {
+            #[cfg(windows)]
+            RawValue::Native(ref value) => {
+                use winreg::enums::{REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ};
+                matches!(value.vtype, REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ)
+            }
+            #[cfg(test)]
+            RawValue::Fake(_) => true,
+        }
+    }
+
     /// The Windows type number and the bytes, for a caller that stores it.
     pub fn to_parts(&self) -> (u32, Vec<u8>) {
         match *self {
@@ -215,7 +238,7 @@ impl RawValue {
 pub fn read_raw(root: RegistryHive, key: &str, value: &str) -> Option<RawValue> {
     #[cfg(test)]
     if let Some(found) = fake::read_raw(root, key, value) {
-        return found.map(RawValue::Fake);
+        return found;
     }
     imp::read_raw(root, key, value)
 }
@@ -229,6 +252,10 @@ pub fn write_raw(
 ) -> Result<(), String> {
     #[cfg(not(any(windows, test)))]
     let _ = (root, key, value);
+    #[cfg(test)]
+    if let Some(result) = fake::write_raw(root, key, value, data) {
+        return result;
+    }
     match *data {
         #[cfg(windows)]
         RawValue::Native(ref data) => imp::write_raw(root, key, value, data),
@@ -237,17 +264,77 @@ pub fn write_raw(
     }
 }
 
+/// What a saved value that is not plain text starts with. No text does: the
+/// first byte is never found in UTF-8.
+const TYPED: &[u8] = b"\xFFreg";
+
+/// A value as snapshots and journals hold it.
+///
+/// A plain text is its trimmed characters and nothing else, as snapshots have
+/// always held it. Any other type goes with its number and its exact bytes.
+#[derive(Clone)]
+pub enum SavedValue {
+    Text(String),
+    Typed(u32, Vec<u8>),
+}
+
+impl SavedValue {
+    /// The live value. An empty one says nothing, so it counts as missing.
+    pub fn read(root: RegistryHive, key: &str, value: &str) -> Option<Self> {
+        let raw = read_raw(root, key, value)?;
+        let (kind, data) = raw.to_parts();
+        let text = read(root, key, value);
+        if raw.is_plain_text() {
+            return text.map(SavedValue::Text);
+        }
+        let blank = data.is_empty() || raw.is_text() && text.is_none();
+        (!blank).then_some(SavedValue::Typed(kind, data))
+    }
+
+    /// Writes it back, with its type.
+    pub fn write(&self, root: RegistryHive, key: &str, value: &str) -> Result<(), String> {
+        match self {
+            SavedValue::Text(text) => write(root, key, value, text),
+            SavedValue::Typed(kind, data) => {
+                let raw = RawValue::from_parts(*kind, data.clone())
+                    .ok_or_else(|| "Unknown registry value type".to_string())?;
+                write_raw(root, key, value, &raw)
+            }
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            SavedValue::Text(text) => text.clone().into_bytes(),
+            SavedValue::Typed(kind, data) => [TYPED, &kind.to_le_bytes(), data].concat(),
+        }
+    }
+
+    /// `None` for what is neither a text nor a type this system knows.
+    pub fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        let Some(typed) = bytes.strip_prefix(TYPED) else {
+            let text = String::from_utf8(bytes).ok()?;
+            return Some(SavedValue::Text(text.trim().to_string()));
+        };
+        let (kind, data) = typed.split_first_chunk()?;
+        let kind = u32::from_le_bytes(*kind);
+        RawValue::from_parts(kind, data.to_vec())?;
+        Some(SavedValue::Typed(kind, data.to_vec()))
+    }
+}
+
 /// An in-memory registry for the current test thread, so engine tests can
 /// exercise registry steps without writing the real hive.
 #[cfg(test)]
 pub(crate) mod fake {
-    use super::RegistryHive;
+    use super::{RawValue, RegistryHive};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
     #[derive(Default)]
     struct Hive {
-        values: HashMap<String, String>,
+        /// What [`RawValue::to_parts`] gives.
+        values: HashMap<String, (u32, Vec<u8>)>,
         fail_writes: bool,
         fail_writes_to: Option<String>,
     }
@@ -298,7 +385,28 @@ pub(crate) mod fake {
     /// The value as stored, untrimmed.
     #[cfg(windows)]
     pub fn get(root: RegistryHive, key: &str, value: &str) -> Option<String> {
-        read_raw(root, key, value).flatten()
+        text(read_raw(root, key, value)??)
+    }
+
+    /// The Windows type number and the bytes.
+    #[cfg(windows)]
+    pub fn get_raw(root: RegistryHive, key: &str, value: &str) -> Option<(u32, Vec<u8>)> {
+        read_raw(root, key, value)?.map(|found| found.to_parts())
+    }
+
+    #[cfg(windows)]
+    pub fn set_raw(root: RegistryHive, key: &str, value: &str, kind: u32, data: &[u8]) {
+        let data = RawValue::from_parts(kind, data.to_vec()).unwrap();
+        write_raw(root, key, value, &data).unwrap().unwrap();
+    }
+
+    /// `None` for a type that holds no text, as the real `read` has it.
+    fn text(found: RawValue) -> Option<String> {
+        match found {
+            #[cfg(windows)]
+            RawValue::Native(value) => winreg::types::FromRegValue::from_reg_value(&value).ok(),
+            RawValue::Fake(text) => Some(text),
+        }
     }
 
     fn name(root: RegistryHive, key: &str, value: &str) -> String {
@@ -309,7 +417,8 @@ pub(crate) mod fake {
     pub fn set(root: RegistryHive, key: &str, value: &str, data: &str) {
         HIVE.with(|hive| {
             if let Some(hive) = hive.borrow_mut().as_mut() {
-                hive.values.insert(name(root, key, value), data.to_string());
+                let data = RawValue::Fake(data.to_string()).to_parts();
+                hive.values.insert(name(root, key, value), data);
             }
         });
     }
@@ -319,16 +428,18 @@ pub(crate) mod fake {
     pub(super) fn read(root: RegistryHive, key: &str, value: &str) -> Option<Option<String>> {
         read_raw(root, key, value).map(|found| {
             found
+                .and_then(text)
                 .map(|data| data.trim().to_string())
                 .filter(|data| !data.is_empty())
         })
     }
 
-    pub(super) fn read_raw(root: RegistryHive, key: &str, value: &str) -> Option<Option<String>> {
+    pub(super) fn read_raw(root: RegistryHive, key: &str, value: &str) -> Option<Option<RawValue>> {
         HIVE.with(|hive| {
-            hive.borrow()
-                .as_ref()
-                .map(|hive| hive.values.get(&name(root, key, value)).cloned())
+            hive.borrow().as_ref().map(|hive| {
+                let (kind, data) = hive.values.get(&name(root, key, value))?.clone();
+                RawValue::from_parts(kind, data)
+            })
         })
     }
 
@@ -353,12 +464,21 @@ pub(crate) mod fake {
         value: &str,
         data: &str,
     ) -> Option<Result<(), String>> {
+        write_raw(root, key, value, &RawValue::Fake(data.to_string()))
+    }
+
+    pub(super) fn write_raw(
+        root: RegistryHive,
+        key: &str,
+        value: &str,
+        data: &RawValue,
+    ) -> Option<Result<(), String>> {
         HIVE.with(|hive| {
             hive.borrow_mut().as_mut().map(|hive| {
                 if hive.fail_writes || hive.fail_writes_to.as_deref() == Some(value) {
                     return Err(format!("Could not write registry value {key}\\{value}"));
                 }
-                hive.values.insert(name(root, key, value), data.to_string());
+                hive.values.insert(name(root, key, value), data.to_parts());
                 Ok(())
             })
         })

@@ -40,7 +40,7 @@ pub(super) enum Place {
         live: PathBuf,
         known: Vec<Option<Print>>,
     },
-    /// The texts are encrypted: one may be a credential.
+    /// The values as a snapshot holds them, encrypted: one may be a credential.
     Value {
         item: RegistryItem,
         known: Vec<Option<Vec<u8>>>,
@@ -79,7 +79,7 @@ impl Place {
     fn know_now(&mut self) -> Result<(), String> {
         match self {
             Place::Path { live, known } => known.push(print_of(live)),
-            Place::Value { item, known } => known.push(seal(value_text(item))?),
+            Place::Value { item, known } => known.push(seal(saved_value(item))?),
             Place::Credential { target, known } => {
                 known.push(seal(cred::read(target)?.map(|found| found.blob))?)
             }
@@ -104,7 +104,7 @@ impl Place {
             (Place::Value { item, known }, RestoreStep::Value { item: to, data })
                 if same_value(item, to) =>
             {
-                known.push(seal(Some(data.clone()).filter(|text| !text.is_empty()))?)
+                known.push(seal(Some(data.to_bytes()).filter(|data| !data.is_empty()))?)
             }
             (Place::Value { item, known }, RestoreStep::RemoveValue { item: to })
                 if same_value(item, to) =>
@@ -148,9 +148,7 @@ impl Place {
                     });
                 !moving && !known.contains(&now)
             }
-            Place::Value { item, known } => {
-                !is_known(known, value_text(item).as_deref().map(str::as_bytes))
-            }
+            Place::Value { item, known } => !is_known(known, saved_value(item).as_deref()),
             Place::Credential { target, known } => !cred::read(target)
                 .is_ok_and(|now| is_known(known, now.as_ref().map(|found| found.blob.as_slice()))),
         }
@@ -167,8 +165,8 @@ fn is_known(known: &[Option<Vec<u8>>], now: Option<&[u8]>) -> bool {
     })
 }
 
-fn value_text(item: &RegistryItem) -> Option<String> {
-    reg::read(item.root, &item.key, &item.value)
+fn saved_value(item: &RegistryItem) -> Option<Vec<u8>> {
+    reg::SavedValue::read(item.root, &item.key, &item.value).map(|value| value.to_bytes())
 }
 
 fn same_value(one: &RegistryItem, other: &RegistryItem) -> bool {

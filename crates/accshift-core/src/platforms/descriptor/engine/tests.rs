@@ -15,6 +15,7 @@ mod json_members;
 #[cfg(windows)]
 mod packaged;
 mod previous;
+mod registry_values;
 mod used_after_a_cut;
 
 struct TempCtx {

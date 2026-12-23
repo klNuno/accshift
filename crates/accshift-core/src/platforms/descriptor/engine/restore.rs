@@ -23,7 +23,7 @@ pub(super) enum RestoreStep {
     },
     Value {
         item: RegistryItem,
-        data: String,
+        data: reg::SavedValue,
     },
     RemoveValue {
         item: RegistryItem,
@@ -237,7 +237,7 @@ pub(super) fn apply_restore_step(step: &RestoreStep, undo: &Undo) -> Result<(), 
             }
             Ok(())
         }
-        RestoreStep::Value { item, data } => reg::write(item.root, &item.key, &item.value, data),
+        RestoreStep::Value { item, data } => data.write(item.root, &item.key, &item.value),
         RestoreStep::RemoveValue { item } => {
             reg::delete(item.root, &item.key, &item.value);
             Ok(())

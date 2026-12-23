@@ -157,7 +157,7 @@ unfiltered.
 
 | `kind`       | What it reads                                                                                                       |
 | ------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `registry`   | `root`, `key`, `value`.                                                                                             |
+| `registry`   | `root`, `key`, `value`. The value is a text.                                                                        |
 | `synthetic`  | Nothing: the launcher exposes no id, so one is minted at capture.                                                   |
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
 | `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
@@ -223,8 +223,10 @@ sign back in when that is already done, rather than replace it with no copy kept
 `files`, `directories` and `registryValues` each pair a `live` location with a
 `snapshot` name inside the account's encrypted snapshot directory. `credentials`
 does the same for a whole entry of the Windows Credential Manager, named by its
-`target`: `{ "target": "acme.session", "snapshot": "credential.json" }`. The flags
-that matter:
+`target`: `{ "target": "acme.session", "snapshot": "credential.json" }`. A
+registry value may be of any type, and comes back with the same type and the same
+bytes, except that a plain text (`REG_SZ`) loses the blanks around it. One that holds
+nothing counts as missing. The flags that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
