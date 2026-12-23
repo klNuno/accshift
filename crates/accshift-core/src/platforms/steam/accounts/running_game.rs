@@ -19,7 +19,7 @@ use crate::os;
 use crate::platforms::steam::vdf::vdf_tokenize_line;
 
 /// How long a game has to be gone before Steam is asked to exit.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const GAME_EXIT_WAIT_MS: u32 = 5_000;
 
 /// Refuses with the game's name while one runs, unless the user agreed to
@@ -48,7 +48,7 @@ pub(super) fn settle_running_game(_steam_path: &Path, _close_game: bool) -> Resu
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn settle(game: Option<LiveGame>, close_game: bool) -> Result<(), AppError> {
     match game {
         None => Ok(()),
