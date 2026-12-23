@@ -173,6 +173,26 @@ pub(super) enum OutgoingBackup {
     IdentityMismatch,
 }
 
+/// The profile the live session belongs to, before it is replaced or cleared:
+/// the one whose account the client names, else the current one. The current
+/// profile is not proof: a cancelled setup leaves none, and an account can be
+/// signed in inside the client.
+pub(super) fn outgoing_profile_id(
+    cfg: &config::AppConfig,
+    eligible_states: &[&str],
+    live: Option<&RiotDetectedIdentity>,
+) -> String {
+    let current_id = &cfg.riot.current_profile_id;
+    let owns_live = |profile: &&RiotProfileConfig| {
+        eligible_states.contains(&profile.snapshot_state.as_str())
+            && check_live_identity(profile, live) == IdentityCheck::Match
+    };
+    find_profile(cfg, current_id)
+        .filter(owns_live)
+        .or_else(|| cfg.riot.profiles.iter().find(owns_live))
+        .map_or_else(|| current_id.clone(), |profile| profile.id.clone())
+}
+
 pub(super) fn plan_outgoing_backup(
     profile: Option<&RiotProfileConfig>,
     eligible_states: &[&str],

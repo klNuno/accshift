@@ -241,7 +241,7 @@ pub(super) struct SwitchIo<'a> {
 /// Recover a partially closed client before returning the original switch error.
 fn quit_for_switch(app_handle: &dyn AppContext, io: &SwitchIo) -> Result<(), String> {
     match (io.quit)() {
-        Err(CloseError::AfterClose(error)) => {
+        Err(error) if !error.is_refusal() => {
             if let Err(launch_error) = (io.launch)(RIOT_CLIENT_PRODUCT) {
                 log_platform_error(
                     app_handle,
@@ -250,7 +250,7 @@ fn quit_for_switch(app_handle: &dyn AppContext, io: &SwitchIo) -> Result<(), Str
                     launch_error,
                 );
             }
-            Err(error)
+            Err(error.into())
         }
         result => result.map_err(String::from),
     }
@@ -366,10 +366,11 @@ fn wait_for_identity(profile: &RiotProfileConfig, io: &SwitchIo) -> Option<RiotD
 /// Everything a switch does while the client is closed: back the outgoing
 /// session up into its own profile, restore the target and save the config.
 ///
-/// Re-selecting the current profile (a game launch on it, a click on its
-/// card) never restores its older snapshot over a live session with tokens:
-/// - the identity check confirms the profile's account: the snapshot is
-///   refreshed from the live session, which is kept;
+/// Selecting the profile already signed in (a game launch on it, a click on
+/// its card) never restores its older snapshot over a live session with
+/// tokens:
+/// - the identity check confirms the profile's account, current or not: the
+///   snapshot is refreshed from the live session, which is kept;
 /// - no identity is available: both are left as they are, since the live
 ///   tokens may be the profile's newer ones or another account's
 ///   (`finish_switch` then asks the reopened client who is signed in);
@@ -382,9 +383,10 @@ pub(super) fn switch_after_quit(
     live_identity: Option<&RiotDetectedIdentity>,
 ) -> Result<SwitchWork, String> {
     let current_id = cfg.riot.current_profile_id.clone();
+    let outgoing_id = outgoing_profile_id(cfg, SWITCH_BACKUP_STATES, live_identity);
     let mut kept_live = false;
-    if !current_id.trim().is_empty() {
-        if !is_valid_profile_id(&current_id) {
+    if !outgoing_id.trim().is_empty() {
+        if !is_valid_profile_id(&outgoing_id) {
             return Err("Invalid Riot profile id in config".into());
         }
         // Only re-backup if the live settings file actually has tokens.
@@ -399,7 +401,7 @@ pub(super) fn switch_after_quit(
             }
         }
         let plan = plan_outgoing_backup(
-            find_profile(cfg, &current_id),
+            find_profile(cfg, &outgoing_id),
             SWITCH_BACKUP_STATES,
             has_live_tokens,
             live_identity,
@@ -410,11 +412,11 @@ pub(super) fn switch_after_quit(
                 app_handle,
                 "riot.switch_profile",
                 "Skipped the outgoing backup: the signed-in Riot account is not this profile's",
-                format!("profile={}", crate::platforms::redact_id(&current_id)),
+                format!("profile={}", crate::platforms::redact_id(&outgoing_id)),
             ),
             OutgoingBackup::Backup {
                 adopt_identity: false,
-            } if current_id == target_id => {
+            } if outgoing_id == target_id => {
                 log_platform_info(
                     app_handle,
                     "riot.switch_profile",
@@ -425,16 +427,16 @@ pub(super) fn switch_after_quit(
                 return Ok(SwitchWork::KeptUnconfirmed);
             }
             OutgoingBackup::Backup { adopt_identity } => {
-                backup_live_snapshot(app_handle, &current_id, install_dir)?;
+                backup_live_snapshot(app_handle, &outgoing_id, install_dir)?;
                 update_profile_state(
                     cfg,
-                    &current_id,
+                    &outgoing_id,
                     Some("ready"),
                     Some(Some(crate::platforms::now_unix_ms())),
                     None,
                     live_identity.filter(|_| adopt_identity),
                 )?;
-                kept_live = current_id == target_id;
+                kept_live = outgoing_id == target_id;
             }
         }
     }
@@ -443,14 +445,14 @@ pub(super) fn switch_after_quit(
         log_platform_info(
             app_handle,
             "riot.switch_profile",
-            "Kept the live session: the target is the current profile's signed-in account",
+            "Kept the live session: the target's account is the one signed in",
             format!("profile={}", crate::platforms::redact_id(target_id)),
         );
         true
     } else {
         restore_live_snapshot(app_handle, target_id, install_dir)?
     };
-    if clear_live_for_target_without_snapshot(restored, &current_id, target_id) {
+    if clear_live_for_target_without_snapshot(restored, &outgoing_id, target_id) {
         // Without this, the client would reopen on the previous account and
         // the next capture would save that account into the target profile.
         clear_live_session_for_login(app_handle, install_dir)?;

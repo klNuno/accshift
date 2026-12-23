@@ -313,6 +313,27 @@ fn removing_another_profile_keeps_the_current_one() {
     assert_eq!(cfg.riot.current_profile_id, "second");
 }
 
+#[test]
+fn a_setup_saves_the_session_of_the_account_signed_in() {
+    let profiles = vec![
+        profile("a", "ready", "puuid-a"),
+        profile("b", "ready", "puuid-b"),
+        profile("pending", "setup_pending", "puuid-a"),
+    ];
+    let outgoing = |current: &str, live: Option<RiotDetectedIdentity>| {
+        let cfg = config_with(profiles.clone(), current);
+        outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, live.as_ref())
+    };
+    // An earlier setup failed or was cancelled, or A was signed in by hand.
+    for current in ["pending", "", "b"] {
+        assert_eq!(outgoing(current, Some(live("PUUID-A"))), "a", "{current:?}");
+    }
+    // Nobody can say, or no profile knows the account: the current one.
+    assert_eq!(outgoing("b", None), "b");
+    assert_eq!(outgoing("b", Some(live("puuid-new"))), "b");
+    assert_eq!(outgoing("", None), "");
+}
+
 // -- B4: setup backs up what it is about to clear ----------------------
 
 #[test]
@@ -538,10 +559,17 @@ fn the_setup_launch_does_not_touch_the_client_without_the_lock() {
     let ran = std::thread::scope(|s| {
         s.spawn(|| {
             let mut ran = false;
-            run_riot_setup_launch(&ctx, &profile_id, "", Duration::from_millis(150), || {
-                ran = true;
-                Ok(())
-            });
+            run_riot_setup_launch(
+                &ctx,
+                &profile_id,
+                "",
+                Duration::from_millis(150),
+                || {
+                    ran = true;
+                    Ok(())
+                },
+                None,
+            );
             ran
         })
         .join()
@@ -565,16 +593,28 @@ fn the_setup_launch_records_success_and_failure() {
     let ok_id = format!("riot-profile-{}", Uuid::new_v4());
     save_pending_setup(&ctx, &ok_id);
     set_setup_launch(&ok_id, SetupLaunch::Running);
-    run_riot_setup_launch(&ctx, &ok_id, "", Duration::from_millis(500), || Ok(()));
+    run_riot_setup_launch(
+        &ctx,
+        &ok_id,
+        "",
+        Duration::from_millis(500),
+        || Ok(()),
+        None,
+    );
     assert_eq!(setup_launch(&ok_id), Some(SetupLaunch::Launched));
     forget_setup_launch(&ok_id);
 
     let failed_id = format!("riot-profile-{}", Uuid::new_v4());
     save_pending_setup(&ctx, &failed_id);
     set_setup_launch(&failed_id, SetupLaunch::Running);
-    run_riot_setup_launch(&ctx, &failed_id, "", Duration::from_millis(500), || {
-        Err(CloseError::AfterClose("Could not remove file".into()))
-    });
+    run_riot_setup_launch(
+        &ctx,
+        &failed_id,
+        "",
+        Duration::from_millis(500),
+        || Err(CloseError::AfterClose("Could not remove file".into())),
+        None,
+    );
     assert_eq!(
         setup_launch(&failed_id),
         Some(SetupLaunch::Failed("Could not remove file".into()))
@@ -592,10 +632,17 @@ fn a_setup_cancelled_before_its_launch_ran_is_left_alone() {
     config::save_config(&ctx, &config_with(Vec::new(), "")).unwrap();
 
     let mut ran = false;
-    run_riot_setup_launch(&ctx, &profile_id, "", Duration::from_millis(500), || {
-        ran = true;
-        Ok(())
-    });
+    run_riot_setup_launch(
+        &ctx,
+        &profile_id,
+        "",
+        Duration::from_millis(500),
+        || {
+            ran = true;
+            Ok(())
+        },
+        None,
+    );
 
     assert!(!ran);
     assert_eq!(setup_launch(&profile_id), None);
@@ -825,6 +872,73 @@ fn reselecting_the_current_profile_never_restores_its_older_snapshot() {
     assert_eq!(saved.account_puuid, "puuid-a");
     assert_eq!(saved.last_captured_at, before.last_captured_at);
     assert_eq!(cfg.riot.current_profile_id, id);
+}
+
+#[test]
+fn a_switch_saves_the_live_session_to_the_account_that_owns_it() {
+    // A setup that failed was cancelled: no profile is current, the client
+    // is still signed in to A.
+    let (a, b, c) = ("riot-profile-a", "riot-profile-b", "riot-profile-c");
+    let profiles = || {
+        vec![
+            profile(a, "ready", "puuid-a"),
+            profile(b, "ready", "puuid-b"),
+            profile(c, "awaiting_capture", "puuid-c"),
+        ]
+    };
+    let fx = SwitchFixture::new("outgoing-none-current", a);
+    let mut cfg = config_with(profiles(), "");
+    let signed_in = live("puuid-a");
+    switch_after_quit(&fx.ctx, &mut cfg, c, Some(&fx.install), Some(&signed_in)).unwrap();
+    assert!(
+        fx.snapshot(a).contains("token-t1"),
+        "the renewed session was dropped: {}",
+        fx.snapshot(a)
+    );
+    assert_eq!(cfg.riot.current_profile_id, c);
+    drop(fx);
+
+    // B is current, but the player signed in to A inside the client. The
+    // switch back to B saves A's session before it restores B's.
+    let fx = SwitchFixture::new("outgoing-other-account", a);
+    fx.write_live("token-b0");
+    backup_live_snapshot(&fx.ctx, b, Some(&fx.install)).unwrap();
+    fx.write_live("token-t1");
+    let mut cfg = config_with(profiles(), b);
+    let work = switch_after_quit(&fx.ctx, &mut cfg, b, Some(&fx.install), Some(&signed_in));
+    assert_eq!(work, Ok(SwitchWork::Switched));
+    assert!(
+        fx.snapshot(a).contains("token-t1"),
+        "the renewed session was dropped: {}",
+        fx.snapshot(a)
+    );
+    assert!(fx.live().contains("token-b0"), "{}", fx.live());
+    assert_eq!(cfg.riot.current_profile_id, b);
+}
+
+#[test]
+fn switching_to_the_account_already_signed_in_keeps_its_live_session() {
+    // B is current, but the player signed in to A inside the client, then
+    // picks A: its older snapshot must not replace the live tokens.
+    let (a, b) = ("riot-profile-a", "riot-profile-b");
+    let fx = SwitchFixture::new("target-signed-in", a);
+    let mut cfg = config_with(
+        vec![
+            profile(a, "ready", "puuid-a"),
+            profile(b, "ready", "puuid-b"),
+        ],
+        b,
+    );
+    let signed_in = live("puuid-a");
+    let work = switch_after_quit(&fx.ctx, &mut cfg, a, Some(&fx.install), Some(&signed_in));
+    assert_eq!(work, Ok(SwitchWork::Switched));
+    assert!(
+        fx.live().contains("token-t1"),
+        "T0 replaced T1: {}",
+        fx.live()
+    );
+    assert!(fx.snapshot(a).contains("token-t1"), "{}", fx.snapshot(a));
+    assert_eq!(cfg.riot.current_profile_id, a);
 }
 
 /// Runs `finish_switch` for the current profile `id` with the client closed
