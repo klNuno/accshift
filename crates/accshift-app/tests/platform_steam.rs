@@ -681,6 +681,35 @@ fn a_forget_refused_over_a_game_keeps_the_default_game() {
     );
 }
 
+// Regression: a no to the question still changed the default game.
+#[test]
+fn a_game_launch_refused_over_another_keeps_the_default_game() {
+    let backend = support::scripted("demo");
+    let adapter = PlatformAdapter::shipped("steam").unwrap();
+    backend.push(
+        "steam_switch_account_and_launch_game",
+        Err("A Steam game is running: Portal 2"),
+    );
+    let task = PlatformTask::SteamRunGame {
+        username: "demo".to_string(),
+        steam_id: "7656".to_string(),
+        app_id: "730".to_string(),
+        game_name: "CS2".to_string(),
+        remember: Some(DefaultGame {
+            app_id: "730".to_string(),
+            name: "CS2".to_string(),
+        }),
+    };
+    let outcome = adapter.run_task(&task, &backend, &settings(0), &CloseGame::NO);
+    assert_eq!(
+        outcome.effects,
+        [TaskEffect::SteamGameRunning {
+            game: "Portal 2".to_string(),
+            task,
+        }]
+    );
+}
+
 // Regression: Steam came back without administrator rights nor launch options.
 #[test]
 fn a_cache_clear_opens_steam_again_as_a_switch_does() {
