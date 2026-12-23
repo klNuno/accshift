@@ -88,6 +88,13 @@ pub trait NativeHook: Sync {
     fn late_session(&self) -> Option<&'static str> {
         None
     }
+
+    /// Whether a sign-out in the launcher ends the sessions accshift keeps, and
+    /// only a sign-in with "Auto Sign In" ticked says who is there. The user is
+    /// then never told to sign out.
+    fn sign_out_ends_copies(&self) -> bool {
+        false
+    }
 }
 
 /// Every hook a descriptor may name. The schema validates against this list,

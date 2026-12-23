@@ -37,6 +37,10 @@ impl NativeHook for AutoSignInHook {
             display_name: None,
         })
     }
+
+    fn sign_out_ends_copies(&self) -> bool {
+        true
+    }
 }
 
 fn folder_name(auto_sign_in: &[u8]) -> Option<String> {

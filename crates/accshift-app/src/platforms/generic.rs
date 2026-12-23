@@ -269,10 +269,13 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
 /// launcher stayed open or was replaced, or nobody can say whose session it
 /// holds.
 pub fn stopped_toast(message: &str) -> Option<Text> {
-    use accshift_core::platforms::descriptor::{launcher_replaced, unnamed_session};
+    use accshift_core::platforms::descriptor::{
+        launcher_replaced, unnamed_auto_sign_in, unnamed_session,
+    };
     still_running_text("toast.launcherStillRunning", message).or_else(|| {
         let (key, launcher) = unnamed_session(message)
             .map(|launcher| ("toast.unnamedSession", launcher))
+            .or_else(|| Some(("toast.unnamedAutoSignIn", unnamed_auto_sign_in(message)?)))
             .or_else(|| Some(("toast.launcherReplaced", launcher_replaced(message)?)))?;
         Some(Text::with(key, [("launcher", launcher.to_string())]))
     })
@@ -321,6 +324,21 @@ mod tests {
         assert_eq!(
             toast,
             Text::with("toast.unnamedSession", [("launcher", "Epic Games")])
+        );
+    }
+
+    #[test]
+    fn a_launcher_whose_sign_out_ends_the_copies_asks_for_a_sign_in() {
+        let toast = stopped_toast(
+            "Rockstar Games Launcher: could not tell which account is signed in, so its session cannot be kept. Sign in there again with \"Auto Sign In\" ticked, then try again.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with(
+                "toast.unnamedAutoSignIn",
+                [("launcher", "Rockstar Games Launcher")]
+            )
         );
     }
 

@@ -166,6 +166,33 @@ fn a_sign_in_that_is_not_written_yet_is_waited_for() {
     assert_eq!(poll(), "ready");
 }
 
+/// A sign-out in the launcher ends the copies kept here, so nothing may ask for
+/// one.
+#[test]
+fn a_session_with_no_sign_in_asks_for_one_and_never_for_a_sign_out() {
+    let rockstar = machine("rockstar-unnamed").with_two_accounts();
+    let sign_in = rockstar.profiles().join("F0E1D2C3/profile.dat");
+    fs::remove_file(&sign_in).unwrap();
+
+    let begin = rockstar
+        .service
+        .begin_setup(rockstar.ctx.clone(), Value::Null);
+    for error in [
+        rockstar.service.switch(&*rockstar.ctx, ONE).unwrap_err(),
+        begin.unwrap_err().message,
+    ] {
+        let named = crate::platforms::descriptor::unnamed_auto_sign_in(&error);
+        assert_eq!(named, Some("Rockstar Games Launcher"), "{error}");
+        assert!(error.contains("with \"Auto Sign In\" ticked"), "{error}");
+        assert!(!error.to_lowercase().contains("sign out"), "{error}");
+    }
+    assert_eq!(rockstar.folders(), [TWO]);
+    assert_eq!(rockstar.cookies().as_deref(), Some(TWO));
+
+    rockstar.sign_in(TWO);
+    rockstar.service.switch(&*rockstar.ctx, ONE).unwrap();
+}
+
 /// The names of the launcher itself are common ones.
 #[test]
 fn only_the_launcher_of_the_folder_is_closed() {

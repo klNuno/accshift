@@ -223,6 +223,8 @@ there is one nobody is named.
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
 sign back in when that is already done, rather than replace it with no copy kept.
+Where a sign-out in the launcher ends the copies too, the hook says so, as
+`rockstar-auto-sign-in` does, and the user is asked to sign in again instead.
 
 ### `state`: what is captured and restored
 

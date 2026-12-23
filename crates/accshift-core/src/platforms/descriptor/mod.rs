@@ -40,8 +40,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub use engine::{
-    launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_session,
-    DescriptorOrigin, DescriptorService,
+    launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_auto_sign_in,
+    unnamed_session, DescriptorOrigin, DescriptorService,
 };
 pub use schema::{Descriptor, DescriptorError};
 

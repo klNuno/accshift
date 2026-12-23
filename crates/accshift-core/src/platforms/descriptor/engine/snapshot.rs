@@ -556,7 +556,8 @@ impl DescriptorService {
         if !named_by_session || profile.state.capture_when.is_empty() || self.live_in_doubt(app) {
             return Ok(());
         }
-        Err(format!("{}{UNNAMED_SESSION}", self.descriptor.name))
+        let end = unnamed_end(&profile.identity.source);
+        Err(format!("{}{end}", self.descriptor.name))
     }
 
     /// Which account's snapshot the live session goes into, `None` to skip

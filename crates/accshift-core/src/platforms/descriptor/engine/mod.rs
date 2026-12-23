@@ -471,6 +471,19 @@ fn session_names_itself(source: &IdentitySource) -> bool {
     matches!(source, IdentitySource::NativeHook { .. }) || source.session_file().is_some()
 }
 
+/// What the user is told when nobody can say whose session is there.
+fn unnamed_end(source: &IdentitySource) -> &'static str {
+    let hook = match source {
+        IdentitySource::NativeHook { name, .. } => hooks::hook(name),
+        _ => None,
+    };
+    if hook.is_some_and(|hook| hook.sign_out_ends_copies()) {
+        UNNAMED_AUTO_SIGN_IN
+    } else {
+        UNNAMED_SESSION
+    }
+}
+
 /// The session of a launcher that names its account outside it, and late.
 fn late_session(source: &IdentitySource) -> Option<&PathTemplate> {
     let IdentitySource::NativeHook { name, paths } = source else {
@@ -612,6 +625,15 @@ const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so i
 /// replace a session it could not name, `None` for any other error.
 pub fn unnamed_session(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_SESSION)
+}
+
+/// The same, for a launcher whose sign-out ends the copies kept here: see
+/// [`NativeHook::sign_out_ends_copies`](hooks::NativeHook).
+const UNNAMED_AUTO_SIGN_IN: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign in there again with \"Auto Sign In\" ticked, then try again.";
+
+/// [`unnamed_session`], where the user is to sign in and never to sign out.
+pub fn unnamed_auto_sign_in(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_AUTO_SIGN_IN)
 }
 
 /// What follows the name of a launcher that was replaced during an operation.
