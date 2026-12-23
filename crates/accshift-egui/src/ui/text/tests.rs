@@ -316,6 +316,25 @@ fn names_in_any_script_get_a_face() {
     }
 }
 
+/// A screen at 150 % draws a 13 px name at 20 px, where Segoe UI and the Thai
+/// face Windows ships both smooth the vertical axis; at 13 px neither does.
+#[cfg(windows)]
+#[test]
+fn a_found_face_is_smoothed_like_its_family() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    assert!(drawn_in_time(&ctx, "\u{E2A}\u{E21}\u{E0A}"));
+    let ui: std::sync::Arc<str> = super::UI_STACK.into();
+    for (ppem, smoothing) in [(13.0, "~a"), (20.0, "~s")] {
+        let family = resolve(&ctx, &ui, 400, ppem).unwrap().family;
+        let keys = ctx.fonts(|f| f.definitions().families[&family].clone());
+        assert!(keys.len() > 1, "no face was found: {keys:?}");
+        for key in keys {
+            assert!(key.ends_with(smoothing), "{key} at {ppem} px");
+        }
+    }
+}
+
 /// U+10380, a cuneiform letter no UI face, bundled face or egui font has.
 const NO_FACE: &str = "\u{10380}";
 
@@ -343,13 +362,20 @@ fn closed_by_found(ctx: &Context) -> bool {
 fn draw_no_face(find: super::missing::Find, done: impl Fn(&Context) -> bool) -> Context {
     let ctx = Context::default();
     install(&ctx, false);
+    let styles = [400, 500, 700].map(|weight| TextStyle::new(13.0, weight));
+    // Where 500 is a face of its own (San Francisco), its family is only
+    // there from the second frame.
+    frames(&ctx, 2, |ctx| {
+        for style in &styles {
+            layout(ctx, "covered", style, at(0.0));
+        }
+    });
     book(&ctx).lock().unwrap().find = find;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !done(&ctx) && std::time::Instant::now() < deadline {
         frames(&ctx, 1, |ctx| {
-            for weight in [400, 500, 700] {
-                let style = TextStyle::new(13.0, weight);
-                let laid = layout(ctx, NO_FACE, &style, at(0.0));
+            for style in &styles {
+                let laid = layout(ctx, NO_FACE, style, at(0.0));
                 assert!(
                     laid.is_some(),
                     "the text shows while its face is looked for"

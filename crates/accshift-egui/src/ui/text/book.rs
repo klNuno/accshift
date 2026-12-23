@@ -43,9 +43,9 @@ pub(super) struct Book {
     pub(super) find: Find,
     /// The faces found for them. They close every family.
     found: Vec<Faces>,
-    /// The weight each family of `families` was first made for: the one its
-    /// `found` faces are picked at.
-    weights: HashMap<String, u16>,
+    /// What each family of `families` draws, for its `found` faces: its
+    /// weight, and its size nearest to [`ALIAS_PPEM`].
+    drawn_at: HashMap<String, (u16, u16)>,
     dirty: bool,
 }
 
@@ -72,7 +72,7 @@ pub(super) fn book(ctx: &Context) -> SharedBook {
                 missing: Arc::default(),
                 find: missing::find,
                 found: Vec::new(),
-                weights: HashMap::new(),
+                drawn_at: HashMap::new(),
                 dirty: false,
             }))
         })
@@ -158,6 +158,21 @@ impl Book {
         Some((key, metrics))
     }
 
+    /// The family of `keys`, which also draws `weight` at `ppem`.
+    fn family(&mut self, keys: Vec<String>, weight: u16, ppem: u16) -> FontFamily {
+        let name = keys.join("|");
+        let far = |ppem: u16| ppem.abs_diff(ALIAS_PPEM as u16);
+        let at = self.drawn_at.entry(name.clone()).or_insert((weight, ppem));
+        if far(ppem) < far(at.1) {
+            at.1 = ppem;
+        }
+        if !self.families.contains_key(&name) {
+            self.families.insert(name.clone(), keys);
+            self.dirty = true;
+        }
+        FontFamily::Name(name.into())
+    }
+
     fn resolve(&mut self, stack: &Arc<str>, weight: u16, ppem: f32) -> Option<Resolved> {
         let ppem = ppem.round().clamp(1.0, 4096.0);
         let cache_key = (stack.clone(), weight, ppem as u16);
@@ -212,17 +227,9 @@ impl Book {
                 keys.push(format!("egui:{name}"));
             }
         }
-        let resolved = metrics.map(|metrics| {
-            let name = keys.join("|");
-            if !self.families.contains_key(&name) {
-                self.families.insert(name.clone(), keys);
-                self.weights.insert(name.clone(), weight);
-                self.dirty = true;
-            }
-            Resolved {
-                family: FontFamily::Name(name.into()),
-                metrics,
-            }
+        let resolved = metrics.map(|metrics| Resolved {
+            family: self.family(keys, weight, ppem as u16),
+            metrics,
         });
         self.resolved.insert(cache_key, resolved.clone());
         resolved
@@ -265,13 +272,7 @@ impl Book {
                 }
             }
         }
-        let joined = keys.join("|");
-        if !self.families.contains_key(&joined) {
-            self.families.insert(joined.clone(), keys);
-            self.weights.insert(joined.clone(), weight);
-            self.dirty = true;
-        }
-        let family = Some(FontFamily::Name(joined.into()));
+        let family = Some(self.family(keys, weight, ppem as u16));
         self.fallbacks.insert(cache_key, family.clone());
         family
     }
@@ -308,14 +309,14 @@ impl Book {
         }
     }
 
-    /// The keys of the `found` faces at `weight`.
-    fn found_keys(&mut self, weight: u16) -> Vec<String> {
+    /// The keys of the `found` faces at `weight` and `ppem`.
+    fn found_keys(&mut self, (weight, ppem): (u16, u16)) -> Vec<String> {
         let found = self.found.clone();
         found
             .iter()
             .filter_map(|faces| {
                 let choice = faces::pick(faces, weight, &mut |s| bytes(s))?;
-                self.load(&choice, ALIAS_PPEM).map(|(key, _)| key)
+                self.load(&choice, f32::from(ppem)).map(|(key, _)| key)
             })
             .collect()
     }
@@ -323,18 +324,19 @@ impl Book {
     /// Everything loaded, for egui. The `found` faces join the families here
     /// and not in their names: a text laid out this frame keeps its family.
     fn definitions(&mut self) -> FontDefinitions {
-        let mut closing: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+        let alias = |weight: u16| (weight, ALIAS_PPEM as u16);
+        let mut closing: BTreeMap<(u16, u16), Vec<String>> = BTreeMap::new();
         if !self.found.is_empty() {
-            let mut weights: Vec<u16> = self.weights.values().copied().collect();
-            weights.extend([400, 600]);
-            for weight in weights {
-                if let std::collections::btree_map::Entry::Vacant(slot) = closing.entry(weight) {
-                    slot.insert(self.found_keys(weight));
+            let mut drawn: Vec<(u16, u16)> = self.drawn_at.values().copied().collect();
+            drawn.extend([alias(400), alias(600)]);
+            for at in drawn {
+                if let std::collections::btree_map::Entry::Vacant(slot) = closing.entry(at) {
+                    slot.insert(self.found_keys(at));
                 }
             }
         }
-        let close = |mut keys: Vec<String>, weight: u16| {
-            for key in closing.get(&weight).into_iter().flatten() {
+        let close = |mut keys: Vec<String>, at: (u16, u16)| {
+            for key in closing.get(&at).into_iter().flatten() {
                 if !keys.contains(key) {
                     keys.push(key.clone());
                 }
@@ -353,7 +355,10 @@ impl Book {
         for (name, keys) in &self.families {
             defs.families.insert(
                 FontFamily::Name(name.as_str().into()),
-                close(keys.clone(), self.weights.get(name).copied().unwrap_or(400)),
+                close(
+                    keys.clone(),
+                    self.drawn_at.get(name).copied().unwrap_or(alias(400)),
+                ),
             );
         }
         let mut proportional = self.proportional.clone();
@@ -371,8 +376,8 @@ impl Book {
         } else {
             self.semibold.clone()
         };
-        let semibold = close(semibold, 600);
-        let proportional = close(proportional, 400);
+        let semibold = close(semibold, alias(600));
+        let proportional = close(proportional, alias(400));
         defs.families
             .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
         defs.families
