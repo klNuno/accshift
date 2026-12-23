@@ -49,7 +49,7 @@ impl DescriptorService {
                 if listed.iter().any(|place| same_file(place, &by_hand)) {
                     Some(by_hand)
                 } else {
-                    listed.into_iter().next().or(Some(by_hand))
+                    listed.into_iter().next()
                 }
             }
             Some(by_hand) => Some(by_hand),

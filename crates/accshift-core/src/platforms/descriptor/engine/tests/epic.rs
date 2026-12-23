@@ -442,6 +442,24 @@ fn a_signed_out_launcher_keeps_the_capture_it_had() {
 }
 
 #[test]
+fn a_capture_with_no_session_file_keeps_the_one_it_had() {
+    for session in [Session::InFile, Session::InCredential] {
+        let pc = machine("epic-no-session-file");
+        put(&pc.new_launcher(), "binary");
+        pc.capture_new(TWO, Session::InFile);
+        pc.capture_new(ONE, session);
+        // The token and the credential are enough to capture the account.
+        cred::write(TARGET, &credential(ONE)).unwrap();
+        fs::remove_file(pc.auth("auth.json")).unwrap();
+
+        pc.switch(TWO).unwrap();
+        assert_eq!(pc.listed(), [row(ONE, "", true), row(TWO, "", true)]);
+        pc.switch(ONE).unwrap();
+        assert_eq!(pc.signed_in(), all(ONE));
+    }
+}
+
+#[test]
 fn a_session_nobody_can_name_is_never_replaced() {
     let pc = machine("epic-unnamed");
     put(&pc.new_launcher(), "binary");
@@ -812,10 +830,15 @@ fn an_operation_never_starts_the_other_launcher() {
     });
     let start = pc.service.generation().unwrap();
     fs::remove_file(pc.new_launcher()).unwrap();
-    assert_eq!(
-        pc.service.launch(&*pc.ctx, start.profile).unwrap_err(),
-        "Could not locate Epic Games Launcher executable"
-    );
+    // Set for the old launcher, whose binary is still there.
+    let old = pc.old_launcher();
+    for by_hand in ["", old.to_str().unwrap()] {
+        config_bridge::set_path_override(&*pc.ctx, "epic", by_hand).unwrap();
+        assert_eq!(
+            pc.service.launch(&*pc.ctx, start.profile).unwrap_err(),
+            "Could not locate Epic Games Launcher executable"
+        );
+    }
 }
 
 #[test]
