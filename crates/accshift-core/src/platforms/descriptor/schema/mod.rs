@@ -23,10 +23,10 @@ pub use self::validate::INSTALL_DIR;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Platforms allowed to name a native hook. The escape hatch exists for the
-/// two clients whose identity discovery cannot be expressed as data (Riot's
-/// local HTTPS API, Discord's leveldb scan). Opening it wider would turn the
-/// descriptors back into code.
-pub const NATIVE_HOOK_ALLOWLIST: &[&str] = &["riot", "discord"];
+/// clients whose identity discovery cannot be expressed as data (Riot's local
+/// HTTPS API, Discord's leveldb scan, Epic's sealed token). Opening it wider
+/// would turn the descriptors back into code.
+pub const NATIVE_HOOK_ALLOWLIST: &[&str] = &["riot", "discord", "epic"];
 
 /// A descriptor that could not be accepted, naming the offending field and
 /// what was expected of it.
@@ -147,6 +147,11 @@ pub struct OsProfile {
     /// descriptor without it shows no session chip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionRules>,
+    /// The next generation of the launcher, when its maker replaced it with
+    /// one that keeps its session elsewhere. Once that one is installed, this
+    /// profile takes the whole place of the outer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor: Option<Box<OsProfile>>,
 }
 
 /// What a snapshot says about the session, read offline.
@@ -174,7 +179,8 @@ pub struct IniCheck {
 }
 
 /// The sandbox. Every path a descriptor reads or writes as state must sit
-/// under one of these, and every registry value under one of these keys.
+/// under one of these, every registry value under one of these keys, and every
+/// credential must be one of these.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Roots {
@@ -182,6 +188,9 @@ pub struct Roots {
     pub files: Vec<PathTemplate>,
     #[serde(default)]
     pub registry: Vec<RegistryRoot>,
+    /// Generic entries of the Windows Credential Manager, by full name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -382,7 +391,7 @@ fn default_tail_bytes() -> u64 {
     64 * 1024
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdFormat {
     pub charset: Charset,
@@ -468,6 +477,8 @@ pub struct State {
     pub directories: Vec<DirItem>,
     #[serde(default)]
     pub registry_values: Vec<RegistryItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<CredentialItem>,
     /// Directories wiped once the incoming session is in place, and never
     /// captured. A launcher cache keyed to the outgoing account makes the next
     /// sign-in show the wrong name, or fail outright.
@@ -485,7 +496,21 @@ impl State {
         self.files.is_empty()
             && self.directories.is_empty()
             && self.registry_values.is_empty()
+            && self.credentials.is_empty()
             && self.caches.is_empty()
+    }
+
+    /// Every name the items take inside an account's snapshot directory.
+    pub fn snapshot_names(&self) -> impl Iterator<Item = &str> {
+        let files = self.files.iter().map(|item| &item.snapshot);
+        let dirs = self.directories.iter().map(|item| &item.snapshot);
+        let values = self.registry_values.iter().map(|item| &item.snapshot);
+        let credentials = self.credentials.iter().map(|item| &item.snapshot);
+        files
+            .chain(dirs)
+            .chain(values)
+            .chain(credentials)
+            .map(String::as_str)
     }
 }
 
@@ -554,6 +579,24 @@ pub struct RegistryItem {
     /// Drop a stale snapshot when the value is gone at capture time. Left off
     /// where the value is the account id itself: a transient read failure would
     /// otherwise erase the only copy of it.
+    #[serde(default = "default_true")]
+    pub clear_snapshot_when_source_missing: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialItem {
+    /// Name of a generic entry of the Windows Credential Manager.
+    pub target: String,
+    /// File name inside the account's snapshot directory holding the whole
+    /// entry, encrypted like every other snapshot file.
+    pub snapshot: String,
+    #[serde(default)]
+    pub clear_on_setup: bool,
+    #[serde(default)]
+    pub snapshot_marker: bool,
+    /// Drop a stale snapshot when the entry is gone at capture time, and
+    /// remove the live entry when the restored account has none.
     #[serde(default = "default_true")]
     pub clear_snapshot_when_source_missing: bool,
 }
@@ -683,6 +726,11 @@ pub enum Condition {
     /// A non-empty file written within the window. A stale mtime means the
     /// launcher never flushed the new session.
     PathFresh { path: PathSpec, window_ms: u64 },
+    /// A JSON file with something at `key`, member names joined by dots. An
+    /// empty text, list or object is nothing.
+    JsonValue { path: PathSpec, key: String },
+    /// The Credential Manager holds this entry.
+    CredentialPresent { target: String },
     /// Holds as soon as one of the nested conditions does. Launchers that write
     /// a paired credential set may refresh either half on a sign-in.
     AnyOf { conditions: Vec<Condition> },

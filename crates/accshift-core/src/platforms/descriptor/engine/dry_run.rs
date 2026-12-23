@@ -24,7 +24,7 @@ impl DescriptorService {
                 .map(|root| root.display().to_string()),
         );
 
-        if !cache_dir.exists() {
+        if self.require_snapshot(app, &runtime, &account_id).is_err() {
             plan.warn(format!(
                 "No snapshot stored for account {account_id}: the switch would fail here."
             ));
@@ -180,6 +180,7 @@ fn plan_target(runtime: &Runtime<'_>, item: StateItem<'_>) -> Result<String, Pla
             Ok(runtime.spec_path(live)?.display().to_string())
         }
         StateItem::Value(value) => Ok(reg::display(value.root, &value.key, &value.value)),
+        StateItem::Credential(item) => Ok(cred::display(&item.target)),
     }
 }
 
@@ -204,6 +205,11 @@ fn capture_target(
             let present = reg::read(value.root, &value.key, &value.value).is_some();
             let note = if present { "" } else { "not set" };
             return Ok((reg::display(value.root, &value.key, &value.value), note));
+        }
+        StateItem::Credential(item) => {
+            let present = cred::read(&item.target)?.is_some();
+            let note = if present { "" } else { "not set" };
+            return Ok((cred::display(&item.target), note));
         }
     };
     let note = if present { "" } else { "not present" };

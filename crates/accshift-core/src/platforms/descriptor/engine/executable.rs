@@ -28,30 +28,7 @@ impl DescriptorService {
         }
 
         let resolver = self.base_resolver();
-        for candidate in &executable.candidates {
-            let base = match candidate {
-                ExecutableCandidate::Path { template } => match resolver.resolve(template) {
-                    Ok(path) => path,
-                    // A candidate naming a variable this machine does not have
-                    // is not an error, it is a candidate that does not apply.
-                    Err(_) => continue,
-                },
-                ExecutableCandidate::Registry { root, key, value } => {
-                    let Some(raw) = reg::read(*root, key, value) else {
-                        continue;
-                    };
-                    PathBuf::from(raw.trim().trim_end_matches(['\\', '/']))
-                }
-                ExecutableCandidate::UninstallEntry {
-                    display_name,
-                    value,
-                } => {
-                    let Some(raw) = reg::uninstall_entry(display_name, value) else {
-                        continue;
-                    };
-                    PathBuf::from(raw.trim().trim_end_matches(['\\', '/']))
-                }
-            };
+        for base in candidate_places(executable, &resolver) {
             if let Some(found) = locate_binary(&base, executable) {
                 // `${SystemDrive}` is a legitimate anchor, which also reaches
                 // `Windows\System32`: a shared descriptor must not turn a
@@ -68,6 +45,20 @@ impl DescriptorService {
             "Could not locate {} executable",
             self.descriptor.name
         ))
+    }
+
+    /// Whether the launcher's next generation is installed. Its binary decides,
+    /// never the older one's, which a migration may leave behind.
+    ///
+    /// The registry is read once. A generation installed while the app runs is
+    /// found where the descriptor's own paths say.
+    pub(super) fn has_successor(&self, next: &OsProfile) -> bool {
+        next.executable.as_ref().is_some_and(|executable| {
+            self.successor_places
+                .get_or_init(|| candidate_places(executable, &self.base_resolver()).collect())
+                .iter()
+                .any(|place| locate_binary(place, executable).is_some())
+        })
     }
 
     #[cfg(all(test, windows))]
@@ -157,6 +148,36 @@ impl DescriptorService {
             stuck.join(", ")
         ))
     }
+}
+
+/// Where the candidates point on this machine, in their order: the binary or a
+/// folder around it, there or not. One that names nothing here is left out.
+fn candidate_places<'a>(
+    executable: &'a Executable,
+    resolver: &'a PathResolver,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let installed = |raw: String| PathBuf::from(raw.trim().trim_end_matches(['\\', '/']));
+    executable
+        .candidates
+        .iter()
+        .flat_map(move |candidate| match candidate {
+            // A candidate naming a variable this machine does not have is not
+            // an error, it is a candidate that does not apply.
+            ExecutableCandidate::Path { template } => {
+                resolver.resolve(template).into_iter().collect()
+            }
+            ExecutableCandidate::Registry { root, key, value } => reg::read(*root, key, value)
+                .map(installed)
+                .into_iter()
+                .collect(),
+            ExecutableCandidate::UninstallEntry {
+                display_name,
+                value,
+            } => reg::uninstall_entries(display_name, value)
+                .into_iter()
+                .map(installed)
+                .collect::<Vec<_>>(),
+        })
 }
 
 /// True when `path` sits under the Windows directory (`System32`, `SysWOW64`

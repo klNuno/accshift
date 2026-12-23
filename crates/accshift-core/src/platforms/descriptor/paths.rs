@@ -418,6 +418,7 @@ mod tests {
         let roots = Roots {
             files: vec![template("${LOCALAPPDATA}/Demo")],
             registry: Vec::new(),
+            credentials: Vec::new(),
         };
         let resolver = resolver();
         let sandbox = Sandbox::new(&roots, &resolver).unwrap();
@@ -432,6 +433,7 @@ mod tests {
         let roots = Roots {
             files: vec![template("${LOCALAPPDATA}/Demo")],
             registry: Vec::new(),
+            credentials: Vec::new(),
         };
         let resolver = resolver();
         let sandbox = Sandbox::new(&roots, &resolver).unwrap();
@@ -452,6 +454,7 @@ mod tests {
         let roots = Roots {
             files: vec![template("C:/Demo")],
             registry: Vec::new(),
+            credentials: Vec::new(),
         };
         let sandbox = Sandbox::new(&roots, &resolver).unwrap();
         let escaped = resolver.resolve(&template("${SNEAKY}/config.sys")).unwrap();
@@ -468,6 +471,7 @@ mod tests {
                 template("${MISSING_ON_THIS_EDITION}/Demo"),
             ],
             registry: Vec::new(),
+            credentials: Vec::new(),
         };
         let err = Sandbox::new(&roots, &resolver()).unwrap_err();
         assert!(
@@ -482,6 +486,7 @@ mod tests {
         let roots = Roots {
             files: Vec::new(),
             registry: Vec::new(),
+            credentials: Vec::new(),
         };
         let sandbox = Sandbox::new(&roots, &resolver()).unwrap();
         assert!(matches!(sandbox, Sandbox::Unrestricted));

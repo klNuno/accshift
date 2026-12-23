@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod common;
+#[cfg(target_os = "windows")]
+pub mod credentials;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

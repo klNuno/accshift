@@ -11,7 +11,7 @@
 
 use super::engine::{DescriptorOrigin, DescriptorService};
 use super::plan::DryRunPlan;
-use super::schema::{Descriptor, DescriptorError, Os};
+use super::schema::{Descriptor, DescriptorError, Os, OsProfile};
 use super::user_dir;
 use crate::context::AppContext;
 use serde::{Deserialize, Serialize};
@@ -155,17 +155,31 @@ fn blocking_reason(descriptor: &Descriptor) -> String {
 /// paths in the plan are shaped exactly like the real ones. It names no real
 /// account, which is the point: the preview shows the shape of a switch, not
 /// somebody's session.
+///
+/// Only one generation of the launcher is installed here, or none. The file is
+/// accepted for all of them, so the plan covers each.
 fn plan_for(app: &dyn AppContext, descriptor: &Descriptor) -> Result<DryRunPlan, String> {
-    let profile = descriptor
-        .current_profile()
+    let (os, profile) = Os::current()
+        .and_then(|os| descriptor.os.get_key_value(&os))
         .ok_or_else(|| "This descriptor has no profile for this operating system.".to_string())?;
     let format = &profile.identity.format;
     let sample = format.charset.sample(format.min_length.max(1));
 
-    let service = DescriptorService::new(descriptor.clone(), DescriptorOrigin::Embedded);
-    let mut plan = service.plan_switch(app, &sample)?;
-    service.plan_setup_clear(app, &mut plan);
-    Ok(plan)
+    let mut alone = profile.clone();
+    let next = alone.successor.take();
+    let plan = |generation: OsProfile| {
+        let mut descriptor = descriptor.clone();
+        descriptor.os.insert(*os, generation);
+        let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+        let mut plan = service.plan_switch(app, &sample)?;
+        service.plan_setup_clear(app, &mut plan);
+        Ok::<_, String>(plan)
+    };
+    let mut whole = plan(alone)?;
+    if let Some(next) = next {
+        whole.extend(plan(*next)?);
+    }
+    Ok(whole)
 }
 
 /// The file name a preview reports, falling back to the whole path when the
@@ -246,6 +260,45 @@ mod tests {
             "{:?}",
             plan.steps
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // The user agrees to all a file may do, also once the launcher is replaced.
+    #[test]
+    fn the_preview_covers_the_next_generation_of_the_launcher() {
+        let root = scratch("preview-next");
+        let ctx = TempCtx { root: root.clone() };
+        let live = root.display().to_string().replace('\\', "/");
+        let mut body: serde_json::Value = serde_json::from_str(&fixture("acme", &root)).unwrap();
+        for (os, profile) in body["os"].as_object_mut().unwrap() {
+            let mut next = profile.clone();
+            let base = if os == "windows" {
+                "${LOCALAPPDATA}"
+            } else {
+                "${HOME}"
+            };
+            next["roots"]["files"] = serde_json::json!([live, format!("{live}/next")]);
+            next["executable"] = serde_json::json!({
+                "fileName": "accshift-never-here",
+                "candidates": [{ "kind": "path", "template": format!("{base}/accshift-never-here") }],
+            });
+            next["state"]["files"][0]["live"] = format!("{live}/next/token.json").into();
+            next["state"]["files"][0]["snapshot"] = "token.json".into();
+            profile["successor"] = next;
+        }
+        let picked = write(&root, "acme.json", &body.to_string());
+
+        let preview = preview_file(&ctx, &picked).unwrap();
+
+        let plan = preview.plan.expect(&preview.plan_problem);
+        for name in ["session.json", "token.json"] {
+            assert!(
+                plan.steps.iter().any(|step| step.target.ends_with(name)),
+                "{name}: {:?}",
+                plan.steps
+            );
+        }
+        assert_eq!(plan.roots.len(), 2, "{:?}", plan.roots);
         let _ = std::fs::remove_dir_all(&root);
     }
 

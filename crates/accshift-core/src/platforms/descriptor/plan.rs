@@ -32,6 +32,7 @@ pub enum PlanTargetKind {
     File,
     Directory,
     RegistryValue,
+    Credential,
     Process,
     Executable,
 }
@@ -97,6 +98,21 @@ impl DryRunPlan {
 
     pub fn warn(&mut self, message: impl Into<String>) {
         self.warnings.push(message.into());
+    }
+
+    /// Adds another plan after this one, saying nothing twice but the steps.
+    pub fn extend(&mut self, other: Self) {
+        for root in other.roots {
+            if !self.roots.contains(&root) {
+                self.roots.push(root);
+            }
+        }
+        self.steps.extend(other.steps);
+        for warning in other.warnings {
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+            }
+        }
     }
 
     pub fn push(&mut self, step: PlanStep) {

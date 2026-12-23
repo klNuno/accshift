@@ -28,6 +28,13 @@ pub(super) enum RestoreStep {
     RemoveValue {
         item: RegistryItem,
     },
+    Credential {
+        target: String,
+        credential: Credential,
+    },
+    RemoveCredential {
+        target: String,
+    },
 }
 
 /// How to take back one step, decided before any of them runs and written to
@@ -49,6 +56,11 @@ pub(super) enum Undo {
         /// Raw, so an empty or non-string value is written back rather than
         /// deleted.
         previous: Option<SealedValue>,
+    },
+    Credential {
+        target: String,
+        /// The whole entry, encrypted.
+        previous: Option<Vec<u8>>,
     },
 }
 
@@ -93,14 +105,25 @@ impl Undo {
                     .map(|value| SealedValue::seal(&value))
                     .transpose()?,
             },
+            RestoreStep::Credential { target, .. } | RestoreStep::RemoveCredential { target } => {
+                Undo::Credential {
+                    target: target.clone(),
+                    previous: cred::read(target)?
+                        .map(|found| {
+                            crate::secrets::encrypt_bytes(&found.to_bytes()?)
+                                .map_err(|e| e.to_string())
+                        })
+                        .transpose()?,
+                }
+            }
         })
     }
 
-    /// The file or folder it writes, `None` for a registry value.
+    /// The file or folder it writes, `None` for a value or a credential.
     pub(super) fn live(&self) -> Option<&Path> {
         match self {
             Undo::File { live, .. } | Undo::Dir { live, .. } => Some(live),
-            Undo::Value { .. } => None,
+            Undo::Value { .. } | Undo::Credential { .. } => None,
         }
     }
 
@@ -143,6 +166,18 @@ impl Undo {
                     }
                 }
             }
+            Undo::Credential { target, previous } => match previous {
+                Some(sealed) => {
+                    let opened =
+                        crate::secrets::decrypt_bytes(sealed).map_err(|e| e.to_string())?;
+                    let previous = Credential::from_bytes(&opened)?;
+                    if cred::read(target)?.is_some_and(|now| now == previous) {
+                        return Ok(());
+                    }
+                    cred::write(target, &previous)
+                }
+                None => cred::delete(target),
+            },
         }
     }
 
@@ -154,7 +189,7 @@ impl Undo {
     pub(super) fn backup(&self) -> Option<&Path> {
         match self {
             Undo::File { backup, .. } | Undo::Dir { backup, .. } => backup.as_deref(),
-            Undo::Value { .. } => None,
+            Undo::Value { .. } | Undo::Credential { .. } => None,
         }
     }
 }
@@ -191,6 +226,8 @@ pub(super) fn apply_restore_step(step: &RestoreStep, undo: &Undo) -> Result<(), 
             reg::delete(item.root, &item.key, &item.value);
             Ok(())
         }
+        RestoreStep::Credential { target, credential } => cred::write(target, credential),
+        RestoreStep::RemoveCredential { target } => cred::delete(target),
     }
 }
 

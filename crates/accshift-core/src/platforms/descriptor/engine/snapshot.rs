@@ -3,7 +3,7 @@
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
-use crate::platforms::descriptor::schema::{DirItem, FileItem};
+use crate::platforms::descriptor::schema::{CredentialItem, DirItem, FileItem};
 
 /// Where a test cuts a restore that has decrypted everything and has not said
 /// so in its journal yet.
@@ -33,10 +33,21 @@ impl DescriptorService {
                     snapshot_crypto::duplicate_snapshot(&cache_dir.join(item.snapshot()), &dest)?;
                 }
             }
+            // The player may go back to the other generation of the launcher.
+            for name in self.other_generation(runtime.profile) {
+                snapshot_crypto::duplicate_snapshot(&cache_dir.join(name), &staged.join(name))?;
+            }
             Ok(())
         })?;
         self.end_doubt(app);
         Ok(())
+    }
+
+    /// The snapshot names of the launcher's other generation.
+    fn other_generation<'a>(&'a self, profile: &'a OsProfile) -> impl Iterator<Item = &'a str> {
+        self.generations()
+            .filter(move |other| !std::ptr::eq(*other, profile))
+            .flat_map(|other| other.state.snapshot_names())
     }
 
     /// The account's snapshot directory, or the error naming the way out when
@@ -163,6 +174,7 @@ impl DescriptorService {
         for item in StateItem::all(&runtime.profile.state) {
             let source = cache_dir.join(item.snapshot());
             match item {
+                StateItem::Credential(credential) => stage_credential(credential, &source, steps)?,
                 StateItem::File(file) => {
                     stage_file(file, source, runtime.spec_path(&file.live)?, steps)?
                 }
@@ -247,6 +259,7 @@ impl DescriptorService {
         let state = &runtime.profile.state;
         for item in StateItem::all(state).filter(|item| item.clear_on_setup()) {
             match item {
+                StateItem::Credential(item) => cred::delete(&item.target)?,
                 StateItem::File(file) => {
                     let _ = fs::remove_file(runtime.spec_path(&file.live)?);
                 }
@@ -264,22 +277,13 @@ impl DescriptorService {
         Ok(())
     }
 
-    /// Frees the keyring entries the snapshot files point at, then removes the
-    /// account's snapshot directory.
+    /// Frees the keyring entries the snapshot files point at, whichever
+    /// launcher they come from, then removes the account's snapshot directory.
     pub(super) fn delete_snapshot(&self, app: &dyn AppContext, account_id: &str) {
-        let Ok(profile) = self.profile() else {
-            return;
-        };
         let Ok(cache_dir) = self.snapshot_root(app, account_id) else {
             return;
         };
-        for item in StateItem::all(&profile.state) {
-            let snapshot = cache_dir.join(item.snapshot());
-            match item {
-                StateItem::Dir(_) => free_dir_secrets(&snapshot),
-                StateItem::File(_) | StateItem::Value(_) => delete_encrypted_file_secret(&snapshot),
-            }
-        }
+        free_dir_secrets(&cache_dir);
         let _ = fs::remove_dir_all(&cache_dir);
     }
 
@@ -297,7 +301,7 @@ impl DescriptorService {
             return Ok(());
         }
         let Some(target) = self.capture_target(app) else {
-            return Ok(());
+            return self.refuse_unnamed_session(app);
         };
         // Identity sources still name a forgotten account. Touching it would
         // put the row back and lift the block, then the snapshot write would
@@ -330,6 +334,19 @@ impl DescriptorService {
             }
         }
         Ok(())
+    }
+
+    /// Stops on a session that is there and that a hook cannot name: whatever
+    /// comes next would replace it with no copy kept.
+    fn refuse_unnamed_session(&self, app: &dyn AppContext) -> Result<(), String> {
+        let profile = self.profile()?;
+        let hooked = matches!(profile.identity.source, IdentitySource::NativeHook { .. })
+            && profile.identity.current == CurrentSource::Identity;
+        // Without a gate on the capture, nothing says there is a session.
+        if !hooked || profile.state.capture_when.is_empty() || self.live_in_doubt(app) {
+            return Ok(());
+        }
+        Err(format!("{}{UNNAMED_SESSION}", self.descriptor.name))
     }
 
     /// Which account's snapshot the live session goes into, `None` to skip
@@ -399,6 +416,12 @@ impl DescriptorService {
 fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Result<bool, String> {
     let empty = |live: &Path| item.snapshot_marker() && !path_has_content(live, true);
     match item {
+        StateItem::Credential(item) => {
+            let Some(found) = cred::read(&item.target)? else {
+                return Ok(false);
+            };
+            snapshot_crypto::write_encrypted_bytes(dest, &found.to_bytes()?)?;
+        }
         StateItem::File(file) => {
             let live = runtime.spec_path(&file.live)?;
             if !live.is_file() || empty(&live) {
@@ -458,6 +481,24 @@ fn stage_file(
         remove_live_first: item.remove_live_before_restore,
     });
     result
+}
+
+/// Decrypts a credential snapshot into memory.
+fn stage_credential(
+    item: &CredentialItem,
+    source: &Path,
+    steps: &mut Vec<RestoreStep>,
+) -> Result<(), String> {
+    let target = item.target.clone();
+    if source.exists() {
+        steps.push(RestoreStep::Credential {
+            target,
+            credential: Credential::from_bytes(&read_decrypted_bytes(source)?)?,
+        });
+    } else if item.clear_snapshot_when_source_missing {
+        steps.push(RestoreStep::RemoveCredential { target });
+    }
+    Ok(())
 }
 
 /// Decrypts a registry value snapshot into memory.

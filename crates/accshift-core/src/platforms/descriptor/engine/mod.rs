@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -28,12 +29,12 @@ use crate::platforms::{
     PlatformService, SetupStatus,
 };
 use crate::snapshot_crypto::{
-    self, decrypted_copy_file, delete_encrypted_file_secret, free_dir_secrets,
-    read_decrypted_bytes, DirCopyOptions,
+    self, decrypted_copy_file, free_dir_secrets, read_decrypted_bytes, DirCopyOptions,
 };
 use crate::{AppContext, AppCtx};
 
 use super::config_bridge;
+use super::cred::{self, Credential};
 use super::hooks::{self, HookContext, HookIdentity};
 use super::paths::{lexically_normalise, path_starts_with, PathResolver, Sandbox};
 use super::plan::{DryRunPlan, PlanAction, PlanStep, PlanTargetKind};
@@ -112,6 +113,8 @@ pub struct DescriptorService {
     descriptor: Descriptor,
     origin: DescriptorOrigin,
     jobs: SetupJobs<SetupJob>,
+    /// Where the launcher's next generation may be installed, there or not.
+    successor_places: OnceLock<Vec<PathBuf>>,
     /// Overrides the environment templates resolve against, so tests run
     /// against a fabricated machine.
     #[cfg(test)]
@@ -160,6 +163,7 @@ impl DescriptorService {
             descriptor,
             origin,
             jobs: SetupJobs::new(label, DEFAULT_SETUP_TTL_MS),
+            successor_places: OnceLock::new(),
             #[cfg(test)]
             env_override: None,
             #[cfg(test)]
@@ -193,13 +197,25 @@ impl DescriptorService {
     // Runtime assembly
     // -----------------------------------------------------------------------
 
+    /// What the descriptor says of the launcher this machine has.
     fn profile(&self) -> Result<&OsProfile, String> {
-        self.descriptor.current_profile().ok_or_else(|| {
+        let profile = self.descriptor.current_profile().ok_or_else(|| {
             format!(
                 "{} is not supported on this operating system",
                 self.descriptor.name
             )
-        })
+        })?;
+        let next = profile.successor.as_deref();
+        Ok(next
+            .filter(|next| self.has_successor(next))
+            .unwrap_or(profile))
+    }
+
+    /// Every generation of the launcher the descriptor knows on this system.
+    fn generations(&self) -> impl Iterator<Item = &OsProfile> {
+        let first = self.descriptor.current_profile();
+        let next = first.and_then(|profile| profile.successor.as_deref());
+        first.into_iter().chain(next)
     }
 
     fn base_resolver(&self) -> PathResolver {
@@ -382,15 +398,18 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
 
 fn collect_condition_placeholders(condition: &Condition, out: &mut Vec<String>) {
     match condition {
-        Condition::NewIdentity | Condition::IdentityPresent | Condition::SinceStart { .. } => {}
+        Condition::NewIdentity
+        | Condition::IdentityPresent
+        | Condition::SinceStart { .. }
+        | Condition::CredentialPresent { .. } => {}
         Condition::AnyOf { conditions } => {
             for nested in conditions {
                 collect_condition_placeholders(nested, out);
             }
         }
-        Condition::PathNonEmpty { path, .. } | Condition::PathFresh { path, .. } => {
-            out.extend(path.placeholders())
-        }
+        Condition::PathNonEmpty { path, .. }
+        | Condition::PathFresh { path, .. }
+        | Condition::JsonValue { path, .. } => out.extend(path.placeholders()),
     }
 }
 
@@ -428,6 +447,15 @@ pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
     message
         .strip_suffix(STILL_RUNNING_END)?
         .split_once(STILL_RUNNING)
+}
+
+/// What follows the launcher's name when its session belongs to nobody known.
+const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign out there, then try again.";
+
+/// The launcher named by the error of an operation that stopped rather than
+/// replace a session it could not name, `None` for any other error.
+pub fn unnamed_session(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_SESSION)
 }
 
 /// The engine works on plain messages; the one a caller can act on is typed.

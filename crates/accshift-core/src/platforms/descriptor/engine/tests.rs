@@ -6,6 +6,7 @@ use std::sync::Arc;
 mod adoption;
 mod captures;
 mod closing;
+mod epic;
 mod interrupted;
 mod journal_writes;
 mod used_after_a_cut;

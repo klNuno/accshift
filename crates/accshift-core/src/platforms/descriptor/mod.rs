@@ -25,6 +25,7 @@
 //! that is mostly a native hook, which is the code path this module replaces.
 
 pub mod config_bridge;
+pub mod cred;
 pub mod engine;
 pub mod hooks;
 pub mod library;
@@ -37,7 +38,7 @@ use crate::context::AppContext;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub use engine::{launcher_still_running, DescriptorOrigin, DescriptorService};
+pub use engine::{launcher_still_running, unnamed_session, DescriptorOrigin, DescriptorService};
 pub use schema::{Descriptor, DescriptorError};
 
 /// The descriptors shipped with the app, as `(source name, body)`.

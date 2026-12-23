@@ -16,13 +16,36 @@ pub fn display(hive: RegistryHive, key: &str, value: &str) -> String {
     format!("{}\\{key}\\{value}", hive.as_str())
 }
 
-/// Where Windows records installed programs. Both are scanned because a 32-bit
-/// launcher on a 64-bit system registers under the redirected view.
-#[cfg(windows)]
+/// Where Windows records installed programs, for one user or for all of them.
+const UNINSTALL_HIVES: &[RegistryHive] = &[RegistryHive::CurrentUser, RegistryHive::LocalMachine];
+
+/// Both are scanned because a 32-bit launcher on a 64-bit system registers
+/// under the redirected view.
 const UNINSTALL_ROOTS: &[&str] = &[
     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
     "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
 ];
+
+/// The install paths recorded by the uninstall entries carrying the name the
+/// launcher displays in "Apps and features".
+///
+/// Some launchers register no path of their own anywhere else, so this is the
+/// only place their install directory can be read from. All of them, since an
+/// uninstalled version may leave its entry behind.
+pub fn uninstall_entries(display_name: &str, value: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for hive in UNINSTALL_HIVES {
+        for root in UNINSTALL_ROOTS {
+            for name in subkeys(*hive, root) {
+                let key = format!("{root}\\{name}");
+                if read(*hive, &key, "DisplayName").as_deref() == Some(display_name) {
+                    found.extend(read(*hive, &key, value));
+                }
+            }
+        }
+    }
+    found
+}
 
 #[cfg(windows)]
 mod imp {
@@ -37,35 +60,11 @@ mod imp {
         }
     }
 
-    /// The install path an uninstall entry records, found by the name the
-    /// launcher displays in "Apps and features".
-    ///
-    /// Some launchers register no path of their own anywhere else, so this is
-    /// the only place their install directory can be read from.
-    pub fn uninstall_entry(display_name: &str, value: &str) -> Option<String> {
-        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        for root in super::UNINSTALL_ROOTS {
-            let Ok(root_key) = hklm.open_subkey(root) else {
-                continue;
-            };
-            for subkey_name in root_key.enum_keys().flatten() {
-                let Ok(subkey) = root_key.open_subkey(&subkey_name) else {
-                    continue;
-                };
-                let Ok(found) = subkey.get_value::<String, _>("DisplayName") else {
-                    continue;
-                };
-                if found.trim() != display_name {
-                    continue;
-                }
-                if let Ok(location) = subkey.get_value::<String, _>(value) {
-                    if !location.trim().is_empty() {
-                        return Some(location);
-                    }
-                }
-            }
-        }
-        None
+    pub fn subkeys(root: RegistryHive, key: &str) -> Vec<String> {
+        RegKey::predef(hive(root))
+            .open_subkey(key)
+            .map(|key| key.enum_keys().flatten().collect())
+            .unwrap_or_default()
     }
 
     pub fn read(root: RegistryHive, key: &str, value: &str) -> Option<String> {
@@ -114,12 +113,18 @@ mod imp {
         None
     }
 
-    pub fn uninstall_entry(_display_name: &str, _value: &str) -> Option<String> {
-        None
+    pub fn subkeys(_root: RegistryHive, _key: &str) -> Vec<String> {
+        Vec::new()
     }
 }
 
-pub use imp::uninstall_entry;
+fn subkeys(root: RegistryHive, key: &str) -> Vec<String> {
+    #[cfg(test)]
+    if let Some(found) = fake::subkeys(root, key) {
+        return found;
+    }
+    imp::subkeys(root, key)
+}
 
 pub fn read(root: RegistryHive, key: &str, value: &str) -> Option<String> {
     #[cfg(test)]
@@ -324,6 +329,21 @@ pub(crate) mod fake {
             hive.borrow()
                 .as_ref()
                 .map(|hive| hive.values.get(&name(root, key, value)).cloned())
+        })
+    }
+
+    pub(super) fn subkeys(root: RegistryHive, key: &str) -> Option<Vec<String>> {
+        let under = format!("{}\\{key}\\", root.as_str());
+        HIVE.with(|hive| {
+            hive.borrow().as_ref().map(|hive| {
+                let names: std::collections::BTreeSet<&str> = hive
+                    .values
+                    .keys()
+                    .filter_map(|name| name.strip_prefix(&under)?.split_once('\\'))
+                    .map(|(subkey, _)| subkey)
+                    .collect();
+                names.into_iter().map(str::to_string).collect()
+            })
         })
     }
 

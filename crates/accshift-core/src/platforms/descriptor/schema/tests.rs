@@ -259,11 +259,15 @@ fn native_hook_is_refused_outside_the_allowlist() {
     })
     .unwrap_err();
     assert_eq!(err.field, "os.windows.identity.source.name");
-    assert!(err.problem.contains("riot, discord"), "{}", err.problem);
+    assert!(
+        err.problem.contains("riot, discord, epic"),
+        "{}",
+        err.problem
+    );
 }
 
 #[test]
-fn native_hook_is_accepted_for_the_two_platforms_entitled_to_one() {
+fn native_hook_is_accepted_for_the_platforms_entitled_to_one() {
     let descriptor = with_windows(|v| {
         v["id"] = serde_json::json!("discord");
         v["os"]["windows"]["identity"]["source"] = hook_source();
@@ -605,4 +609,90 @@ fn a_declared_picker_filter_wins_on_every_os() {
     let executable = descriptor.os[&Os::Windows].executable.as_ref().unwrap();
     assert_eq!(executable.picker_filter(true), "Scripts|*.sh");
     assert_eq!(executable.picker_filter(false), "Scripts|*.sh");
+}
+
+/// The demo launcher with a next generation that keeps its session elsewhere.
+fn with_successor(mutate: impl Fn(&mut serde_json::Value)) -> Result<Descriptor, DescriptorError> {
+    with_windows(|v| {
+        let mut next = v["os"]["windows"].clone();
+        next["roots"]["credentials"] = serde_json::json!(["demo.session"]);
+        next["state"]["files"][0]["snapshot"] = "next.json".into();
+        next["state"]["credentials"] =
+            serde_json::json!([{ "target": "demo.session", "snapshot": "credential.json" }]);
+        next["state"]["captureWhen"] = serde_json::json!([
+            { "kind": "credentialPresent", "target": "demo.session" },
+            { "kind": "jsonValue", "path": "${LOCALAPPDATA}/Demo/session.json", "key": "prod.tokens" },
+        ]);
+        mutate(&mut next);
+        v["os"]["windows"]["successor"] = next;
+    })
+}
+
+#[test]
+fn a_launcher_may_have_a_next_generation() {
+    let descriptor = with_successor(|_| {}).unwrap();
+    let next = descriptor.os[&Os::Windows].successor.as_ref().unwrap();
+    let names: Vec<&str> = next.state.snapshot_names().collect();
+    assert_eq!(names, ["next.json", "credential.json"]);
+}
+
+#[test]
+fn a_successor_that_breaks_the_accounts_is_refused() {
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(&str, Edit); 9] = [
+        ("os.windows.successor.successor", |next| {
+            next["successor"] = next.clone();
+        }),
+        ("os.windows.successor.executable", |next| {
+            next.as_object_mut().unwrap().remove("executable");
+        }),
+        ("os.windows.successor.identity.format", |next| {
+            next["identity"]["format"]["maxLength"] = 31.into();
+        }),
+        ("os.windows.successor.state", |next| {
+            next["state"]["files"][0]["snapshot"] = "Session.json".into();
+        }),
+        ("os.windows.successor.state.files[0].live", |next| {
+            next["state"]["files"][0]["live"] = "${APPDATA}/Elsewhere/session.json".into();
+        }),
+        ("os.windows.successor.state.credentials[0].target", |next| {
+            next["state"]["credentials"][0]["target"] = "demo.other".into();
+        }),
+        ("os.windows.successor.state.captureWhen[0].target", |next| {
+            next["state"]["captureWhen"][0]["target"] = "demo.other".into();
+        }),
+        ("os.windows.successor.state.captureWhen[1].path", |next| {
+            next["state"]["captureWhen"][1]["path"] = "${APPDATA}/Elsewhere/session.json".into();
+        }),
+        ("os.windows.successor.state.captureWhen[1].key", |next| {
+            next["state"]["captureWhen"][1]["key"] = "prod..tokens".into();
+        }),
+    ];
+    for (field, edit) in cases {
+        let error = with_successor(edit).unwrap_err();
+        assert_eq!(error.field, field, "{}", error.problem);
+    }
+}
+
+#[test]
+fn a_credential_root_names_one_windows_entry() {
+    let error = with_windows(|v| {
+        v["os"]["windows"]["roots"]["credentials"] = serde_json::json!([""]);
+    })
+    .unwrap_err();
+    assert_eq!(error.field, "os.windows.roots.credentials[0]");
+
+    let error = with_windows(|v| {
+        v["os"]["linux"] = serde_json::json!({
+            "roots": { "files": ["${XDG_CONFIG_HOME}/Demo"], "credentials": ["demo.session"] },
+            "detect": { "pathExists": ["${XDG_CONFIG_HOME}/Demo"] },
+            "identity": {
+                "source": { "kind": "synthetic" },
+                "format": { "charset": "alphanumeric", "maxLength": 64 },
+                "current": "config",
+            },
+        });
+    })
+    .unwrap_err();
+    assert_eq!(error.field, "os.linux.roots.credentials[0]");
 }

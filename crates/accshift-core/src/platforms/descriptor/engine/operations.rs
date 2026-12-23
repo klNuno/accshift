@@ -281,8 +281,17 @@ impl DescriptorService {
     }
 
     /// Names a freshly captured account after whatever the platform calls it,
-    /// so the list never opens on a raw id. Returns the name to report.
+    /// so the list never opens on a raw id. Returns the name to report. An
+    /// account listed before its capture keeps the name it has.
     pub(super) fn seed_label(&self, app: &dyn AppContext, found: &HookIdentity) -> String {
+        let named = config_bridge::accounts(app, &self.descriptor.id)
+            .into_iter()
+            .find(|account| self.normalise_id(&account.account_id) == found.id)
+            .map(|account| account.label)
+            .filter(|label| !label.trim().is_empty());
+        if let Some(label) = named {
+            return label;
+        }
         match &found.display_name {
             Some(name) => {
                 let _ = config_bridge::set_label(app, &self.descriptor.id, &found.id, name);
@@ -319,9 +328,16 @@ impl DescriptorService {
 
         // The launcher's own marker first, then anything the platform leaves on
         // disk: some write the id where we can read it only after a restart.
-        let found = self
-            .read_identity_detail(&runtime)
-            .filter(|found| !job.known_account_ids.contains(&found.id));
+        // A hook reads the files this flow cleared, so an account listed with
+        // nothing to restore was signed in to since.
+        let hooked = matches!(
+            runtime.profile.identity.source,
+            IdentitySource::NativeHook { .. }
+        );
+        let found = self.read_identity_detail(&runtime).filter(|found| {
+            !job.known_account_ids.contains(&found.id)
+                || hooked && !self.snapshot_has_content(app, &found.id)
+        });
         let new_identity = found.as_ref().map(|found| found.id.clone()).or_else(|| {
             self.discovered_ids(&runtime, &config::load_config(app))
                 .into_iter()
@@ -468,6 +484,14 @@ impl DescriptorService {
                 Ok(resolved) => file_is_fresh(&resolved, *window_ms),
                 Err(_) => false,
             },
+            Condition::JsonValue { path, key } => match runtime.spec_path(path) {
+                Ok(resolved) => fs::read_to_string(resolved)
+                    .is_ok_and(|text| json_value(&text, key).is_some_and(|v| !is_empty(&v))),
+                Err(_) => false,
+            },
+            // One that cannot be read may be there. A capture then fails
+            // instead of leaving it out.
+            Condition::CredentialPresent { target } => !matches!(cred::read(target), Ok(None)),
         }
     }
 
