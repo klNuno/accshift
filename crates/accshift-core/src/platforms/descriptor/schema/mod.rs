@@ -849,7 +849,7 @@ pub struct Setup {
     /// When the flow starts on a session nothing tracks yet, take that session
     /// as the new account instead of wiping it and asking the user to sign in
     /// again. Without this, adding a first account signs the user out of the
-    /// one they were already using.
+    /// one they were already using. A `synthetic` identity always does it.
     #[serde(default)]
     pub adopt_signed_in: bool,
 }

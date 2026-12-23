@@ -433,8 +433,10 @@ fn is_minted_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Holds the decrypted copy [`DescriptorService::captured_identity`] reads,
-/// beside the account folders. No account id can start with a dot.
+/// Holds what is compared then thrown away, beside the account folders: the
+/// decrypted copy [`DescriptorService::captured_identity`] reads, or the one
+/// [`DescriptorService::holds_uncopied_session`] takes. No account id can start
+/// with a dot.
 const IDENTITY_SCRATCH_DIR: &str = ".accshift-identity-tmp";
 
 /// Whether the platform is tracked through the config while its launcher can

@@ -79,6 +79,7 @@ fn an_add_empties_no_folder_behind_a_link() {
     let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
     let service = service_ignoring_a_cache(&live);
     seed_live_session(&live, b"account-one");
+    config_bridge::set_current_account(&*ctx, "gog", "aaaa1111").unwrap();
     let (auth, elsewhere) = (live.join("auth"), root.join("elsewhere"));
     fs::rename(&auth, &elsewhere).unwrap();
     crate::test_fs::link_folder(&auth, &elsewhere);
@@ -104,7 +105,7 @@ fn a_held_file_the_captures_leave_out_stops_no_add() {
     let cached = auth.join("Cache").join("data_0");
     fs::create_dir_all(cached.parent().unwrap()).unwrap();
     fs::write(&cached, b"pictures").unwrap();
-    service.save_snapshot(&*ctx, "aaaa1111").unwrap();
+    config_bridge::set_current_account(&*ctx, "gog", "aaaa1111").unwrap();
 
     let held = hold(&cached);
     let result = service.begin_setup(ctx.clone(), Value::Null);

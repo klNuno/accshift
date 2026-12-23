@@ -280,11 +280,18 @@ impl DescriptorService {
             .collect();
 
         self.still_on(start)?;
-        if runtime.profile.setup.adopt_signed_in {
-            let unknown = live.filter(|found| !blocked.contains(&found.id) && tracked.is_none());
-            if let Some(status) = self.try_adopt(app, &runtime, unknown, start, was_running)? {
-                return Ok(BeginOutcome::Adopted(status));
-            }
+        let source = &runtime.profile.identity.source;
+        let unknown = if matches!(source, IdentitySource::Synthetic) {
+            self.unlisted_session(app, &runtime, &cfg)?
+        } else {
+            live.filter(|found| {
+                runtime.profile.setup.adopt_signed_in
+                    && !blocked.contains(&found.id)
+                    && tracked.is_none()
+            })
+        };
+        if let Some(status) = self.try_adopt(app, &runtime, unknown, start, was_running)? {
+            return Ok(BeginOutcome::Adopted(status));
         }
 
         self.capture_current_account(app)?;
@@ -317,6 +324,27 @@ impl DescriptorService {
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }
 
+    /// The session an add would delete with no copy kept, on a launcher that
+    /// does not say whose it is, under an id made for it. An account recorded as
+    /// signed in takes the session instead. What a restore cut halfway left may
+    /// be half a session: it is neither listed nor deleted.
+    fn unlisted_session(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        cfg: &AppConfig,
+    ) -> Result<Option<HookIdentity>, String> {
+        if self.current_from(runtime, cfg).is_some()
+            || !self.holds_uncopied_session(app, runtime)?
+        {
+            return Ok(None);
+        }
+        if self.live_in_doubt(app) {
+            return Err(self.unnamed_session_error());
+        }
+        Ok(Some(bare_identity(generate_account_id())))
+    }
+
     /// Takes the session that is already signed in as the account being added,
     /// when nothing tracks it yet.
     ///
@@ -344,7 +372,13 @@ impl DescriptorService {
             self.delete_snapshot(app, &found.id);
             return Ok(None);
         }
-        config_bridge::touch_account(app, &self.descriptor.id, &found.id, now_unix_ms())?;
+        config_bridge::touch_account(app, &self.descriptor.id, &found.id, now_unix_ms())
+            .inspect_err(|_| {
+                // The next try makes another id, and nothing leads to this one.
+                if keeps_previous(runtime.profile) {
+                    self.delete_snapshot(app, &found.id);
+                }
+            })?;
         if self
             .profile()
             .map(|profile| profile.identity.current == CurrentSource::Config)

@@ -292,7 +292,9 @@ impl DescriptorService {
             self.record_live_account(app, Some(account_id))?;
         }
         self.reach_restore_step(steps.len() + 1);
-        let in_doubt = std::mem::take(&mut journal.in_doubt);
+        // Swapping what is stored says nothing of the live session.
+        let in_doubt = journal.in_doubt;
+        journal.in_doubt &= source.is_none();
         self.mark_done(app, journal)
             .inspect_err(|_| journal.in_doubt = in_doubt)?;
         self.reach_restore_step(steps.len() + 2);
@@ -556,7 +558,63 @@ impl DescriptorService {
         if !named_by_session || profile.state.capture_when.is_empty() || self.live_in_doubt(app) {
             return Ok(());
         }
-        Err(format!("{}{UNNAMED_SESSION}", self.descriptor.name))
+        Err(self.unnamed_session_error())
+    }
+
+    pub(super) fn unnamed_session_error(&self) -> String {
+        format!("{}{UNNAMED_SESSION}", self.descriptor.name)
+    }
+
+    /// Whether the launcher holds a session, as [`session_items`] tells one, and
+    /// something an add would delete with it is in no listed account's capture.
+    /// What an add that failed left of a session is in one.
+    pub(super) fn holds_uncopied_session(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+    ) -> Result<bool, String> {
+        if !self.capture_worth_running(runtime) {
+            return Ok(false);
+        }
+        let state = &runtime.profile.state;
+        let scratch = self.snapshot_root(app, IDENTITY_SCRATCH_DIR)?;
+        let discard = || {
+            free_dir_secrets(&scratch);
+            let _ = fs::remove_dir_all(&scratch);
+        };
+        discard();
+        let take =
+            |item: StateItem<'_>| capture_item(runtime, item, &scratch.join(item.snapshot()));
+        let uncopied = || {
+            fs::create_dir_all(&scratch)
+                .map_err(|e| format!("Could not create auth cache dir: {e}"))?;
+            for item in session_items(state) {
+                take(item)?;
+            }
+            if !holds_session(state, &scratch) {
+                return Ok(false);
+            }
+            let captures: Vec<PathBuf> = config_bridge::accounts(app, &self.descriptor.id)
+                .iter()
+                .map(|account| self.normalise_id(&account.account_id))
+                .filter(|id| self.id_is_valid(id))
+                .map(|id| self.snapshot_root(app, &id))
+                .collect::<Result<_, _>>()?;
+            for item in StateItem::all(state).filter(|item| item.clear_on_setup()) {
+                let live = scratch.join(item.snapshot());
+                let there = live.exists() || take(item)?;
+                let copied = |capture: &PathBuf| {
+                    snapshot_crypto::is_part_of(&live, &capture.join(item.snapshot()))
+                };
+                if there && !captures.iter().any(copied) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let result = uncopied();
+        discard();
+        result
     }
 
     /// Which account's snapshot the live session goes into, `None` to skip

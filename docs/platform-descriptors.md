@@ -213,6 +213,12 @@ and drops the newer.
 Set `beforeCapture` too, so a switch refused because the launcher stays open
 captures nothing.
 
+When accshift put no account in place, an add takes the session it finds as the
+account being added, whatever `adoptSignedIn` says, unless a listed account already
+has a copy of all that `clearOnSetup` would delete. A forgotten account that is
+still signed in is listed again this way. After a restore cut halfway, what is live
+may be half a session: the add stops, as below, until the user signs out.
+
 `nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
@@ -341,7 +347,8 @@ captured. `captureWhen` takes the same conditions:
 | `sinceStart`        | `ms` have passed since the add started.                                                           |
 
 `adoptSignedIn` takes the session already on the machine as the new account,
-instead of wiping it and asking the user to sign in again.
+instead of wiping it and asking the user to sign in again. With `synthetic`, an add
+does it without being asked.
 
 ### `successor`: a launcher that was replaced
 
