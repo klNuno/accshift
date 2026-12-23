@@ -1052,7 +1052,13 @@ mod launcher_tests {
     #[test]
     fn a_launcher_belongs_to_the_desktop_not_to_accshift() {
         let Some(shell) = shell_process_id() else {
-            eprintln!("no desktop in this session: nothing to start under");
+            // Not `eprintln!`: the test harness keeps that for failed tests.
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED a_launcher_belongs_to_the_desktop_not_to_accshift: \
+                 this session has no desktop, so nothing was checked"
+            );
             return;
         };
         let launcher = Launcher::new("desktop");
