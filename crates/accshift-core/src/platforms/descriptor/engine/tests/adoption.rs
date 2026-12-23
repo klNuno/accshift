@@ -168,6 +168,33 @@ fn an_account_stored_under_an_id_we_minted_is_not_added_a_second_time() {
     let _ = fs::remove_dir_all(&root);
 }
 
+// Regression: only the account signed in at the start was known by its real
+// id, so signing in to another one listed it twice.
+#[test]
+fn signing_in_to_another_account_stored_under_a_minted_id_adds_nobody() {
+    const MINTED: &str = "0123456789abcdef0123456789abcdef";
+    let _config = config_guard();
+    let root = scratch("add-minted");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let service = hook_service(&live);
+    for (stored, session) in [(MINTED, OTHER), (SNOWFLAKE, SNOWFLAKE)] {
+        seed_store(&live, session, None);
+        service.save_snapshot(&*ctx, stored).unwrap();
+        config_bridge::touch_account(&*ctx, "discord", stored, 1).unwrap();
+    }
+    config_bridge::set_current_account(&*ctx, "discord", SNOWFLAKE).unwrap();
+
+    let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    seed_store(&live, OTHER, None);
+    let status = service.setup_status(&*ctx, &started.setup_id).unwrap();
+    assert_eq!(
+        (status.state.as_str(), listed(&service, &ctx).len()),
+        ("waiting_for_client", 2)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 // Regression: the capture was the only link between the opaque id and the
 // real one, so forgetting it brought the account back at the next switch.
 #[test]
