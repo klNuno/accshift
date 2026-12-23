@@ -65,6 +65,7 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
 }
 
 /// Every file below `dir`, in order.
+#[cfg(windows)]
 fn files_under(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir).unwrap().flatten() {
