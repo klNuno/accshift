@@ -460,7 +460,7 @@
   "riot.leagueInChampSelect": "League of Legends is in champion select, so nothing was changed. Finish or leave champion select, then try again.",
   "riot.leagueGameActive": "A League of Legends match is active, so nothing was changed. Finish or leave the match, then try again.",
   "riot.capturedSession": "Captured session for {profile}",
-  "riot.captureSignInFirst": "Nothing saved: sign in to {profile} first, with 'Stay signed in' on.",
+  "riot.captureSignInFirst": "Open Riot Client, and sign in if needed, to save {profile}. Select “Stay signed in”.",
   "riot.setupPendingLabel": "Riot Account",
   "riot.setupWaitingForClient": "Waiting for Riot Client...",
   "riot.setupWaitingForLogin": "Sign in to the Riot account you want to add.",

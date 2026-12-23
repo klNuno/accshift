@@ -460,7 +460,7 @@
   "riot.leagueInChampSelect": "League of Legends находится на этапе выбора чемпионов, поэтому ничего не изменено. Завершите или покиньте выбор чемпионов и попробуйте снова.",
   "riot.leagueGameActive": "Идёт матч в League of Legends, поэтому ничего не изменено. Завершите или покиньте матч и попробуйте снова.",
   "riot.capturedSession": "Сессия для {profile} захвачена",
-  "riot.captureSignInFirst": "Ничего не сохранено: сначала войдите в {profile} с включённой опцией 'Оставаться в системе'.",
+  "riot.captureSignInFirst": "Откройте клиент Riot и при необходимости войдите, чтобы сохранить {profile}. Выберите «Оставаться в системе».",
   "riot.setupPendingLabel": "Аккаунт Riot",
   "riot.setupWaitingForClient": "Ожидание Riot Client...",
   "riot.setupWaitingForLogin": "Войдите в аккаунт Riot, который хотите добавить.",
