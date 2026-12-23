@@ -148,14 +148,50 @@ fn an_account_stored_under_an_id_we_minted_is_not_added_a_second_time() {
     let kept = listed(&service, &ctx);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].0, MINTED);
-    let status = service.begin_setup(ctx.clone(), Value::Null).unwrap();
-    assert_eq!(status.state, "waiting_for_client");
+    let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    assert_eq!(started.state, "waiting_for_client");
+
+    // Signing back in to it adds nobody either.
+    seed_store(&live, SNOWFLAKE, Some("sample-user"));
+    let status = service.setup_status(&*ctx, &started.setup_id).unwrap();
+    let kept = listed(&service, &ctx);
+    assert_eq!(
+        (status.state.as_str(), kept.len()),
+        ("waiting_for_client", 1)
+    );
 
     // The decrypted copy the comparison reads never stays on disk.
     let left = fs::read_dir(crate::storage::platform_snapshots_dir(&*ctx, "discord").unwrap())
         .unwrap()
         .count();
     assert_eq!(left, 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+// Regression: only the account signed in at the start was known by its real
+// id, so signing in to another one listed it twice.
+#[test]
+fn signing_in_to_another_account_stored_under_a_minted_id_adds_nobody() {
+    const MINTED: &str = "0123456789abcdef0123456789abcdef";
+    let _config = config_guard();
+    let root = scratch("add-minted");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let service = hook_service(&live);
+    for (stored, session) in [(MINTED, OTHER), (SNOWFLAKE, SNOWFLAKE)] {
+        seed_store(&live, session, None);
+        service.save_snapshot(&*ctx, stored).unwrap();
+        config_bridge::touch_account(&*ctx, "discord", stored, 1).unwrap();
+    }
+    config_bridge::set_current_account(&*ctx, "discord", SNOWFLAKE).unwrap();
+
+    let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    seed_store(&live, OTHER, None);
+    let status = service.setup_status(&*ctx, &started.setup_id).unwrap();
+    assert_eq!(
+        (status.state.as_str(), listed(&service, &ctx).len()),
+        ("waiting_for_client", 2)
+    );
     let _ = fs::remove_dir_all(&root);
 }
 

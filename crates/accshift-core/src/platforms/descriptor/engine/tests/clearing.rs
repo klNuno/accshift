@@ -150,7 +150,7 @@ fn an_add_leaves_the_next_file_of_a_list() {
     let next = write_settings(&live, "WindowsEditor");
     fs::write(live.join("user.dat"), b"account-one").unwrap();
 
-    service.begin_steps(&ctx, &mut false).unwrap();
+    begin(&service, &ctx).unwrap();
     assert!(!live.join("user.dat").exists());
     assert!(!captured.exists());
     assert_eq!(fs::read(&next).unwrap(), b"WindowsEditor");
@@ -194,7 +194,7 @@ fn switch_after_an_add(tag: &str, add: impl FnOnce(&DescriptorService, &TempCtx,
 #[test]
 fn an_add_nobody_finished_replaces_no_good_capture() {
     switch_after_an_add("log-abandoned-add", |service, ctx, _| {
-        service.begin_steps(ctx, &mut false).unwrap();
+        begin(service, ctx).unwrap();
     });
 }
 
@@ -203,7 +203,7 @@ fn an_add_nobody_finished_replaces_no_good_capture() {
 fn an_add_that_failed_replaces_no_good_capture() {
     switch_after_an_add("log-failed-add", |service, ctx, live| {
         let held = hold(&live.join("Config").join("Windows").join("settings.ini"));
-        let added = service.begin_steps(ctx, &mut false);
+        let added = begin(service, ctx);
         drop(held);
         assert!(added.is_err());
         assert!(service.jobs.is_empty());
@@ -222,7 +222,7 @@ fn an_add_that_cannot_record_who_is_in_clears_nothing_and_leaves_no_job() {
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, b"{ half a file").unwrap();
 
-    assert!(service.begin_steps(&ctx, &mut false).is_err());
+    assert!(begin(&service, &ctx).is_err());
     assert!(service.jobs.is_empty(), "a pending add was left behind");
     assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-one");
     let _ = fs::remove_dir_all(&root);
@@ -260,13 +260,16 @@ fn a_cache_that_is_a_file_goes_like_one_that_is_a_folder() {
     config_bridge::touch_account(&*ctx, "gog", "aaaa1111", 1).unwrap();
 
     seed_caches(&live);
-    service.switch_steps(&*ctx, "aaaa1111", &mut false).unwrap();
+    let start = service.generation().unwrap();
+    service
+        .switch_steps(&*ctx, "aaaa1111", &start, &mut false)
+        .unwrap();
     let left = |name: &str| live.join(name).exists();
     assert!(!left("webcache"));
     assert!(!left("avatar.cache"), "the switch left the cache file");
 
     seed_caches(&live);
-    service.begin_steps(&*ctx, &mut false).unwrap();
+    begin(&service, &*ctx).unwrap();
     assert!(!left("webcache"));
     assert!(!left("avatar.cache"), "adding left the cache file");
     let _ = fs::remove_dir_all(&root);

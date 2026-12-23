@@ -11,7 +11,7 @@
 
 use super::engine::{DescriptorOrigin, DescriptorService};
 use super::plan::DryRunPlan;
-use super::schema::{Descriptor, DescriptorError, Os};
+use super::schema::{Descriptor, DescriptorError, Os, OsProfile};
 use super::user_dir;
 use crate::context::AppContext;
 use serde::{Deserialize, Serialize};
@@ -177,17 +177,41 @@ fn blocking_reason(descriptor: &Descriptor) -> String {
 /// paths in the plan are shaped exactly like the real ones. It names no real
 /// account, which is the point: the preview shows the shape of a switch, not
 /// somebody's session.
+///
+/// Only one generation of the launcher is installed here, or none. The file is
+/// accepted for all of them, so the plan covers each, and says which it cannot.
 fn plan_for(app: &dyn AppContext, descriptor: &Descriptor) -> Result<DryRunPlan, String> {
-    let profile = descriptor
-        .current_profile()
+    let (os, profile) = Os::current()
+        .and_then(|os| descriptor.os.get_key_value(&os))
         .ok_or_else(|| "This descriptor has no profile for this operating system.".to_string())?;
     let format = &profile.identity.format;
     let sample = format.charset.sample(format.min_length.max(1));
 
-    let service = DescriptorService::new(descriptor.clone(), DescriptorOrigin::Embedded);
-    let mut plan = service.plan_switch(app, &sample)?;
-    service.plan_setup_clear(app, &mut plan);
-    Ok(plan)
+    let mut alone = profile.clone();
+    let next = alone.successor.take();
+    let plan = |generation: OsProfile| {
+        let mut descriptor = descriptor.clone();
+        descriptor.os.insert(*os, generation);
+        let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+        let mut plan = service.plan_switch(app, &sample)?;
+        service.plan_setup_clear(app, &mut plan);
+        Ok::<_, String>(plan)
+    };
+    let first = plan(alone);
+    let Some(next) = next else {
+        return first;
+    };
+    match (first, plan(*next)) {
+        (Ok(mut whole), Ok(next)) => {
+            whole.extend(next);
+            Ok(whole)
+        }
+        (Ok(mut one), Err(problem)) | (Err(problem), Ok(mut one)) => {
+            one.warn(problem);
+            Ok(one)
+        }
+        (first, Err(_)) => first,
+    }
 }
 
 /// The file name a preview reports, falling back to the whole path when the
@@ -275,6 +299,90 @@ mod tests {
             plan.steps
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // The user agrees to all a file may do, also once the launcher is replaced.
+    #[test]
+    fn the_preview_covers_the_next_generation_of_the_launcher() {
+        let root = scratch("preview-next");
+        let ctx = TempCtx { root: root.clone() };
+        let live = root.display().to_string().replace('\\', "/");
+        let mut body: serde_json::Value = serde_json::from_str(&fixture("acme", &root)).unwrap();
+        for (os, profile) in body["os"].as_object_mut().unwrap() {
+            let mut next = profile.clone();
+            let base = if os == "windows" {
+                "${LOCALAPPDATA}"
+            } else {
+                "${HOME}"
+            };
+            next["roots"]["files"] = serde_json::json!([live, format!("{live}/next")]);
+            next["executable"] = serde_json::json!({
+                "fileName": "accshift-never-here",
+                "candidates": [{ "kind": "path", "template": format!("{base}/accshift-never-here") }],
+            });
+            next["state"]["files"][0]["live"] = format!("{live}/next/token.json").into();
+            next["state"]["files"][0]["snapshot"] = "token.json".into();
+            profile["successor"] = next;
+        }
+        let picked = write(&root, "acme.json", &body.to_string());
+
+        let preview = preview_file(&ctx, &picked).unwrap();
+
+        let plan = preview.plan.expect(&preview.plan_problem);
+        for name in ["session.json", "token.json"] {
+            assert!(
+                plan.steps.iter().any(|step| step.target.ends_with(name)),
+                "{name}: {:?}",
+                plan.steps
+            );
+        }
+        assert_eq!(plan.roots.len(), 2, "{:?}", plan.roots);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Only one generation is installed: the other one has no launcher to give
+    // `${installDir}` its folder, and it hid the whole plan.
+    #[test]
+    fn a_generation_that_is_not_installed_leaves_the_plan_of_the_other() {
+        for missing_first in [false, true] {
+            let root = scratch("preview-missing");
+            let ctx = TempCtx { root: root.clone() };
+            let live = root.display().to_string().replace('\\', "/");
+            let mut body: serde_json::Value =
+                serde_json::from_str(&fixture("acme", &root)).unwrap();
+            for (os, profile) in body["os"].as_object_mut().unwrap() {
+                let base = if os == "windows" {
+                    "${LOCALAPPDATA}"
+                } else {
+                    "${HOME}"
+                };
+                profile["executable"] = serde_json::json!({
+                    "fileName": "accshift-never-here",
+                    "candidates": [{ "kind": "path", "template": format!("{base}/accshift-never-here") }],
+                });
+                let mut missing = profile.clone();
+                missing["roots"]["files"] = serde_json::json!([live, "${installDir}/next"]);
+                missing["state"]["files"][0]["live"] = "${installDir}/next/token.json".into();
+                missing["state"]["files"][0]["snapshot"] = "token.json".into();
+                if missing_first {
+                    std::mem::swap(profile, &mut missing);
+                }
+                profile["successor"] = missing;
+            }
+            let picked = write(&root, "acme.json", &body.to_string());
+
+            let preview = preview_file(&ctx, &picked).unwrap();
+
+            let plan = preview.plan.expect(&preview.plan_problem);
+            let has = |name| plan.steps.iter().any(|step| step.target.ends_with(name));
+            assert!(has("session.json"), "{:?}", plan.steps);
+            assert!(
+                plan.warnings.iter().any(|w| w.contains("installDir")),
+                "{:?}",
+                plan.warnings
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
