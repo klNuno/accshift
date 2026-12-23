@@ -167,14 +167,16 @@ impl DescriptorService {
         }
         let blocked = self.blocked_ids(&cfg);
         known.extend(stored.iter().cloned());
+        let tracked = live
+            .as_ref()
+            .and_then(|found| self.tracked_account(app, &runtime, &cfg, &found.id));
+        let listed_under_another_id = live
+            .as_ref()
+            .filter(|found| tracked.as_ref().is_some_and(|id| *id != found.id))
+            .map(|found| found.id.clone());
 
         if runtime.profile.setup.adopt_signed_in {
-            let unknown = live.filter(|found| {
-                !blocked.contains(&found.id)
-                    && self
-                        .tracked_account(app, &runtime, &cfg, &found.id)
-                        .is_none()
-            });
+            let unknown = live.filter(|found| !blocked.contains(&found.id) && tracked.is_none());
             if let Some(status) = self.try_adopt(app, unknown, was_running)? {
                 return Ok(BeginOutcome::Adopted(status));
             }
@@ -192,6 +194,7 @@ impl DescriptorService {
             SetupJob {
                 known_account_ids: known,
                 started_at: now_unix_ms(),
+                listed_under_another_id,
                 closing: false,
             },
         )?;
@@ -326,8 +329,9 @@ impl DescriptorService {
         // with nothing to restore was signed in to since.
         let cleared = add_clears_identity(runtime.profile);
         let found = self.read_identity_detail(&runtime).filter(|found| {
-            !job.known_account_ids.contains(&found.id)
-                || cleared && !self.snapshot_has_content(app, &found.id)
+            job.listed_under_another_id.as_ref() != Some(&found.id)
+                && (!job.known_account_ids.contains(&found.id)
+                    || cleared && !self.snapshot_has_content(app, &found.id))
         });
         let new_identity = found.as_ref().map(|found| found.id.clone()).or_else(|| {
             self.discovered_ids(&runtime, &config::load_config(app))

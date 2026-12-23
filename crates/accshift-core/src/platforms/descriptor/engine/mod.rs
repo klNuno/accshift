@@ -105,6 +105,9 @@ struct SetupJob {
     known_account_ids: HashSet<String>,
     /// When the flow began, for the conditions that hold only after a delay.
     started_at: u64,
+    /// The account signed in at the start, when it is listed under an id we
+    /// minted: its own id is on no row, and it is not a new account.
+    listed_under_another_id: Option<String>,
     /// The user signed in, and the launcher has yet to close.
     closing: bool,
 }
