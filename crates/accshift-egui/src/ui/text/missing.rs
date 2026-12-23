@@ -34,14 +34,29 @@ struct State {
     asked: HashSet<char>,
     /// The ones [`look_up`] has not taken yet.
     waiting: Vec<char>,
+    /// A [`look_up`] thread is at work and takes what waits.
+    looking: bool,
 }
 
 impl Missing {
-    /// The characters to ask for now, each handed out once.
-    pub(super) fn take(&self) -> Vec<char> {
+    /// Whether a search has to start: characters wait and none is running.
+    fn start(&self) -> bool {
+        self.state.lock().is_ok_and(|mut s| {
+            let start = !s.looking && !s.waiting.is_empty();
+            s.looking |= start;
+            start
+        })
+    }
+
+    /// The characters to ask for now, each handed out once. None ends the
+    /// search: the next character starts another.
+    fn take(&self) -> Vec<char> {
         self.state
             .lock()
-            .map(|mut s| std::mem::take(&mut s.waiting))
+            .map(|mut s| {
+                s.looking = !s.waiting.is_empty();
+                std::mem::take(&mut s.waiting)
+            })
             .unwrap_or_default()
     }
 }
@@ -59,26 +74,38 @@ impl FontProvider for Missing {
     }
 }
 
-/// Looks for the faces of `chars` off the UI thread, then hands them to egui
-/// and asks for a frame.
-pub(super) fn look_up(ctx: &Context, chars: Vec<char>, find: Find) {
-    let ctx = ctx.clone();
+/// Looks for the faces of the waiting characters off the UI thread, hands
+/// them to egui and asks for a frame. One search runs at a time and goes on
+/// with the characters met meanwhile: a first frame full of Thai names asks
+/// for its first letter, and the rest find that face.
+pub(super) fn look_up(ctx: &Context, missing: &Arc<Missing>, find: Find) {
+    if !missing.start() {
+        return;
+    }
+    let (ctx, missing) = (ctx.clone(), missing.clone());
     // Without a thread the characters stay boxes.
     let _ = std::thread::Builder::new()
         .name("font-fallback".into())
         .spawn(move || {
             let mut found: Vec<Faces> = Vec::new();
-            for c in chars {
-                // A name's letters usually share one face.
-                if found.iter().any(|faces| draw(faces, c)) {
-                    continue;
+            loop {
+                let chars = missing.take();
+                if chars.is_empty() {
+                    break;
                 }
-                let faces = find(c);
-                if !faces.is_empty() {
-                    found.push(faces.into());
+                let known = found.len();
+                for c in chars {
+                    // A name's letters usually share one face.
+                    if found.iter().any(|faces| draw(faces, c)) {
+                        continue;
+                    }
+                    let faces = find(c);
+                    if !faces.is_empty() {
+                        found.push(faces.into());
+                    }
                 }
+                book::add_found(&ctx, &found[known..]);
             }
-            book::add_found(&ctx, found);
         });
 }
 

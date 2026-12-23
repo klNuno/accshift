@@ -364,6 +364,37 @@ fn a_character_without_a_face_is_asked_for_once() {
     assert_eq!(ASKED.load(Ordering::SeqCst), 1);
 }
 
+/// A first frame shows many names at once: each must not start processes of
+/// its own.
+#[test]
+fn one_search_runs_at_a_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    let ctx = Context::default();
+    install(&ctx, false);
+    book(&ctx).lock().unwrap().find = |_| {
+        MOST.fetch_max(RUNNING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        DONE.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    };
+    let names: Vec<String> = ('\u{10380}'..'\u{10388}').map(String::from).collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while DONE.load(Ordering::SeqCst) < names.len() && std::time::Instant::now() < deadline {
+        frames(&ctx, 1, |ctx| {
+            for name in &names {
+                layout(ctx, name, &TextStyle::new(13.0, 600), at(0.0));
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(DONE.load(Ordering::SeqCst), names.len());
+    assert_eq!(MOST.load(Ordering::SeqCst), 1, "searches at the same time");
+}
+
 #[test]
 fn a_found_face_closes_every_family_under_its_name() {
     let closed = |ctx: &Context| {

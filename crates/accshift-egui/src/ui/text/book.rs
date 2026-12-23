@@ -417,22 +417,19 @@ pub(super) fn find_missing(ctx: &Context) {
     let Ok(b) = book.lock() else {
         return;
     };
-    let chars = b.missing.take();
-    if !chars.is_empty() {
-        missing::look_up(ctx, chars, b.find);
-    }
+    missing::look_up(ctx, &b.missing, b.find);
 }
 
 /// Closes every family with `found`, from the next frame.
-pub(super) fn add_found(ctx: &Context, found: Vec<Faces>) {
+pub(super) fn add_found(ctx: &Context, found: &[Faces]) {
     let book = book(ctx);
     let Ok(mut b) = book.lock() else {
         return;
     };
     let before = b.found.len();
     for faces in found {
-        if !b.found.contains(&faces) {
-            b.found.push(faces);
+        if !b.found.contains(faces) {
+            b.found.push(faces.clone());
         }
     }
     if b.found.len() > before {
