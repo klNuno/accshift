@@ -167,13 +167,14 @@ fn loaded(app: &AppModel, id: &str) -> accshift_app::platforms::PlatformAccount 
     loader.account(id).unwrap().clone()
 }
 
-/// Nothing runs any more: no switch, no menu task, no persona.
+/// Nothing runs any more: no switch, no menu task, no persona. A link waits
+/// for the answer about its game.
 fn idle(app: &AppModel) -> bool {
     let b = app.booted().unwrap();
     b.accounts.settled()
         && !b.personas.switching()
         && app.menu_switch.is_none()
-        && !app.deep_links.controller.is_busy()
+        && (!app.deep_links.controller.is_busy() || app.running_game.is_some())
 }
 
 fn signed_in(mock: &MockBackend) -> String {
