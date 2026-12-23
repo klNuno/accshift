@@ -10,11 +10,12 @@ use accshift_app::accounts::refresh::apply_refresh_job;
 use accshift_app::actions::toasts::{AddToastOptions, ToastQueue, ToastType};
 use accshift_app::actions::{load_options, AppEffect};
 use accshift_app::error::{BackendError, BackendResult};
-use accshift_app::i18n::{Locale, TranslationValue};
+use accshift_app::i18n::{translate, Locale, TranslationValue};
 use accshift_app::jobs::{Jobs, Pending, Poll};
 use accshift_app::platforms::descriptors::PlatformDescriptor;
 use accshift_app::text::Text;
 use accshift_app::types::{DescriptorPreview, UserPlatformReport};
+use accshift_core::platforms::descriptor::library::CHANGED_SINCE_PREVIEW;
 use egui::Context;
 use serde_json::Value;
 
@@ -395,7 +396,14 @@ impl SettingsPanel {
         match result {
             Err(error) => {
                 self.descriptor_notice.clear();
-                self.descriptor_error = error.message;
+                self.descriptor_error = if error.message == CHANGED_SINCE_PREVIEW {
+                    // The dialog shows what the file no longer holds, and
+                    // covers the message.
+                    self.descriptor_preview = None;
+                    translate(self.draft.language, "descriptor.changedSincePreview")
+                } else {
+                    error.message
+                };
             }
             Ok(DescriptorDone::Report(report)) => {
                 apply_panel_report(b, jobs, &report);

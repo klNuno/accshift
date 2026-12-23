@@ -121,6 +121,7 @@
   "descriptor.previewNoPlan": "无法生成试运行：{problem}",
   "descriptor.previewReplaces": "这会替换你文件夹中已有的描述符。",
   "descriptor.previewNothingWritten": "在你添加之前不会写入任何内容。",
+  "descriptor.changedSincePreview": "此文件在预览后已更改。请重新添加，查看它现在的内容。",
   "descriptor.replace": "替换",
   "descriptor.installed": "已添加 {platform}",
   "descriptor.removed": "已移除 {platform}",

@@ -698,6 +698,40 @@ fn a_descriptor_install_that_fails_while_the_restore_waits_cancels_it() {
 }
 
 #[test]
+fn a_descriptor_changed_since_its_preview_says_to_add_it_again() {
+    let changed = accshift_core::platforms::descriptor::library::CHANGED_SINCE_PREVIEW;
+    let ctx = Context::default();
+    let (mut app, mock) = restore_app_with(&ctx, |commands| {
+        commands["descriptor_preview_file"][0]["result"]["digest"] = json!("ab12");
+        // Answers only the digest the preview gave.
+        let path = commands["descriptor_select_file"][0]["result"].clone();
+        commands["descriptor_install_file"] =
+            json!([{ "args": { "path": path, "digest": "ab12" }, "error": changed }]);
+    });
+    frame(&mut app, &ctx);
+    app.toggle_settings_panel();
+    app.apply_settings(&ctx, SettingsAction::PickDescriptor);
+    let shown = |app: &AppModel| {
+        app.settings_panel
+            .as_ref()
+            .is_some_and(|panel| panel.descriptor_preview.is_some())
+    };
+    pump_until(&mut app, &ctx, |app| shown(app));
+    app.apply_settings(&ctx, SettingsAction::InstallDescriptor);
+    pump_until(&mut app, &ctx, |app| {
+        !app.settings_panel.as_ref().unwrap().descriptor_busy
+    });
+    assert_eq!(mock.seen("descriptor_install_file"), 1);
+    // The dialog would hide the message, and shows what is no longer there.
+    assert!(!shown(&app), "the old preview stayed open");
+    let panel = app.settings_panel.as_ref().unwrap();
+    assert_eq!(
+        panel.descriptor_error,
+        translate(panel.draft.language, "descriptor.changedSincePreview")
+    );
+}
+
+#[test]
 fn descriptor_and_theme_writes_are_refused_while_a_backup_runs() {
     let ctx = Context::default();
     let (mut app, mock) = restore_app(&ctx);

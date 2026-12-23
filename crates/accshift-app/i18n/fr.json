@@ -121,6 +121,7 @@
   "descriptor.previewNoPlan": "Impossible de construire un essai à blanc : {problem}",
   "descriptor.previewReplaces": "Ceci remplace le descripteur déjà présent dans votre dossier.",
   "descriptor.previewNothingWritten": "Rien n'est écrit tant que vous n'avez pas ajouté.",
+  "descriptor.changedSincePreview": "Ce fichier a changé depuis son aperçu. Ajoute-le de nouveau pour voir ce qu'il contient maintenant.",
   "descriptor.replace": "Remplacer",
   "descriptor.installed": "{platform} ajoutée",
   "descriptor.removed": "{platform} supprimée",

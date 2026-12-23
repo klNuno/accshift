@@ -121,6 +121,7 @@
   "descriptor.previewNoPlan": "Não foi possível criar uma simulação: {problem}",
   "descriptor.previewReplaces": "Isto substitui o descritor que já está na sua pasta.",
   "descriptor.previewNothingWritten": "Nada é escrito até que o adicione.",
+  "descriptor.changedSincePreview": "Este ficheiro mudou desde a pré-visualização. Adicione-o de novo para ver o que contém agora.",
   "descriptor.replace": "Substituir",
   "descriptor.installed": "{platform} adicionada",
   "descriptor.removed": "{platform} removida",

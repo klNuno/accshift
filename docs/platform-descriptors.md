@@ -250,8 +250,10 @@ Two ways to see what a descriptor would do before it does it.
 
 **In the app.** "Add from a file" reads the file, validates it and shows the
 sandbox roots and every file, registry value and process a switch would read,
-copy, write or close. Nothing is written until the file is actually added, and a
-descriptor whose id is already shipped says so instead of offering a button.
+copy, write or close. Nothing is written until the file is actually added, and only
+what the preview showed is: a file that changed in between has to be previewed
+again. A descriptor whose id is already shipped says so instead of offering a
+button.
 
 **From the CLI**, for a platform that is already installed:
 

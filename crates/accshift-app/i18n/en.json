@@ -121,6 +121,7 @@
   "descriptor.previewNoPlan": "No dry run could be built: {problem}",
   "descriptor.previewReplaces": "This replaces the descriptor already in your folder.",
   "descriptor.previewNothingWritten": "Nothing is written until you add it.",
+  "descriptor.changedSincePreview": "This file changed since its preview. Add it again to see what it holds now.",
   "descriptor.replace": "Replace",
   "descriptor.installed": "{platform} added",
   "descriptor.removed": "{platform} removed",

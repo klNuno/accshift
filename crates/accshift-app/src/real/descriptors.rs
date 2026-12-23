@@ -38,8 +38,12 @@ pub(super) fn preview(c: &dyn AppContext, path: &str) -> BackendResult<Descripto
 }
 
 /// Backs `Backend::descriptor_install_file`.
-pub(super) fn install(c: &dyn AppContext, path: &str) -> BackendResult<UserPlatformReport> {
-    library::install_file(c, Path::new(path)).map_err(PlatformError::other)?;
+pub(super) fn install(
+    c: &dyn AppContext,
+    path: &str,
+    digest: &str,
+) -> BackendResult<UserPlatformReport> {
+    library::install_file(c, Path::new(path), digest).map_err(PlatformError::other)?;
     Ok(reload(c))
 }
 

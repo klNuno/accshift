@@ -286,8 +286,12 @@ impl Backend for RealBackend {
     fn descriptor_preview_file(&self, path: &str) -> BackendResult<DescriptorPreview> {
         descriptors::preview(&self.ctx, path)
     }
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport> {
-        descriptors::install(&self.ctx, path)
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport> {
+        descriptors::install(&self.ctx, path, digest)
     }
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport> {
         descriptors::remove(&self.ctx, platform_id)

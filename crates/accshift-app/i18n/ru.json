@@ -121,6 +121,7 @@
   "descriptor.previewNoPlan": "Не удалось построить пробный запуск: {problem}",
   "descriptor.previewReplaces": "Это заменит дескриптор, который уже лежит в вашей папке.",
   "descriptor.previewNothingWritten": "Ничего не записывается, пока вы не добавите.",
+  "descriptor.changedSincePreview": "Файл изменился после просмотра. Добавьте его снова, чтобы увидеть, что в нём сейчас.",
   "descriptor.replace": "Заменить",
   "descriptor.installed": "{platform} добавлена",
   "descriptor.removed": "{platform} удалена",
