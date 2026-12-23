@@ -293,6 +293,7 @@ impl DescriptorService {
     pub(super) fn current_account_id(&self, app: &dyn AppContext) -> Option<String> {
         let runtime = self.runtime(app).ok()?;
         self.current_from(&runtime, &config::load_config(app))
+            .filter(|_| !self.live_in_doubt(app))
     }
 
     pub(super) fn current_from(&self, runtime: &Runtime<'_>, cfg: &AppConfig) -> Option<String> {
@@ -324,10 +325,9 @@ impl DescriptorService {
         let Some(record) = config_bridge::last_switch_in(cfg, &self.descriptor.id) else {
             return self.read_identity_in(runtime);
         };
-        let recorded = self.normalise_id(&record.account_id);
-        if !self.id_is_valid(&recorded) {
-            return self.read_identity_in(runtime);
-        }
+        // Nobody, when a switch was undone and the account before it unknown.
+        let recorded =
+            Some(self.normalise_id(&record.account_id)).filter(|id| self.id_is_valid(id));
         let Some(log_len) = record.log_len else {
             let read = self.read_identity_in(runtime);
             let written = runtime
@@ -339,17 +339,17 @@ impl DescriptorService {
                 .map(|since| since.as_millis() as u64);
             return match written {
                 Some(written) if written > record.at => read,
-                _ => Some(recorded),
+                _ => recorded,
             };
         };
         let Some(resolved) = runtime.path(path).ok() else {
-            return Some(recorded);
+            return recorded;
         };
         let Some(len) = fs::metadata(&resolved).ok().map(|meta| meta.len()) else {
-            return Some(recorded);
+            return recorded;
         };
         if len == log_len {
-            return Some(recorded);
+            return recorded;
         }
         // A shorter file, or one that no longer carries the bytes the switch
         // saw before its offset, is a rewrite: the new sign-in line may sit
@@ -359,42 +359,38 @@ impl DescriptorService {
                 .log_mark
                 .is_some_and(|mark| log_mark(&resolved, log_len) != Some(mark));
         if rewritten {
-            return self.read_identity_from_log(runtime).or(Some(recorded));
+            return self.read_identity_from_log(runtime).or(recorded);
         }
         self.read_identity_past(runtime, &resolved, log_len, *tail_bytes)
-            .or(Some(recorded))
+            .or(recorded)
     }
 
     /// Remembers the account a switch put in place, for [`Self::live_identity`].
     /// Only a log lags behind a switch, so no other platform records one.
-    pub(super) fn record_switch(&self, app: &dyn AppContext, account_id: &str) {
+    pub(super) fn record_switch(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
         let logged = self
             .profile()
             .map(|profile| matches!(profile.identity.source, IdentitySource::LogTail { .. }))
             .unwrap_or(false);
         if !logged {
-            return;
+            return Ok(());
         }
-        // Not fatal: without the record the log is trusted, as it always was.
         let (log_len, log_mark) = match self.log_position_now(app) {
             Some((len, mark)) => (Some(len), mark),
             None => (None, None),
         };
-        if let Err(error) = config_bridge::set_last_switch(
+        config_bridge::set_last_switch(
             app,
             &self.descriptor.id,
             account_id,
             now_unix_ms(),
             log_len,
             log_mark,
-        ) {
-            log_platform_error(
-                app,
-                &format!("{}.switch_account", self.descriptor.id),
-                "Could not record the switch",
-                error,
-            );
-        }
+        )
     }
 
     /// Length of the identity log right now, with the fingerprint of the
@@ -442,7 +438,7 @@ impl DescriptorService {
 
     /// The id a native hook reads in the account's capture. The hook wants
     /// files, so the store it reads is decrypted for the time of the read.
-    fn captured_identity(
+    pub(super) fn captured_identity(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,

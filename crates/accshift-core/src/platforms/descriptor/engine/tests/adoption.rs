@@ -139,3 +139,28 @@ fn an_account_stored_under_an_id_we_minted_is_not_added_a_second_time() {
     assert_eq!(left, 1);
     let _ = fs::remove_dir_all(&root);
 }
+
+// Regression: the capture was the only link between the opaque id and the
+// real one, so forgetting it brought the account back at the next switch.
+#[test]
+fn an_account_forgotten_under_an_id_we_minted_stays_forgotten() {
+    const MINTED: &str = "0123456789abcdef0123456789abcdef";
+    let _config = config_guard();
+    let root = scratch("forget-minted");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let service = hook_service(&live);
+    for (id, stored) in [(TARGET, TARGET), (SNOWFLAKE, MINTED)] {
+        seed_store(&live, id, None);
+        service.save_snapshot(&*ctx, stored).unwrap();
+        config_bridge::touch_account(&*ctx, "discord", stored, 1).unwrap();
+    }
+    config_bridge::set_current_account(&*ctx, "discord", MINTED).unwrap();
+
+    service.forget(&*ctx, MINTED).unwrap();
+    service.switch(&*ctx, TARGET).unwrap();
+    let kept = listed(&service, &ctx);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(!service.has_snapshot(&*ctx, SNOWFLAKE));
+    let _ = fs::remove_dir_all(&root);
+}

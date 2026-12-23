@@ -204,7 +204,7 @@ impl SettingsPanel {
         self.hydrated = true;
     }
 
-    fn poll_telemetry(&mut self) {
+    fn poll_telemetry(&mut self, toasts: &mut ToastQueue, now: Instant) {
         let Some(landed) = settle(&mut self.telemetry_job) else {
             return;
         };
@@ -214,6 +214,9 @@ impl SettingsPanel {
                 self.telemetry_error = false;
             }
             Some(Err(_)) | None => self.telemetry_error = true,
+        }
+        if let Some(next) = self.mode_b_failed.take() {
+            toast(toasts, self.mode_b_failure_key(next), ToastType::Info, now);
         }
     }
 
@@ -251,9 +254,7 @@ impl SettingsPanel {
             }
             (Followup::ModeB { next }, result) => {
                 self.mode_b_busy = false;
-                if result.is_err() {
-                    toast(toasts, self.mode_b_failure_key(next), ToastType::Info, now);
-                }
+                self.mode_b_failed = result.is_err().then_some(next);
             }
             (Followup::RetryForget, result) => {
                 self.mode_b_busy = false;
@@ -280,8 +281,9 @@ impl SettingsPanel {
         }
     }
 
-    /// The toast of a failed mode B switch. A switch off that failed while
-    /// the state already reads off means the deletion is still pending.
+    /// The toast of a failed mode B switch, once the state is read again. A
+    /// switch off that failed while the state reads off means the deletion is
+    /// still pending.
     fn mode_b_failure_key(&self, next: bool) -> &'static str {
         if next {
             "settings.telemetryEnableFailed"
@@ -475,7 +477,7 @@ impl AppModel {
         };
         panel.diagnostic = jobs.backend().support_diagnostic();
         panel.poll_hydrate();
-        panel.poll_telemetry();
+        panel.poll_telemetry(toasts, now);
         if panel.poll_calls(toasts, now) {
             panel.refresh_telemetry(jobs);
         }

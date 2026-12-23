@@ -20,7 +20,8 @@ mod queue;
 pub(crate) mod time;
 
 pub use client::{
-    export, forget, record_consent_choice, user_agent, ConsentChoice, Mode, TELEMETRY_URL,
+    export, forget, record_consent_choice, user_agent, ConsentChoice, ForgetOutcome, Mode,
+    TELEMETRY_URL,
 };
 pub use events::{
     code_from, error_code_for_kind, platform_code, sanitize_code, Event, TelemetryContext,
@@ -75,6 +76,7 @@ mod tests {
             mode_b_enabled: true,
             install_id: String::new(),
             pending_forget_install_ids: Vec::new(),
+            forget_not_found_at: Default::default(),
             anonymous_id: String::new(),
             onboarding_completed: true,
             first_run_reported: true,
@@ -92,6 +94,7 @@ mod tests {
             mode_b_enabled: true,
             install_id: "550e8400-e29b-41d4-a716-446655440000".into(),
             pending_forget_install_ids: Vec::new(),
+            forget_not_found_at: Default::default(),
             anonymous_id: "797f20fe-94de-4e89-98a2-ae3a3273ad1e".into(),
             onboarding_completed: true,
             first_run_reported: true,

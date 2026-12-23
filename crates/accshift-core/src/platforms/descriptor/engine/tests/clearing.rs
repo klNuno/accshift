@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// `path` read by another program that lets nobody delete it: a capture
+/// works, a deletion does not.
+#[cfg(windows)]
+pub(super) fn hold(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
 /// A session that cannot be deleted must not be taken for the new sign-in.
 #[cfg(windows)]
 #[test]
@@ -15,17 +28,7 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
     service.save_snapshot(&*ctx, "aaaa1111").unwrap();
     config_bridge::touch_account(&*ctx, "gog", "aaaa1111", 1).unwrap();
 
-    // Read by another program that lets nobody delete it: the capture works,
-    // the deletion does not.
-    let held = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 1;
-        fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(live.join("auth").join("nested").join("token.bin"))
-            .unwrap()
-    };
+    let held = hold(&live.join("auth").join("nested").join("token.bin"));
     config_bridge::set_current_account(&*ctx, "gog", "aaaa1111").unwrap();
     let result = service.begin_setup(ctx.clone(), Value::Null);
     drop(held);

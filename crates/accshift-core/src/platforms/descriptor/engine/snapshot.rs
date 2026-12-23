@@ -5,6 +5,10 @@ use super::state_item::StateItem;
 use super::*;
 use crate::platforms::descriptor::schema::{DirItem, FileItem};
 
+/// Where a test cuts a restore that has decrypted everything and has not said
+/// so in its journal yet.
+pub(super) const DECRYPTED: usize = usize::MAX;
+
 impl DescriptorService {
     /// Copies the live session into the account's snapshot, all of it or none:
     /// a capture that fails leaves the previous one whole, and nothing at all
@@ -30,7 +34,9 @@ impl DescriptorService {
                 }
             }
             Ok(())
-        })
+        })?;
+        self.end_doubt(app);
+        Ok(())
     }
 
     /// The account's snapshot directory, or the error naming the way out when
@@ -86,10 +92,15 @@ impl DescriptorService {
         let mut journal = RestoreJournal::new(
             &self.descriptor.id,
             account_id,
-            self.staging_paths(&runtime)?,
+            self.capture_target(app),
+            self.live_in_doubt(app),
+            self.staging_paths(app, &runtime)?,
+            StateItem::all(&runtime.profile.state)
+                .map(|item| Place::of(item, &runtime))
+                .collect::<Result<_, _>>()?,
         );
         self.write_journal(app, &journal)?;
-        let applied = self.apply_restore(app, &runtime, &cache_dir, &mut journal);
+        let applied = self.apply_restore(app, &runtime, &cache_dir, account_id, &mut journal);
         self.close_restore(app, journal, applied)
     }
 
@@ -99,19 +110,33 @@ impl DescriptorService {
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         cache_dir: &Path,
+        account_id: &str,
         journal: &mut RestoreJournal,
     ) -> Result<(), String> {
+        if runtime.profile.identity.current == CurrentSource::Config {
+            // From here the live state may be a mix of two accounts, which
+            // must not be captured into either.
+            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
+        }
         let mut steps = Vec::new();
         self.stage_restore(runtime, cache_dir, &mut steps)?;
+        self.reach_restore_step(DECRYPTED);
         journal.steps = steps.iter().map(Undo::of).collect::<Result<_, _>>()?;
+        for place in &mut journal.places {
+            steps.iter().try_for_each(|step| place.know_after(step))?;
+        }
         self.write_journal(app, journal)?;
         for (index, (step, undo)) in steps.iter().zip(&journal.steps).enumerate() {
             self.reach_restore_step(index);
             apply_restore_step(step, undo)?;
         }
-        journal.done = true;
-        self.write_journal(app, journal)?;
         self.reach_restore_step(steps.len());
+        self.record_live_account(app, Some(account_id))?;
+        self.reach_restore_step(steps.len() + 1);
+        let in_doubt = std::mem::take(&mut journal.in_doubt);
+        self.mark_done(app, journal)
+            .inspect_err(|_| journal.in_doubt = in_doubt)?;
+        self.reach_restore_step(steps.len() + 2);
         Ok(())
     }
 
@@ -119,6 +144,9 @@ impl DescriptorService {
     fn reach_restore_step(&self, _step: usize) {
         #[cfg(test)]
         {
+            if let Some(hook) = self.probes.at_restore_step.lock().unwrap().as_ref() {
+                hook(_step);
+            }
             let cut_at = *self.probes.power_cut_at.lock().unwrap();
             assert_ne!(cut_at, Some(_step), "power cut");
         }
@@ -315,7 +343,13 @@ impl DescriptorService {
         let cfg = config::load_config(app);
         let marker = self.current_from(&runtime, &cfg);
         if !reads_untracked_sessions(runtime.profile) {
-            return marker;
+            // A switch cut halfway may leave a session nobody vouches for. The
+            // launcher may still name it, which is enough for an account that
+            // has no capture to lose.
+            return marker.filter(|_| !self.live_in_doubt(app)).or_else(|| {
+                self.read_identity_in(&runtime)
+                    .filter(|id| self.require_snapshot(app, &runtime, id).is_err())
+            });
         }
         let Some(live) = self.live_identity(&runtime, &cfg) else {
             return marker;
@@ -358,11 +392,13 @@ impl DescriptorService {
 }
 
 /// Encrypts one live item into `dest`. `false` when the machine has none.
+/// An empty session file or folder is none: encrypted, nothing would tell.
 fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Result<bool, String> {
+    let empty = |live: &Path| item.snapshot_marker() && !path_has_content(live, true);
     match item {
         StateItem::File(file) => {
             let live = runtime.spec_path(&file.live)?;
-            if !live.is_file() {
+            if !live.is_file() || empty(&live) {
                 return Ok(false);
             }
             snapshot_crypto::encrypted_copy_file(&live, dest)?;
@@ -375,7 +411,7 @@ fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Resu
         }
         StateItem::Dir(dir) => {
             let live = runtime.spec_path(&dir.live)?;
-            if !live.is_dir() {
+            if !live.is_dir() || empty(&live) {
                 return Ok(false);
             }
             let ignored: Vec<&str> = dir.ignored_names.iter().map(String::as_str).collect();

@@ -362,9 +362,14 @@ impl Host {
 
     /// Stops answering second launches. The close sequence calls it before
     /// the app's jobs drain, so a launch during a slow shutdown starts a new
-    /// app instead of being handed to this one.
-    pub fn release_single_instance(&mut self) {
-        self.single = None;
+    /// app instead of being handed to this one. Returns the arguments of the
+    /// last launch handed over that no frame took.
+    pub fn release_single_instance(&mut self) -> Option<Vec<String>> {
+        let single = self.single.take()?;
+        single.releaser()();
+        std::iter::from_fn(|| single.try_recv())
+            .last()
+            .map(|second| second.args.into_iter().skip(1).collect())
     }
 
     pub fn focuses_on_show(&self) -> bool {

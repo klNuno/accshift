@@ -4,16 +4,44 @@ use super::{macos_socket_path, Notify, PlatformLaunch};
 use std::io::{BufWriter, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
 
-/// The socket. Dropping it removes the file. The accept thread is left
-/// blocked.
+/// How long a release waits for the launches already in line. They only have
+/// to be read: a longer wait means one of them hangs.
+const SERVE_WAIT: Duration = Duration::from_secs(1);
+
+/// The socket. Dropping it frees the name, then lets the thread serve the
+/// launches already in line: a second launch exits once its arguments are in
+/// the socket, whether the thread has read them or not.
 pub struct Guard {
     socket: PathBuf,
+    thread: Option<AcceptThread>,
+}
+
+struct AcceptThread {
+    closing: Arc<AtomicBool>,
+    /// Disconnects when the thread ends.
+    ended: Receiver<()>,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket);
+        // Renamed first: no launch finds the name any more, so the empty
+        // connection below comes last.
+        let closing = self.socket.with_extension("closing");
+        if std::fs::rename(&self.socket, &closing).is_err() {
+            return;
+        }
+        if let Some(thread) = &self.thread {
+            thread.closing.store(true, Ordering::SeqCst);
+            if UnixStream::connect(&closing).is_ok() {
+                let _ = thread.ended.recv_timeout(SERVE_WAIT);
+            }
+        }
+        let _ = std::fs::remove_file(&closing);
     }
 }
 
@@ -30,8 +58,8 @@ pub(super) fn acquire(
         Err(error) => match error.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
                 let _ = std::fs::remove_file(&socket);
-                listen_for_other_instances(socket.clone(), notify);
-                PlatformLaunch::Primary(Guard { socket })
+                let thread = listen_for_other_instances(&socket, notify);
+                PlatformLaunch::Primary(Guard { socket, thread })
             }
             _ => PlatformLaunch::Alone(None),
         },
@@ -52,21 +80,29 @@ fn notify_singleton(socket: &Path, args: &[String], cwd: &str) -> std::io::Resul
 /// The socket is bound before `acquire` returns, so
 /// a launch right after this one reaches it; only the accepts run on the
 /// thread.
-fn listen_for_other_instances(socket: PathBuf, notify: Notify) {
-    let Ok(listener) = UnixListener::bind(socket) else {
-        return;
-    };
-    let _ = std::thread::Builder::new()
+fn listen_for_other_instances(socket: &Path, notify: Notify) -> Option<AcceptThread> {
+    let listener = UnixListener::bind(socket).ok()?;
+    let closing = Arc::new(AtomicBool::new(false));
+    let last = Arc::clone(&closing);
+    let (ends, ended) = channel::<()>();
+    std::thread::Builder::new()
         .name("accshift-single-instance".into())
         .spawn(move || {
+            let _ends = ends;
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut text = String::new();
-                if stream.read_to_string(&mut text).is_ok() {
+                let read = stream.read_to_string(&mut text);
+                if text.is_empty() && last.load(Ordering::SeqCst) {
+                    return;
+                }
+                if read.is_ok() {
                     let (cwd, args) = text.split_once("\0\0").unwrap_or_default();
                     let args: Vec<String> = args.split('\0').map(String::from).collect();
                     notify.deliver(args, cwd.to_string());
                 }
             }
-        });
+        })
+        .ok()?;
+    Some(AcceptThread { closing, ended })
 }

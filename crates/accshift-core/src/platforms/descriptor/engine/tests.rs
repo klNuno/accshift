@@ -8,6 +8,8 @@ mod captures;
 mod clearing;
 mod closing;
 mod interrupted;
+mod journal_writes;
+mod used_after_a_cut;
 
 struct TempCtx {
     root: PathBuf,
@@ -1000,7 +1002,7 @@ fn a_rewritten_log_that_grew_past_the_offset_is_scanned_whole() {
     write_log(&live, UUID_ONE, Duration::ZERO);
     let log = live.join("logs").join("launcher_log.txt");
 
-    service.record_switch(&ctx, UUID_TWO);
+    service.record_switch(&ctx, UUID_TWO).unwrap();
     let record =
         config_bridge::last_switch_in(&crate::config::load_config(&ctx), "ubisoft").unwrap();
     let offset = record.log_len.unwrap();

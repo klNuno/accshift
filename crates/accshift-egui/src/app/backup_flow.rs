@@ -576,21 +576,26 @@ impl AppModel {
     /// store, descriptor or theme write and no refresh is running before
     /// the export or restore job starts.
     fn drain_boundary(&mut self) {
-        if !matches!(self.backup.stage, Stage::Draining { .. }) {
+        let Stage::Draining { failed, .. } = &self.backup.stage else {
             return;
-        }
+        };
+        // A write that failed cancels the backup and stays owed to disk:
+        // handed out again here, it would hold the boundary up.
+        let cancelled = failed.is_some();
         let Some(b) = self.booted.as_mut() else {
             return;
         };
-        for save in b.stores.take_all_saves() {
-            let store_id = save.store_id;
-            let pending = self
-                .jobs
-                .run(move |backend| backend.save_client_storage_store(store_id, &save.value));
-            self.saves.push((store_id, pending));
+        if !cancelled {
+            for save in b.stores.take_all_saves() {
+                let store_id = save.store_id;
+                let pending = self
+                    .jobs
+                    .run(move |backend| backend.save_client_storage_store(store_id, &save.value));
+                self.saves.push((store_id, pending));
+            }
         }
         if !self.saves.is_empty()
-            || b.stores.storage().has_unsaved()
+            || (!cancelled && b.stores.storage().has_unsaved())
             || self.external_refresh.running()
             || self.backup.gate.running()
         {

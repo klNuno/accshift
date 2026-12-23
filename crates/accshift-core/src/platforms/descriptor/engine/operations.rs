@@ -62,7 +62,7 @@ impl DescriptorService {
         if close_first {
             // This client holds its session in memory and writes it out as it
             // exits, so capturing it while it runs would store nothing.
-            self.quit_and_wait(app, closed)?;
+            self.quit_and_wait(closed)?;
         }
         self.settle_before(app, closed)?;
 
@@ -71,29 +71,13 @@ impl DescriptorService {
         self.capture_current_account(app)?;
 
         if !close_first {
-            self.quit_and_wait(app, closed)?;
-        }
-
-        let uses_config_marker = self
-            .profile()
-            .map(|p| p.identity.current == CurrentSource::Config)
-            .unwrap_or(false);
-        if uses_config_marker {
-            // Clear the marker before touching live files: a restore that
-            // fails midway leaves a mix of two accounts, which must not be
-            // captured into either snapshot on a later switch.
-            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
+            self.quit_and_wait(closed)?;
         }
 
         self.restore_snapshot(app, account_id)?;
         self.clear_caches(app);
         self.clear_cache_leftovers(app);
-        config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())?;
-        if uses_config_marker {
-            config_bridge::set_current_account(app, &self.descriptor.id, account_id)?;
-        }
-        self.record_switch(app, account_id);
-        Ok(())
+        config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
     }
 
     /// Starts the launcher again after an operation closed it and then
@@ -162,7 +146,7 @@ impl DescriptorService {
         let was_running = self.is_running();
         let close_first = self.closes_before_capture();
         if close_first {
-            self.quit_and_wait(app, closed)?;
+            self.quit_and_wait(closed)?;
         }
         self.settle_before(app, closed)?;
 
@@ -206,7 +190,7 @@ impl DescriptorService {
         self.capture_current_account(app)?;
 
         if !close_first {
-            self.quit_and_wait(app, closed)?;
+            self.quit_and_wait(closed)?;
         }
 
         let setup_id = format!("{}-setup-{}", self.descriptor.id, Uuid::new_v4());
@@ -215,6 +199,7 @@ impl DescriptorService {
             SetupJob {
                 known_account_ids: known,
                 started_at: now_unix_ms(),
+                closing: false,
             },
         )?;
 
@@ -230,6 +215,7 @@ impl DescriptorService {
         }
         self.clear_for_sign_in(app)
             .inspect_err(|_| self.jobs.remove(&setup_id))?;
+        self.end_doubt(app);
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }
 
@@ -350,11 +336,14 @@ impl DescriptorService {
             started_at: Some(job.started_at),
         };
 
-        let triggered = !setup.trigger.is_empty()
-            && setup
-                .trigger
-                .iter()
-                .all(|condition| self.condition_holds(&runtime, condition, input));
+        // A signed-in user may take longer to close the launcher than the
+        // trigger holds.
+        let triggered = job.closing
+            || !setup.trigger.is_empty()
+                && setup
+                    .trigger
+                    .iter()
+                    .all(|condition| self.condition_holds(&runtime, condition, input));
 
         if !triggered {
             let status = if self.is_running() {
@@ -369,12 +358,30 @@ impl DescriptorService {
         // launcher may still hold the session in memory, so it is closed
         // and the conditions re-checked before anything is captured.
         let source = format!("{}.get_setup_status", self.descriptor.id);
-        let mut closed = false;
-        if let Err(error) = self.quit_and_wait(app, &mut closed) {
-            if closed {
-                self.relaunch_after_failure(app, &source);
-            }
-            return Err(error);
+        let still_open = match self.quit_and_wait(&mut false) {
+            Ok(()) => None,
+            Err(error) if launcher_still_running(&error).is_some() => Some(error),
+            Err(error) => return Err(error),
+        };
+        if job.closing != still_open.is_some() {
+            let closing = still_open.is_some();
+            self.jobs.insert(
+                setup_id.to_string(),
+                SetupJob {
+                    closing,
+                    ..job.clone()
+                },
+            )?;
+        }
+        if let Some(error) = still_open {
+            // Nothing is started again: the message asks to close what is left.
+            return Ok(make_setup_status(
+                setup_id,
+                "waiting_for_login",
+                "",
+                "",
+                error,
+            ));
         }
         // Every way back to waiting starts the launcher again: the user
         // cannot finish signing in with it closed.
@@ -470,7 +477,21 @@ impl DescriptorService {
 
     pub(super) fn forget(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
         let account_id = self.validate_account_id(account_id)?;
+        // The live session names the real id. Only the capture links it to an
+        // opaque one, and the capture is about to go.
+        let real_id = is_minted_id(&account_id)
+            .then(|| self.captured_identity(app, &self.runtime(app).ok()?, &account_id))
+            .flatten()
+            .filter(|id| self.id_is_valid(id));
         config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
+        if let Some(real_id) = real_id {
+            let listed = config_bridge::accounts(app, &self.descriptor.id)
+                .iter()
+                .any(|account| self.normalise_id(&account.account_id) == real_id);
+            if self.remembers_forgotten() && !listed {
+                config_bridge::block_account(app, &self.descriptor.id, &real_id)?;
+            }
+        }
         if self.remembers_forgotten() {
             // The account is still on disk, so without this the next listing
             // or capture finds it again and forgetting appears not to work.

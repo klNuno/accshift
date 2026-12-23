@@ -8,7 +8,9 @@ use crate::error::AppError;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System};
+use sysinfo::{
+    Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System, UpdateKind,
+};
 
 const POLL_INTERVAL_MS: u64 = 100;
 
@@ -35,8 +37,13 @@ fn with_refreshed_system<R>(f: impl FnOnce(&System) -> R) -> R {
     // with the bare process enumeration. The default refresh kind would also
     // collect cpu / memory / disk usage / exe for every process on the box,
     // pure waste on a path polled every 100ms during switches and every few
-    // seconds by the streamer-mode watcher.
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    // seconds by the streamer-mode watcher. The uid `is_own` compares is read
+    // once per process.
+    let mut kind = ProcessRefreshKind::nothing();
+    if cfg!(unix) {
+        kind = kind.with_user(UpdateKind::OnlyIfNotSet);
+    }
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     f(&system)
 }
 
@@ -69,6 +76,35 @@ fn is_live(process: &sysinfo::Process) -> bool {
         process.status(),
         sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
     )
+}
+
+/// Whether a process runs in the current user's own session. Another user's
+/// launcher holds another user's files, and nobody here can close it. That is
+/// also how a Windows service is left alone: services have a session of their
+/// own.
+fn is_own(system: &System, process: &sysinfo::Process) -> bool {
+    let own = system.process(Pid::from_u32(std::process::id()));
+    #[cfg(windows)]
+    return same_owner(
+        process.session_id(),
+        user_session(own.and_then(sysinfo::Process::session_id)),
+    );
+    #[cfg(not(windows))]
+    return same_owner(process.user_id(), own.and_then(sysinfo::Process::user_id));
+}
+
+/// The session to compare with. A service has no desktop, nor has what one
+/// starts, a shell over ssh for one: from there every process counts.
+#[cfg(any(windows, test))]
+fn user_session(own: Option<Pid>) -> Option<Pid> {
+    own.filter(|session| session.as_u32() != 0)
+}
+
+/// A process that does not say belongs to the system or to another user: the
+/// OS always answers for the current user's own, elevated or not. When it does
+/// not answer for this very process, there is nothing to compare with.
+fn same_owner<T: PartialEq>(theirs: Option<T>, own: Option<T>) -> bool {
+    own.is_none() || theirs == own
 }
 
 /// Holds the lowercased "`<target>` (" prefix used to match CEF helper
@@ -302,60 +338,48 @@ pub fn kill_processes(process_names: &[&str]) {
     }
 }
 
-/// A process that outlived [`quit_processes_and_wait`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StuckProcess {
-    pub name: String,
-    /// Started by the Windows service manager. An ordinary user cannot end
-    /// one, whatever the launcher they are trying to close.
-    pub service: bool,
+/// Whether any of `process_names` runs in the current user's own session.
+pub fn own_process_running(process_names: &[&str]) -> bool {
+    let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
+    !own_live_matches(&matchers).is_empty()
 }
 
 /// Shut a client down before touching its files: kill every process in
 /// `process_names`, wait up to `timeout_ms` for them to actually exit, then
 /// sleep `settle` so exit-time flushes (config files, leveldb, ...) land on
-/// disk. Returns what is still alive. No-op when none of the processes is
-/// running.
-///
-/// A service that refuses the kill is reported without waiting for it.
+/// disk. Returns the names of what is still alive. No-op when none of the
+/// processes is running. Only the current user's own session counts.
 pub fn quit_processes_and_wait(
     process_names: &[&str],
     timeout_ms: u32,
     settle: Duration,
-) -> Vec<StuckProcess> {
+) -> Vec<String> {
     let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     let mut closed_any = false;
     // Scanned again after each round: a helper may start another one while
     // the client goes down.
     let stuck = loop {
-        let mut watched: Vec<Pid> = Vec::new();
-        let found = with_refreshed_system(|system| {
-            let mut found = Vec::new();
-            for process in system.processes().values() {
-                if !is_live(process) || !matchers.iter().any(|m| m.matches(process)) {
-                    continue;
-                }
-                let service = is_windows_service(system, process);
-                if kill_live_process(process) || !service {
-                    watched.push(process.pid());
-                }
-                found.push(StuckProcess {
-                    name: process.name().to_string_lossy().into_owned(),
-                    service,
-                });
-            }
-            found
+        let watched: Vec<Pid> = with_refreshed_system(|system| {
+            system
+                .processes()
+                .values()
+                .filter(|p| is_own_match(system, p, &matchers))
+                .map(|p| {
+                    kill_live_process(p);
+                    p.pid()
+                })
+                .collect()
         });
         if watched.is_empty() {
-            break found;
+            break Vec::new();
         }
         closed_any = true;
         while pids_alive(&watched) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
         }
         if Instant::now() >= deadline {
-            break live_matches(&matchers);
+            break own_live_matches(&matchers);
         }
     };
     if closed_any && !settle.is_zero() {
@@ -364,34 +388,20 @@ pub fn quit_processes_and_wait(
     stuck
 }
 
-/// Every live process one of `matchers` names.
-fn live_matches(matchers: &[NameMatcher]) -> Vec<StuckProcess> {
+fn is_own_match(system: &System, process: &sysinfo::Process, matchers: &[NameMatcher]) -> bool {
+    is_live(process) && matchers.iter().any(|m| m.matches(process)) && is_own(system, process)
+}
+
+/// The name of every live process of this session one of `matchers` names.
+fn own_live_matches(matchers: &[NameMatcher]) -> Vec<String> {
     with_refreshed_system(|system| {
         system
             .processes()
             .values()
-            .filter(|p| is_live(p) && matchers.iter().any(|m| m.matches(p)))
-            .map(|p| StuckProcess {
-                name: p.name().to_string_lossy().into_owned(),
-                service: is_windows_service(system, p),
-            })
+            .filter(|p| is_own_match(system, p, matchers))
+            .map(|p| p.name().to_string_lossy().into_owned())
             .collect()
     })
-}
-
-/// True for a direct child of `services.exe`: the service manager starts every
-/// Windows service itself, and nothing else.
-fn is_windows_service(system: &System, process: &sysinfo::Process) -> bool {
-    cfg!(windows)
-        && process
-            .parent()
-            .and_then(|parent| system.process(parent))
-            .is_some_and(|parent| {
-                parent
-                    .name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("services.exe")
-            })
 }
 
 /// A pid is gone once it drops out of the table or stops being live
@@ -485,25 +495,39 @@ mod tests {
         let _ = std::fs::remove_file(&exe);
     }
 
-    // A pid whose parent is the service manager is a service; this test is
-    // not one.
+    // `services.exe` only runs in the session of the system.
     #[cfg(windows)]
     #[test]
-    fn a_service_is_told_from_an_ordinary_process() {
-        super::with_refreshed_system(|system| {
-            let find = |name: &str| {
-                system
-                    .processes()
-                    .values()
-                    .find(|p| p.name().to_string_lossy().eq_ignore_ascii_case(name))
-            };
-            let service = find("svchost.exe").expect("Windows runs svchost");
-            assert!(super::is_windows_service(system, service));
-            let own = system
-                .process(sysinfo::Pid::from_u32(std::process::id()))
-                .unwrap();
-            assert!(!super::is_windows_service(system, own));
-        });
+    fn a_process_of_another_session_does_not_count() {
+        let me = super::Pid::from_u32(std::process::id());
+        let session = super::with_refreshed_system(|system| system.process(me)?.session_id());
+        if super::user_session(session).is_none() {
+            // Run by a service: every session counts.
+            return;
+        }
+        let found = super::own_live_matches(&[super::NameMatcher::new("services.exe")]);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(super::is_process_running("services.exe"));
+    }
+
+    #[test]
+    fn only_the_same_session_is_ours() {
+        use super::same_owner;
+        assert!(same_owner(Some(1), Some(1)));
+        assert!(!same_owner(Some(2), Some(1)));
+        // Refused by the OS: the system's, or another user's.
+        assert!(!same_owner(None, Some(1)));
+        assert!(same_owner::<u32>(Some(2), None));
+    }
+
+    // Regression: a CLI run over ssh did not see the launcher open on the
+    // desktop, and wrote session files under it.
+    #[test]
+    fn from_the_session_of_the_services_every_process_counts() {
+        use super::{same_owner, user_session, Pid};
+        let desktop = Some(Pid::from_u32(1));
+        assert!(same_owner(desktop, user_session(Some(Pid::from_u32(0)))));
+        assert!(!same_owner(desktop, user_session(Some(Pid::from_u32(2)))));
     }
 
     // Regression: a Linux profile naming a process longer than 15 bytes

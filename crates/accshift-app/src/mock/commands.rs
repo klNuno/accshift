@@ -297,7 +297,7 @@ impl Backend for MockBackend {
         from_steam_id: &str,
         to_steam_id: &str,
         app_id: &str,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<GameSettingsCopy> {
         self.call(
             "steam_copy_game_settings",
             json!({ "fromSteamId": from_steam_id, "toSteamId": to_steam_id, "appId": app_id }),
