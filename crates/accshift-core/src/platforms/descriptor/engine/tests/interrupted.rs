@@ -113,6 +113,49 @@ fn the_next_switch_undoes_a_restore_cut_halfway_before_it_captures() {
     }
 }
 
+/// The same launcher, whose add clears the three items and goes around a cache.
+fn clearing_service(live: &Path) -> DescriptorService {
+    let mut descriptor = service(live).descriptor;
+    for profile in descriptor.os.values_mut() {
+        profile.state.registry_values[0].clear_on_setup = true;
+        profile.state.directories[0].ignored_names = vec!["Cache".to_string()];
+    }
+    DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+}
+
+/// Before each of the three steps of an add, then before it is marked done.
+#[test]
+fn an_add_cut_halfway_gives_the_session_back_to_the_next_operation() {
+    let _config = config_guard();
+    for step in 0..=4 {
+        let _registry = reg::fake::install();
+        let root = scratch("cut-add");
+        let live = root.join("live");
+        let ctx = TempCtx { root: root.clone() };
+        let service = clearing_service(&live);
+        sign_in(&live, "bbbb");
+        service.save_snapshot(&ctx, "bbbb").unwrap();
+        sign_in(&live, "aaaa");
+        config_bridge::touch_account(&ctx, "gog", "aaaa", 1).unwrap();
+        fs::create_dir_all(live.join("auth/Cache")).unwrap();
+        fs::write(live.join("auth/Cache/data_0"), "pictures").unwrap();
+
+        *service.probes.power_cut_at.lock().unwrap() = Some(step);
+        let add = std::panic::AssertUnwindSafe(|| begin(&service, &ctx).map(drop));
+        assert!(std::panic::catch_unwind(add).is_err(), "not cut at {step}");
+        *service.probes.power_cut_at.lock().unwrap() = None;
+        assert_eq!(service.current_account_id(&ctx), None, "step {step}");
+        // What was signed in is told from the capture the add made of it.
+        service.delete_snapshot(&ctx, "aaaa");
+
+        service.switch(&ctx, "bbbb").unwrap();
+        assert_eq!(live_owners(&live), ["bbbb", "bbbb", "bbbb"], "step {step}");
+        assert_eq!(leftovers(&live), Vec::<String>::new(), "step {step}");
+        service.switch(&ctx, "aaaa").unwrap();
+        assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"], "step {step}");
+    }
+}
+
 #[test]
 fn a_generation_that_has_no_folder_here_does_not_hold_the_undo_back() {
     let _config = config_guard();

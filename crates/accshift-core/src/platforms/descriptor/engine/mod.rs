@@ -102,6 +102,17 @@ enum Capture {
     Previous,
 }
 
+/// What a restore leaves as the live session.
+#[derive(Clone, Copy)]
+enum Live<'a> {
+    /// The one this capture holds.
+    Of(&'a Path),
+    /// None: an account is about to be added.
+    Nobody,
+    /// The one there is, which the restore does not concern.
+    Untouched,
+}
+
 /// Where the first half of a setup flow left off.
 enum BeginOutcome {
     /// The signed-in session was adopted: nothing left to do.

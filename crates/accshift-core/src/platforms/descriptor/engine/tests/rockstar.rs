@@ -166,6 +166,33 @@ fn a_sign_in_that_is_not_written_yet_is_waited_for() {
     assert_eq!(poll(), "ready");
 }
 
+/// An add that stopped on one item used to leave the others deleted.
+#[test]
+fn a_session_that_cannot_all_go_is_whole_again_after_the_add() {
+    let rockstar = machine("rockstar-held").with_two_accounts();
+    let sign_in = rockstar.profiles().join("F0E1D2C3/profile.dat");
+    fs::write(rockstar.browser("Cookies-journal"), "half a write").unwrap();
+    for held in [rockstar.browser("Cookies"), sign_in.clone()] {
+        let lock = super::clearing::hold(&held);
+        let begin = rockstar
+            .service
+            .begin_setup(rockstar.ctx.clone(), Value::Null);
+        drop(lock);
+        begin.unwrap_err();
+        assert_eq!(rockstar.folders(), [TWO], "{} held", held.display());
+        assert!(sign_in.is_file(), "{} held", held.display());
+        assert_eq!(rockstar.cookies().as_deref(), Some(TWO));
+        assert_eq!(rockstar.current().as_deref(), Some(TWO));
+        let mut left: Vec<_> = fs::read_dir(rockstar.browser("")).unwrap().collect();
+        left.extend(fs::read_dir(rockstar.profiles().parent().unwrap()).unwrap());
+        assert_eq!(left.len(), 3, "a copy was left: {left:?}");
+    }
+    for id in [ONE, TWO] {
+        rockstar.service.switch(&*rockstar.ctx, id).unwrap();
+        assert_eq!(rockstar.cookies().as_deref(), Some(id));
+    }
+}
+
 /// A sign-out in the launcher ends the copies kept here, so nothing may ask for
 /// one.
 #[test]

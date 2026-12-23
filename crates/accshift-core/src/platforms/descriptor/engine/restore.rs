@@ -240,7 +240,13 @@ pub(super) fn apply_restore_step(step: &RestoreStep, undo: &Undo) -> Result<(), 
         RestoreStep::Value { item, data } => data.write(item.root, &item.key, &item.value),
         RestoreStep::RemoveValue { item } => {
             reg::delete(item.root, &item.key, &item.value);
-            Ok(())
+            match reg::read_raw(item.root, &item.key, &item.value) {
+                Some(_) => Err(format!(
+                    "Could not remove {}",
+                    reg::display(item.root, &item.key, &item.value)
+                )),
+                None => Ok(()),
+            }
         }
         RestoreStep::Credential { target, credential } => cred::write(target, credential),
         RestoreStep::RemoveCredential { target } => cred::delete(target),
@@ -316,11 +322,14 @@ fn move_aside(live: &Path, backup: Option<&Path>) -> Result<(), String> {
     let Some(backup) = backup else {
         return Ok(());
     };
-    if fs::rename(live, backup).is_ok() {
-        return Ok(());
-    }
-    if live.is_dir() {
-        return Err(format!("Could not move {} aside", live.display()));
+    match fs::rename(live, backup) {
+        // It went with the folder around it, another item of the session.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if live.is_dir() => {
+            return Err(format!("Could not remove {}: {e}", live.display()));
+        }
+        Err(_) => {}
+        Ok(()) => return Ok(()),
     }
     // A file that refuses a rename may still be copied and removed. The copy
     // appears whole or not at all: an undo trusts any copy it finds.

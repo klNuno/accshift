@@ -306,14 +306,10 @@ impl DescriptorService {
             },
         )?;
 
-        // Nobody is signed in until the flow completes. Said before anything is
-        // cleared: a clear that stops midway leaves part of a session, which a
-        // later switch must not capture over the whole one.
-        self.record_live_account(app, None)
-            .and_then(|()| self.clear_live_state(&runtime))
+        // Nobody is signed in until the flow completes.
+        self.clear_live_state(app, &runtime)
             .inspect_err(|_| self.jobs.remove(&setup_id))?;
         self.clear_cache_leftovers(app);
-        self.end_doubt(app);
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }
 

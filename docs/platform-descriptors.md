@@ -238,8 +238,8 @@ nothing counts as missing. The flags that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
-- `clearOnSetup`: deleted when a setup flow clears the live session. When it cannot
-  be, the setup stops there and adds nothing.
+- `clearOnSetup`: deleted when a setup flow clears the live session. When one of
+  the items cannot be, the others are put back and nothing is added.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
   truncated in place on Windows.
 - `clearSnapshotWhenSourceMissing` (default true), on every kind of item: drops a stale snapshot when the live source is gone at
@@ -249,9 +249,9 @@ nothing counts as missing. The flags that matter:
   only copy the user has.
 
 A capture replaces the account's whole snapshot or nothing: when one item cannot
-be read, the earlier snapshot stays as it was. A restore is undone when one of its
-steps fails, and at the next start or the next operation when accshift itself was
-stopped halfway. If the launcher wrote any item of the state in between, nothing is
+be read, the earlier snapshot stays as it was. A restore, or the clearing before an
+add, is undone when one of its steps fails, and at the next start or the next
+operation when accshift itself was stopped halfway. If the launcher wrote any item of the state in between, nothing is
 undone: the live session stays as it is, no account is shown as signed in, and no
 snapshot already stored is replaced by it.
 

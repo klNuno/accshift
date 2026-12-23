@@ -4,9 +4,9 @@ use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
 
-/// One restore in progress. The file exists from before the first write until
-/// the live state is whole, its account recorded and every copy deleted,
-/// whichever way it ended.
+/// One restore in progress, or the clearing before an add, for the account `""`.
+/// The file exists from before the first write until the live state is whole, its
+/// account recorded and every copy deleted, whichever way it ended.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RestoreJournal {
@@ -457,7 +457,7 @@ impl DescriptorService {
         let failures = self.settle(app, journal, true);
         if !failures.is_empty() {
             return Err(format!(
-                "Could not undo an interrupted switch: {}",
+                "Could not undo an interrupted switch or add: {}",
                 failures.join("; ")
             ));
         }
