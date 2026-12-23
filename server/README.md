@@ -71,14 +71,21 @@ The app could POST to PostHog itself. It does not, for four reasons:
 
 - Mode A keeps a random UUID locally and creates no PostHog person profile
   (`$process_person_profile: false`). Usage events use a hash that rotates
-  daily and are therefore unlinkable across days. The single exception is the
+  daily, so no identifier links them across days. The single exception is the
   `ping` event, which uses a stable purpose-bound HMAC of the local UUID,
   because unique-installation counts are impossible with an identifier that
   changes every night.
+
+  A ping leaves in the same batch as the usage events of its launch, so it is
+  stripped of what they would have in common: it is dated to the UTC day,
+  carries no `os_version` and no `locale`, and gets a random event id instead of
+  the time-ordered one PostHog would mint. It keeps the country, the OS, the
+  architecture (one per OS in the released builds) and the app version. See
+  "Limits" for what this does not cover.
 - Mode B uses the `install_id` as the PostHog distinct id. That is what makes
   retention metrics, cohorts and per-installation deletion possible, and it is
   why it is a separate opt-in.
-- Country is stored as an event property.
+- Country is stored as an event property, and in Mode B on the person too.
 - Every property is validated in `buildBatch` before it is forwarded, and any
   property not written there cannot reach PostHog at all. Codes must match
   `[a-z0-9_]{1,40}`, platform ids `[a-z0-9_-]{1,32}`, versions
@@ -220,7 +227,16 @@ rather than the production one, since `wrangler dev` writes real events.
   "already gone", and the public privacy documentation says so.
 - That job only sweeps events captured **before** the request. The app closes
   its queue before calling `/forget`, so the residual window is a batch already
-  on the wire, but it is not zero. A second `/forget` clears any residue.
+  on the wire, but it is not zero.
+- `/forget` finds the events through the PostHog person. Right after a first
+  batch the person may not exist yet: the answer is then `deleted: false` with
+  `reason: "not_found"`, and nothing was deleted. The same call made later finds
+  the person and clears it.
+- Mode A is hard to link across days, not impossible. PostHog dates the arrival
+  of every event on its side, and this Worker has no say in that. Someone with
+  access to the project can still compare the arrival of a ping with the usage
+  events received at the same moment, and the fewer installations share a
+  country, an OS and a version, the better the guess.
 - `/export` covers Mode B only. Mode A events carry no `install_id` and cannot
   be attributed to an installation, which is the entire point of that mode.
 - `/export` is capped at 10000 events per installation.
