@@ -460,6 +460,7 @@
   "riot.leagueInChampSelect": "League of Legends está en selección de campeones, así que no se cambió nada. Termina o sal de la selección de campeones y vuelve a intentarlo.",
   "riot.leagueGameActive": "Hay una partida de League of Legends en curso, así que no se cambió nada. Termina o sal de la partida y vuelve a intentarlo.",
   "riot.capturedSession": "Sesión capturada para {profile}",
+  "riot.captureSignInFirst": "No se guardó nada: primero inicia sesión con {profile}, con 'Mantener la sesión iniciada' marcado.",
   "riot.setupPendingLabel": "Cuenta de Riot",
   "riot.setupWaitingForClient": "Esperando al Riot Client...",
   "riot.setupWaitingForLogin": "Inicia sesión en la cuenta de Riot que quieres añadir.",

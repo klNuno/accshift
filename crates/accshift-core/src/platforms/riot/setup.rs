@@ -448,8 +448,8 @@ pub(super) fn get_profile_setup_status_internal(
         .as_ref()
         .map(read_riot_login_state)
         .unwrap_or(RiotLoginState::SIGNED_OUT);
-    let settings =
-        riot_settings_state(resolve_riot_install_dir(app_handle).as_deref()).unwrap_or_default();
+    let install_dir = resolve_riot_install_dir(app_handle);
+    let settings = riot_settings_state(install_dir.as_deref()).unwrap_or_default();
     let settings_ready = settings.has_tokens;
     let persisted = setup_login_persisted(&login_state, settings);
     let can_capture = setup_can_capture(&login_state, settings);
@@ -512,8 +512,14 @@ pub(super) fn get_profile_setup_status_internal(
     // A client that survived the quit still holds the rotated tokens in
     // memory: capturing now would save a session the server already dropped.
     if let Err(error) = graceful_riot_quit_checked().and_then(|()| {
-        capture_profile_into_snapshot(app_handle, cfg, profile_id, identity.as_ref())
-            .map_err(CloseError::AfterClose)
+        capture_profile_into_snapshot(
+            app_handle,
+            cfg,
+            profile_id,
+            install_dir.as_deref(),
+            identity.as_ref(),
+        )
+        .map_err(CloseError::AfterClose)
     }) {
         return Err(undo_failed_setup_capture(
             app_handle,
@@ -830,31 +836,46 @@ pub fn reconnect_profile(app: AppCtx, profile_id: &str) -> Result<(), String> {
     let access =
         read_riot_local_api_access().map_err(|_| crate::platforms::RECONNECT_UNVERIFIED)?;
     let login = read_riot_login_state(&access);
-    let settings =
-        riot_settings_state(resolve_riot_install_dir(&app).as_deref()).unwrap_or_default();
+    let install_dir = resolve_riot_install_dir(&app);
+    let settings = riot_settings_state(install_dir.as_deref()).unwrap_or_default();
     let live = detect_live_identity_with_access(&access).ok();
     let identity = verified_reconnect(profile, live.as_ref())?;
     if !setup_can_capture(&login, settings) {
         return Err(crate::platforms::RIOT_SETUP_NOT_PERSISTED.into());
     }
     crate::platforms::session_marks::supersede_watch(&app, "riot");
-    capture_profile_into_snapshot(&app, &mut cfg, &id, Some(identity))
+    capture_profile_into_snapshot(&app, &mut cfg, &id, install_dir.as_deref(), Some(identity))
 }
 
 pub fn capture_profile(app_handle: AppCtx, profile_id: String) -> Result<(), String> {
     let profile_id = normalize_profile_id(&profile_id)?;
-    crate::platforms::session_marks::supersede_watch(&app_handle, "riot");
-    let live_identity = detect_live_identity().ok();
-    let mut cfg = config::load_config(&app_handle);
-    let Some(profile) = find_profile(&cfg, &profile_id) else {
+    capture_signed_in_session(
+        &app_handle,
+        &profile_id,
+        resolve_riot_install_dir(&app_handle).as_deref(),
+        detect_live_identity().ok().as_ref(),
+    )
+}
+
+/// The capture behind [`capture_profile`]. A refusal comes before anything is
+/// touched: the saved session, the profile's mark and a running session watch
+/// stay as they were.
+pub(super) fn capture_signed_in_session(
+    app_handle: &dyn AppContext,
+    profile_id: &str,
+    install_dir: Option<&Path>,
+    live_identity: Option<&RiotDetectedIdentity>,
+) -> Result<(), String> {
+    let cfg = config::load_config(app_handle);
+    let Some(profile) = find_profile(&cfg, profile_id) else {
         return Err("Riot profile not found".into());
     };
-    if check_live_identity(profile, live_identity.as_ref()) == IdentityCheck::Mismatch {
+    if check_live_identity(profile, live_identity) == IdentityCheck::Mismatch {
         log_platform_info(
-            &app_handle,
+            app_handle,
             "riot.capture_profile",
             "Refused a capture: the signed-in Riot account is not this profile's",
-            format!("profile={}", crate::platforms::redact_id(&profile_id)),
+            format!("profile={}", crate::platforms::redact_id(profile_id)),
         );
         return Err("The Riot Client is signed in to a different account than this profile. Sign in to this profile's account, then capture again.".into());
     }
@@ -862,24 +883,32 @@ pub fn capture_profile(app_handle: AppCtx, profile_id: String) -> Result<(), Str
         &cfg.riot.profiles,
         &cfg.riot.current_profile_id,
         profile,
-        live_identity.as_ref(),
+        riot_settings_file_ready(install_dir).unwrap_or(false),
+        live_identity,
     ) {
         let message = match refusal {
-            CaptureRefusal::UnknownIdentity => {
-                "The Riot Client is closed, or its signed-in account could not be read. Capture is only allowed into the profile that is already current, so another profile is not overwritten with the live session."
+            CaptureRefusal::NoLiveSession | CaptureRefusal::UnknownIdentity => {
+                crate::platforms::RIOT_CAPTURE_SIGN_IN_FIRST
             }
             CaptureRefusal::LiveAccountAlreadyOwned => {
                 "This Riot account is already saved on another profile. Switch to that profile instead of capturing it here."
             }
         };
         log_platform_info(
-            &app_handle,
+            app_handle,
             "riot.capture_profile",
-            "Refused a capture that would copy the live session onto the wrong profile",
-            format!("profile={}", crate::platforms::redact_id(&profile_id)),
+            "Refused a capture that would not save this profile's own session",
+            format!(
+                "profile={} reason={refusal:?}",
+                crate::platforms::redact_id(profile_id)
+            ),
         );
         return Err(message.into());
     }
 
-    capture_profile_into_snapshot(&app_handle, &mut cfg, &profile_id, live_identity.as_ref())
+    // The config is read again after the watch ended: it holds whatever that
+    // watch stored.
+    crate::platforms::session_marks::supersede_watch(app_handle, "riot");
+    let mut cfg = config::load_config(app_handle);
+    capture_profile_into_snapshot(app_handle, &mut cfg, profile_id, install_dir, live_identity)
 }

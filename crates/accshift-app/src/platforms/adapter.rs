@@ -694,8 +694,15 @@ impl PlatformAdapter {
                         outcome.push(TaskEffect::Toast(Text::key(key)));
                         return Ok(());
                     }
-                } else {
-                    backend.riot_capture_profile(profile_id)?;
+                } else if let Err(error) = backend.riot_capture_profile(profile_id) {
+                    if error.message != accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST {
+                        return Err(error);
+                    }
+                    outcome.push(TaskEffect::Toast(Text::with(
+                        "riot.captureSignInFirst",
+                        [("profile", display_name.as_str())],
+                    )));
+                    return Ok(());
                 }
                 outcome.push(TaskEffect::Toast(Text::with(
                     "riot.capturedSession",

@@ -105,28 +105,38 @@ pub(super) fn check_live_identity(
 /// Why a manual capture must stop before it copies the live session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CaptureRefusal {
+    /// The live settings file holds no login: the client is signed out, or
+    /// signed in without "Stay signed in".
+    NoLiveSession,
     /// The client is closed or its account could not be read, and the target
-    /// is not the profile already marked current.
+    /// has a recorded account or is not the profile already marked current.
     UnknownIdentity,
     /// The live puuid is already stored on a different profile.
     LiveAccountAlreadyOwned,
 }
 
 /// A right-click capture copies whatever session is on disk into the chosen
-/// profile and makes that profile current. That is safe for the current
-/// profile, and for an unclaimed profile whose live account is new. It is not
-/// safe when the client cannot name the account, or when another profile
-/// already owns that puuid: the copy would then be the wrong account's files.
+/// profile and makes that profile current. It needs a login on disk: a signed
+/// out file would replace a session that may still work. A profile with a
+/// recorded account also needs the client to name that account, even when it
+/// is current: another account signed in by hand leaves its files behind once
+/// the client closes. A profile without one may adopt a live account that is
+/// new, or be refreshed unnamed while it is current. Anything else would save
+/// the wrong account's files.
 pub(super) fn refuse_manual_capture(
     profiles: &[RiotProfileConfig],
     current_profile_id: &str,
     target: &RiotProfileConfig,
+    has_live_tokens: bool,
     live: Option<&RiotDetectedIdentity>,
 ) -> Option<CaptureRefusal> {
+    if !has_live_tokens {
+        return Some(CaptureRefusal::NoLiveSession);
+    }
     match check_live_identity(target, live) {
-        IdentityCheck::Unknown => {
-            (target.id != current_profile_id).then_some(CaptureRefusal::UnknownIdentity)
-        }
+        IdentityCheck::Unknown => (!target.account_puuid.trim().is_empty()
+            || target.id != current_profile_id)
+            .then_some(CaptureRefusal::UnknownIdentity),
         IdentityCheck::Unclaimed => {
             let live_puuid = live
                 .map(|identity| identity.account_puuid.trim())

@@ -246,6 +246,29 @@ fn a_failed_run_toasts_the_error_logs_it_and_does_not_reload() {
 }
 
 #[test]
+fn a_capture_of_a_signed_out_client_asks_to_sign_in_first() {
+    let backend = support::scripted("dev");
+    let adapter = PlatformAdapter::shipped("riot").unwrap();
+    backend.push(
+        "riot_capture_profile",
+        Err(accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST),
+    );
+    let task = PlatformTask::RiotCapture {
+        profile_id: "riot-2".to_string(),
+        display_name: "Demo".to_string(),
+        verified_only: false,
+    };
+    let outcome = adapter.run_task(&task, &backend, &settings());
+    assert_eq!(
+        outcome.effects,
+        vec![TaskEffect::Toast(Text::with(
+            "riot.captureSignInFirst",
+            [("profile", "Demo")]
+        ))]
+    );
+}
+
+#[test]
 fn an_unconfirmed_account_toasts_its_own_text_and_does_not_reload() {
     let backend = support::scripted("dev");
     let adapter = PlatformAdapter::shipped("riot").unwrap();

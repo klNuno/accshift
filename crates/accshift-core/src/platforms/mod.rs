@@ -186,6 +186,11 @@ pub const RIOT_SETUP_NOT_PERSISTED: &str =
 pub const RIOT_SIGN_IN_REQUIRED: &str =
     "No saved Riot session. Please sign in to Riot Client and capture the session.";
 
+/// A manual Riot capture with nothing to save: the client is closed, signed
+/// out, or does not keep the login. The UI localizes it.
+pub const RIOT_CAPTURE_SIGN_IN_FIRST: &str =
+    "Sign in to this account in the Riot Client with 'Stay signed in' checked, then capture again. Nothing was saved.";
+
 /// Shared refusal for a targeted session refresh. The UI localizes it.
 pub const RECONNECT_UNVERIFIED: &str = "Could not verify the selected account. Nothing was saved.";
 

@@ -192,21 +192,28 @@ fn a_detected_identity_never_renames_a_profile_of_another_account() {
 fn a_manual_capture_does_not_copy_an_unknown_session_into_another_profile() {
     let current = profile("current", "ready", "puuid-current");
     let other = profile("other", "ready", "puuid-other");
-    let profiles = [current.clone(), other.clone()];
+    let unnamed = profile("unnamed", "awaiting_capture", "");
+    let profiles = [current.clone(), other.clone(), unnamed.clone()];
+    let refused = Some(CaptureRefusal::UnknownIdentity);
 
     assert_eq!(
-        refuse_manual_capture(&profiles, "current", &other, None),
-        Some(CaptureRefusal::UnknownIdentity),
+        refuse_manual_capture(&profiles, "current", &other, true, None),
+        refused,
         "a closed client must not stamp the live files onto a profile that is not current"
     );
     assert_eq!(
-        refuse_manual_capture(&profiles, "current", &current, None),
-        None,
-        "the current profile may still capture when the client is closed"
+        refuse_manual_capture(&profiles, "current", &current, true, None),
+        refused,
+        "another account signed in by hand may have left the live files"
     );
     assert_eq!(
-        refuse_manual_capture(&profiles, "", &current, None),
-        Some(CaptureRefusal::UnknownIdentity),
+        refuse_manual_capture(&profiles, "unnamed", &unnamed, true, None),
+        None,
+        "a current profile with no recorded account has nothing to compare"
+    );
+    assert_eq!(
+        refuse_manual_capture(&profiles, "", &unnamed, true, None),
+        refused,
         "with no current profile there is no session a closed client can safely refresh"
     );
 }
@@ -219,18 +226,18 @@ fn a_manual_capture_does_not_adopt_an_account_another_profile_already_owns() {
     let live_account = live("puuid-live");
 
     assert_eq!(
-        refuse_manual_capture(&profiles, "owner", &blank, Some(&live_account)),
+        refuse_manual_capture(&profiles, "owner", &blank, true, Some(&live_account)),
         Some(CaptureRefusal::LiveAccountAlreadyOwned)
     );
 
     let fresh = live("puuid-new");
     assert_eq!(
-        refuse_manual_capture(&profiles, "owner", &blank, Some(&fresh)),
+        refuse_manual_capture(&profiles, "owner", &blank, true, Some(&fresh)),
         None,
         "an unclaimed profile may adopt a live account nobody else stores"
     );
     assert_eq!(
-        refuse_manual_capture(&profiles, "owner", &blank, Some(&live("PUUID-LIVE"))),
+        refuse_manual_capture(&profiles, "owner", &blank, true, Some(&live("PUUID-LIVE"))),
         Some(CaptureRefusal::LiveAccountAlreadyOwned),
         "puuid ownership is case-insensitive, like the identity check"
     );
@@ -1128,4 +1135,88 @@ fn a_profile_still_being_added_adopts_the_signed_in_account() {
     let saved = find_profile(&cfg, id).unwrap();
     assert_eq!(saved.account_puuid, "puuid-b");
     assert_eq!(saved.snapshot_state, "ready");
+}
+
+// -- A manual capture needs the profile's account, signed in ---------------
+
+/// A manual capture into the current profile `riot-profile-current`
+/// (`puuid-a`), marked "reconnect" and saved with `token-t0`.
+struct CaptureFixture {
+    fx: SwitchFixture,
+    watch: crate::platforms::session_marks::WatchTicket,
+}
+
+impl CaptureFixture {
+    const ID: &'static str = "riot-profile-current";
+
+    fn new(tag: &str) -> Self {
+        use crate::platforms::session_marks::{mark_after_switch, supersede_watch, SessionState};
+        let fx = SwitchFixture::new(tag, Self::ID);
+        let cfg = config_with(vec![profile(Self::ID, "ready", "puuid-a")], Self::ID);
+        config::save_config(&fx.ctx, &cfg).unwrap();
+        mark_after_switch(&fx.ctx, "riot", Self::ID, SessionState::Expired).unwrap();
+        let watch = supersede_watch(&fx.ctx, "riot");
+        Self { fx, watch }
+    }
+
+    fn capture(&self, live: Option<&RiotDetectedIdentity>) -> Result<(), String> {
+        capture_signed_in_session(&self.fx.ctx, Self::ID, Some(&self.fx.install), live)
+    }
+
+    fn marked(&self) -> bool {
+        config::load_config(&self.fx.ctx)
+            .session_marks
+            .get("riot")
+            .is_some_and(|marks| marks.contains_key(Self::ID))
+    }
+
+    /// The copy, the mark, the profile and the running watch are untouched.
+    fn assert_unchanged(&self) {
+        assert!(
+            self.fx.snapshot(Self::ID).contains("token-t0"),
+            "the refused capture replaced the saved session"
+        );
+        assert!(self.marked(), "the refused capture lifted the mark");
+        let cfg = config::load_config(&self.fx.ctx);
+        assert_eq!(find_profile(&cfg, Self::ID).unwrap().last_captured_at, None);
+        assert!(
+            self.watch.is_current(&self.fx.ctx),
+            "the refused capture ended the session watch"
+        );
+    }
+}
+
+#[test]
+fn a_manual_capture_of_a_signed_out_client_keeps_the_saved_session() {
+    let capture = CaptureFixture::new("capture-signed-out");
+    // What a client on its login screen leaves on disk.
+    fs::write(
+        &capture.fx.settings,
+        "rso-authenticator:\n    tdid:\n        value: device\n",
+    )
+    .unwrap();
+
+    for identity in [None, Some(live("puuid-a"))] {
+        let error = capture
+            .capture(identity.as_ref())
+            .expect_err("a session without tokens was captured");
+        assert_eq!(error, crate::platforms::RIOT_CAPTURE_SIGN_IN_FIRST);
+        capture.assert_unchanged();
+    }
+}
+
+#[test]
+fn a_manual_capture_needs_a_readable_account_for_a_profile_that_has_one() {
+    // The client is closed after another account signed in by hand: the files
+    // on disk have tokens, and nothing says whose.
+    let capture = CaptureFixture::new("capture-unread");
+    let error = capture
+        .capture(None)
+        .expect_err("a session nobody could attribute was captured");
+    assert_eq!(error, crate::platforms::RIOT_CAPTURE_SIGN_IN_FIRST);
+    capture.assert_unchanged();
+
+    assert_eq!(capture.capture(Some(&live("PUUID-A"))), Ok(()));
+    assert!(capture.fx.snapshot(CaptureFixture::ID).contains("token-t1"));
+    assert!(!capture.marked());
 }
