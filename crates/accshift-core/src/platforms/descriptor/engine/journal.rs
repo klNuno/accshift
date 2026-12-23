@@ -186,11 +186,11 @@ impl DescriptorService {
         let bytes = serde_json::to_vec(journal)
             .map_err(|e| format!("Could not write the restore journal: {e}"))?;
         let path = self.journal_path(app)?;
-        if journal.done {
+        if journal.done && !journal.in_doubt {
             // Half written, it is dropped, and nothing was left to undo.
             crate::storage::write_bytes_atomic(&path, &bytes)
         } else {
-            // Half written, the undo it asks for would be lost.
+            // Half written, the undo it asks for would be lost, or the doubt.
             crate::storage::write_bytes_replacing(&path, &bytes)
         }
     }
@@ -382,7 +382,11 @@ impl DescriptorService {
             path.parent() == Some(snapshots.as_path())
                 || runtime.sandbox.ensure_allowed(path).is_ok()
         };
-        journal.steps.retain(|step| step.live().is_none_or(allowed));
+        let roots = &runtime.profile.roots;
+        journal.steps.retain(|step| match step {
+            Undo::File { live, .. } | Undo::Dir { live, .. } => allowed(live),
+            Undo::Value { item, .. } => roots.cover_key(item.root, &item.key),
+        });
         journal.staging.retain(|path| allowed(path));
         Ok(Some(journal))
     }

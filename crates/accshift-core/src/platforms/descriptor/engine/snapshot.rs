@@ -75,7 +75,9 @@ impl DescriptorService {
             }
             snapshot_crypto::duplicate_snapshot(&cache_dir.join(PREVIOUS_CAPTURE_DIR), &kept)
         })?;
-        self.end_doubt(app);
+        if !self.declares_snapshot_marker() || self.markers_have_content(&cache_dir) {
+            self.end_doubt(app);
+        }
         Ok(())
     }
 

@@ -327,6 +327,26 @@ fn the_doubt_outlives_a_restart_and_a_switch_that_fails() {
     assert!(machine.capture_is(incoming, "good"));
 }
 
+// Regression: the capture was thrown away for holding no session, but it had
+// already ended the doubt.
+#[test]
+fn a_capture_that_holds_no_session_leaves_the_doubt() {
+    let _config = config_guard();
+    let machine = in_doubt();
+    let [_, _, unknown] = machine.launcher.ids;
+    machine.sign_in(unknown, "next", None);
+    for (file, _) in machine.launcher.files {
+        fs::remove_file(machine.live.join(file)).unwrap();
+    }
+    machine
+        .service
+        .capture_current_account(&machine.ctx)
+        .unwrap();
+    let capture = machine.service.snapshot_root(&machine.ctx, unknown);
+    assert!(!capture.unwrap().exists());
+    assert_eq!(machine.named(), None);
+}
+
 #[test]
 fn a_switch_that_goes_through_ends_the_doubt() {
     let _config = config_guard();
