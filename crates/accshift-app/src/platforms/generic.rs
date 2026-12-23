@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn a_session_nobody_can_name_has_its_own_toast() {
         let toast = stopped_toast(
-            "Epic Games: could not tell which account is signed in, so its session cannot be kept. Sign out there, then try again.",
+            "Epic Games: could not tell which account is signed in, so its session cannot be kept. Sign out there, or sign back in if you already did, then try again.",
         )
         .unwrap();
         assert_eq!(

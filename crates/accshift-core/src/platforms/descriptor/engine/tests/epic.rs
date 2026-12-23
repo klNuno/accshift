@@ -462,6 +462,36 @@ fn a_session_nobody_can_name_is_never_replaced() {
     assert_eq!(fs::read(pc.auth("auth.json")).unwrap(), before);
 }
 
+// A sign-out may leave the credential behind, with no token that names it.
+#[test]
+fn a_credential_left_by_a_sign_out_stops_until_the_next_sign_in() {
+    let pc = machine("epic-credential-left");
+    put(&pc.new_launcher(), "binary");
+    pc.capture_new(TWO, Session::InFile);
+    pc.capture_new(ONE, Session::InCredential);
+    let sign_out = || {
+        fs::remove_file(pc.auth("access-token-prod.dpapi")).unwrap();
+        cred::write(TARGET, &credential(ONE)).unwrap();
+    };
+    sign_out();
+    for refused in [pc.ask(Asked::Switch), pc.ask(Asked::Add)] {
+        let error = refused.expect_err("a session nobody can name was replaced");
+        assert!(
+            error.contains("or sign back in if you already did"),
+            "signing out again changes nothing: {error}"
+        );
+    }
+
+    pc.sign_in_new(ONE, Session::InCredential);
+    pc.switch(TWO).unwrap();
+    assert_eq!(pc.signed_in(), files_only(TWO));
+
+    sign_out();
+    pc.service.forget(&*pc.ctx, ONE).unwrap();
+    assert_eq!(pc.listed(), [row(TWO, "", true)]);
+    assert!(cred::read(TARGET).unwrap() == Some(credential(ONE)));
+}
+
 #[test]
 fn going_back_to_the_old_launcher_finds_its_captures() {
     let pc = machine("epic-back");

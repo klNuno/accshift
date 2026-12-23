@@ -516,7 +516,7 @@ pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
 }
 
 /// What follows the launcher's name when its session belongs to nobody known.
-const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign out there, then try again.";
+const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign out there, or sign back in if you already did, then try again.";
 
 /// The launcher named by the error of an operation that stopped rather than
 /// replace a session it could not name, `None` for any other error.

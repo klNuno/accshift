@@ -173,8 +173,8 @@ forgot is remembered as such and is not captured again until they add it back.
 
 `nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
-whose it is, a switch or an add stops there and asks the user to sign out first,
-rather than replace it with no copy kept.
+whose it is, a switch or an add stops there and asks the user to sign out, or to
+sign back in when that is already done, rather than replace it with no copy kept.
 
 ### `state`: what is captured and restored
 
