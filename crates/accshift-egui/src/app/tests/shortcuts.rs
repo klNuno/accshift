@@ -655,6 +655,29 @@ fn reconnecting_riot_asks_to_sign_in_once_the_client_is_open() {
 }
 
 #[test]
+fn an_update_waits_for_a_riot_reconnect() {
+    let ctx = Context::default();
+    let (mut app, mock) = app_on_riot(&ctx);
+    app.updates = crate::app::updates::Updates::on_for_test("the updater is offline");
+    app.updates.ready_for_test();
+    let mut held = super::held::HeldCommands::new(&mock);
+    held.hold("riot_open_client");
+    click_reconnect(&mut app, &ctx);
+    app.apply(&ctx, vec![Action::ApplyUpdate]);
+    assert!(
+        app.updates.ready(),
+        "the update started in the middle of the reconnect"
+    );
+
+    held.release("riot_open_client");
+    assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+    settle(&mut app, &ctx);
+    app.dialogs.close_confirm_dialog();
+    app.apply(&ctx, vec![Action::ApplyUpdate]);
+    assert!(!app.updates.ready(), "the update never started");
+}
+
+#[test]
 fn a_refused_riot_reconnect_shows_its_toast_and_no_dialog() {
     let ctx = Context::default();
     for (error, toast) in [
