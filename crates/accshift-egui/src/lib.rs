@@ -175,10 +175,10 @@ impl Shell {
     /// session ends, every write the UI still holds is flushed, the geometry
     /// is saved, then the single instance is released. The flush and the
     /// geometry wait for a running switch, whose lock both need, and share
-    /// one budget. The runner exits after. Runs once: an OS quit (macOS
-    /// Cmd+Q, the session ending) calls it again on its way out. Returns the
-    /// arguments of a launch handed over meanwhile, which no window took:
-    /// the runner starts accshift again with them.
+    /// one budget ([`geometry_lock_wait`]). The runner exits after. Runs
+    /// once: an OS quit (macOS Cmd+Q, the session ending) calls it again on
+    /// its way out. Returns the arguments of a launch handed over meanwhile,
+    /// which no window took: the runner starts accshift again with them.
     #[must_use]
     pub fn close(
         &mut self,
@@ -203,7 +203,7 @@ impl Shell {
                 );
             }
         }
-        let lock_wait = accshift_app::real::CLOSE_LOCK_TIMEOUT.saturating_sub(closing.elapsed());
+        let lock_wait = geometry_lock_wait(window::session_ending(), closing.elapsed());
         if let Some(rx) = host.start_close_save(geometry, lock_wait) {
             let landed = rx.recv_timeout(lock_wait + accshift_app::lifecycle::GEOMETRY_SAVE_WAIT);
             let error = match landed {
@@ -419,11 +419,33 @@ pub fn sequence_input(held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>
     !held.is_empty()
 }
 
+/// How long the closing window's geometry may still wait for a running
+/// switch, `spent` after the close began. An ending session does not wait for
+/// the app that long, and a position is not worth holding it back.
+fn geometry_lock_wait(session_ending: bool, spent: std::time::Duration) -> std::time::Duration {
+    let budget = if session_ending {
+        accshift_app::lifecycle::GEOMETRY_SAVE_WAIT
+    } else {
+        accshift_app::real::CLOSE_LOCK_TIMEOUT
+    };
+    budget.saturating_sub(spent)
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{pos2, Event, Key, Modifiers, PointerButton};
 
-    use super::sequence_input;
+    use super::{geometry_lock_wait, sequence_input};
+
+    #[test]
+    fn an_ending_session_does_not_wait_for_a_long_switch() {
+        use std::time::Duration;
+        let spent = Duration::from_secs(1);
+        assert_eq!(geometry_lock_wait(true, spent), Duration::from_secs(4));
+        assert_eq!(geometry_lock_wait(false, spent), Duration::from_secs(119));
+        let long = Duration::from_secs(500);
+        assert_eq!(geometry_lock_wait(false, long), Duration::ZERO);
+    }
 
     fn key(k: Key) -> Event {
         Event::Key {
