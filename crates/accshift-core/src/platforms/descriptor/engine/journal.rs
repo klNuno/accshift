@@ -386,7 +386,10 @@ impl DescriptorService {
     /// whatever the file says. The launcher may have been replaced too: both
     /// generations have their roots, when the one that is not installed still
     /// has folders here.
-    fn read_journal(&self, app: &dyn AppContext) -> Result<Option<RestoreJournal>, String> {
+    pub(super) fn read_journal(
+        &self,
+        app: &dyn AppContext,
+    ) -> Result<Option<RestoreJournal>, String> {
         let path = self.journal_path(app)?;
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,

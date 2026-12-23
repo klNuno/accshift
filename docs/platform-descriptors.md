@@ -251,9 +251,10 @@ nothing counts as missing. The flags that matter:
 A capture replaces the account's whole snapshot or nothing: when one item cannot
 be read, the earlier snapshot stays as it was. A restore, or the clearing before an
 add, is undone when one of its steps fails, and at the next start or the next
-operation when accshift itself was stopped halfway. If the launcher wrote any item of the state in between, nothing is
-undone: the live session stays as it is, no account is shown as signed in, and no
-snapshot already stored is replaced by it.
+operation when accshift itself was stopped halfway. When the undo fails too, the
+launcher is left closed and the next operation tries again. If the launcher wrote any
+item of the state in between, nothing is undone: the live session stays as it is, no
+account is shown as signed in, and no snapshot already stored is replaced by it.
 
 `caches`, files or folders, are wiped after the incoming session is in place and never captured, and
 `captureWhen` guards the capture itself: a session the user signed out of by hand

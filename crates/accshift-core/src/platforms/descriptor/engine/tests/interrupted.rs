@@ -252,6 +252,47 @@ fn an_undo_that_fails_is_tried_again() {
     let _ = fs::remove_dir_all(&root);
 }
 
+// Regression: the launcher was started again on a mix of two accounts.
+#[test]
+fn a_launcher_is_not_started_again_on_a_half_undone_session() {
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("undo-no-launch");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service(&live);
+    sign_in(&live, "bbbb");
+    service.save_snapshot(&ctx, "bbbb").unwrap();
+    sign_in(&live, "aaaa");
+
+    // The folder cannot go, and the file before it cannot come back.
+    let held: Arc<Mutex<Vec<fs::File>>> = Arc::default();
+    let (holding, folder) = (held.clone(), live.clone());
+    *service.probes.at_restore_step.lock().unwrap() = Some(Box::new(move |step| {
+        if step == 2 {
+            holding.lock().unwrap().extend([
+                hold(&folder.join("session.json.accshift-restore-old")),
+                hold(&folder.join("auth").join("nested").join("token.bin")),
+            ]);
+        }
+    }));
+    let error = service.switch(&ctx, "bbbb").unwrap_err();
+    *service.probes.at_restore_step.lock().unwrap() = None;
+    assert!(error.contains("could not undo"), "{error}");
+    assert_eq!(launches(&service), 0);
+
+    // Nor by the next one, which cannot finish the undo either.
+    service.switch(&ctx, "bbbb").unwrap_err();
+    assert_eq!(launches(&service), 0);
+
+    held.lock().unwrap().clear();
+    service.switch(&ctx, "bbbb").unwrap();
+    assert_eq!(live_owners(&live), ["bbbb", "bbbb", "bbbb"]);
+    assert_eq!(launches(&service), 1);
+    service.switch(&ctx, "aaaa").unwrap();
+    assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"]);
+}
+
 #[test]
 fn a_capture_cut_between_its_two_renames_comes_back_at_startup() {
     let _config = config_guard();

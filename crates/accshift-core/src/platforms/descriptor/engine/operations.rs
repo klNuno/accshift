@@ -180,9 +180,19 @@ impl DescriptorService {
 
     /// Starts the launcher again after an operation closed it and then
     /// failed, so the user is not left without it. The operation's own error
-    /// is the one reported; a failed start is only logged.
+    /// is the one reported; a failed start is only logged. Left closed when the
+    /// failure could not be undone: the next operation finishes that first, and
+    /// the session may be a mix of two accounts until then.
     fn relaunch_after_failure(&self, app: &dyn AppContext, start: &Generation<'_>, source: &str) {
-        if let Err(error) = self.launch(app, start.profile) {
+        let whole = self.read_journal(app).is_ok_and(|journal| {
+            journal.is_none_or(|journal| journal.done || journal.steps.is_empty())
+        });
+        let started = if whole {
+            self.launch(app, start.profile)
+        } else {
+            Err("The session is not whole".to_string())
+        };
+        if let Err(error) = started {
             log_platform_error(
                 app,
                 source,
