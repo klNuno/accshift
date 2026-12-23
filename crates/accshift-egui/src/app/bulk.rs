@@ -161,8 +161,25 @@ impl AppModel {
             BulkEvent::Close => b.bulk.close(),
             BulkEvent::Next => b.bulk.go_to_settings(&self.jobs),
             BulkEvent::Apply => {
-                let current = b.accounts.loading.loader.current_account_id();
-                b.bulk.apply(&self.jobs, current);
+                let selected = b.bulk.selected_ids().to_vec();
+                let mut accounts: Vec<&str> = selected.iter().map(String::as_str).collect();
+                let source = b.bulk.bar().map(|bar| bar.copy().source.clone());
+                accounts.extend(source.as_deref());
+                let same = selected.clone();
+                // Another bar may be open by then.
+                let again = move |app: &mut Self, ctx: &Context| {
+                    let bulk = app.booted().map(|b| &b.bulk);
+                    if bulk.is_some_and(|bulk| bulk.is_open() && *bulk.selected_ids() == same) {
+                        app.apply_bulk(ctx, BulkEvent::Apply);
+                    }
+                };
+                if self.after_tab_forgets(&accounts, again) {
+                    return;
+                }
+                if let Some(b) = self.booted.as_mut() {
+                    let current = b.accounts.loading.loader.current_account_id();
+                    b.bulk.apply(&self.jobs, current);
+                }
             }
             BulkEvent::Escape => b.bulk.escape(),
             event => {

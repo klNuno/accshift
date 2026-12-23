@@ -10,7 +10,7 @@
 //! only when its store changes from outside: a snapshot or a refresh. A
 //! local write keeps the value as written.
 
-use crate::folders::{self, FolderInfo, FolderSection, FolderStore, ItemRef};
+use crate::folders::{self, DeletedFolder, FolderInfo, FolderSection, FolderStore, ItemRef};
 use crate::i18n::Locale;
 use crate::js;
 use crate::personas::{self, Persona, PersonaInput, PersonaPatch};
@@ -648,8 +648,15 @@ impl ClientStores {
         self.write_folders();
     }
 
-    pub fn delete_folder(&mut self, folder_id: &str) {
-        if self.folders.delete_folder(folder_id) {
+    /// Returns what [`Self::restore_folder`] needs to put it back.
+    pub fn delete_folder(&mut self, folder_id: &str) -> Option<DeletedFolder> {
+        let deleted = self.folders.delete_folder(folder_id)?;
+        self.write_folders();
+        Some(deleted)
+    }
+
+    pub fn restore_folder(&mut self, deleted: &DeletedFolder) {
+        if self.folders.restore_folder(deleted) {
             self.write_folders();
         }
     }

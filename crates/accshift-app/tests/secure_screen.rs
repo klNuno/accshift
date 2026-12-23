@@ -456,3 +456,28 @@ fn a_zero_threshold_never_blurs() {
     assert!(!blur.tick(t0 + Duration::from_secs(3600), 0));
     assert!(!blur.is_blurred());
 }
+
+#[test]
+fn a_lock_waits_for_what_the_backend_must_still_accept() {
+    let mut rig = Rig::new(pin_settings(PBKDF2_HASH, 10));
+    rig.mount();
+    rig.type_code("4321", 0);
+    rig.frame(UNLOCK_SETTLE.as_millis() as u64);
+    assert!(!rig.screen.is_pin_locked());
+    rig.drain_jobs();
+    let told = rig.backend.calls("pin_lock").len();
+
+    rig.screen.hold_backend_lock(true);
+    rig.frame(20_000);
+    assert!(rig.screen.is_pin_locked(), "the screen locks at once");
+    rig.drain_jobs();
+    assert_eq!(rig.backend.calls("pin_lock").len(), told);
+
+    rig.screen.hold_backend_lock(false);
+    rig.frame(20_100);
+    rig.drain_jobs();
+    assert_eq!(rig.backend.calls("pin_lock").len(), told + 1);
+    rig.frame(20_200);
+    rig.drain_jobs();
+    assert_eq!(rig.backend.calls("pin_lock").len(), told + 1, "told twice");
+}

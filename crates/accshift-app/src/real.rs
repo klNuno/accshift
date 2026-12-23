@@ -422,6 +422,10 @@ impl Backend for RealBackend {
     fn steam_is_running(&self) -> BackendResult<bool> {
         Ok(accshift_core::platforms::steam::is_running())
     }
+    fn steam_running_game(&self) -> BackendResult<Option<String>> {
+        let ctx = self.ctx.clone();
+        Ok(accshift_core::platforms::steam::running_game(ctx))
+    }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         steam::bulk_edit(self, request)
     }

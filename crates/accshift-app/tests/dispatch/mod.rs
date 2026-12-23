@@ -142,6 +142,7 @@ pub fn dispatch(
         "steam_open_userdata" => json(b.steam_open_userdata(&a.str("steamId"))),
         "steam_clear_browser_cache" => json(b.steam_clear_browser_cache(&a.value("params"))),
         "steam_is_running" => json(b.steam_is_running()),
+        "steam_running_game" => json(b.steam_running_game()),
         "steam_bulk_edit" => match a.decode::<BulkEditRequest>("request") {
             Ok(request) => json(b.steam_bulk_edit(request)),
             Err(error) => Err(error),
@@ -341,6 +342,7 @@ pub const COMMANDS: &[&str] = &[
     "steam_open_userdata",
     "steam_clear_browser_cache",
     "steam_is_running",
+    "steam_running_game",
     "steam_bulk_edit",
     "steam_get_account_games",
     "cs2_bridge_get_settings",

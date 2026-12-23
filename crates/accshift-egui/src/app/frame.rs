@@ -38,6 +38,7 @@ impl AppModel {
         self.pump_saves(&ctx);
         self.track_focus_modality(&ctx);
         self.pump_submenus();
+        self.pump_forgets(&ctx);
         self.pump_tasks(&ctx);
         self.tick_onboarding(&ctx, now);
         self.tick_bulk_edit(&ctx);
@@ -208,6 +209,7 @@ impl AppModel {
     fn tick_toasts(&mut self, ctx: &Context) {
         let instant = Instant::now();
         self.toasts.tick(instant);
+        self.tick_undo(ctx);
         if let Some(deadline) = self.toasts.next_deadline() {
             ctx.request_repaint_after(deadline.saturating_duration_since(instant));
         }

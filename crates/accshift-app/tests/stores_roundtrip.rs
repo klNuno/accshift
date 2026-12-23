@@ -74,7 +74,7 @@ fn run(stores: &mut ClientStores, op: &Value) {
             &s("platform"),
             op["index"].as_u64().map(|index| index as usize),
         ),
-        "deleteFolder" => stores.delete_folder(&s("id")),
+        "deleteFolder" => drop(stores.delete_folder(&s("id"))),
         "renameFolder" => stores.rename_folder(&s("id"), &s("name")),
         "syncAccounts" => stores.sync_accounts(&strings(&op["ids"]), &s("platform")),
         "deletePersona" => stores.delete_persona(&s("id")),

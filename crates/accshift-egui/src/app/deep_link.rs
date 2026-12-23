@@ -121,6 +121,13 @@ impl AppModel {
                 }
                 Some(Step::Answer(DeepLinkAnswer::AccountsLoaded))
             }
+            // The yes was waiting for a forget, and got dropped.
+            Some(Waiting::QuitGame)
+                if self.running_game.is_none() && !self.undo.operation_waits() =>
+            {
+                self.link_switch_started(ctx, SwitchStart::Refused);
+                return;
+            }
             // The dialog and the loader answer these.
             Some(waiting) => {
                 self.deep_links.waiting = Some(waiting);
@@ -204,6 +211,7 @@ impl AppModel {
         }
         if running_game.is_some() && !asked {
             if let Some(toast) = report.feedback {
+                self.undo.refused.clear();
                 self.recovery_toast(
                     toast,
                     "common.retry",
@@ -283,7 +291,8 @@ impl AppModel {
             runtime_os: b.accounts.runtime_os,
             active_tab: &b.nav.active_tab,
             loader_loading: loader.loading(),
-            accounts: loader.accounts(),
+            // A link to an account being deleted undoes the deletion.
+            accounts: loader.loaded_accounts(),
         };
         run(&mut self.deep_links.controller, &view)
     }

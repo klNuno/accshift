@@ -601,6 +601,13 @@ impl Backend for Scripted {
         }
         self.inner.steam_is_running()
     }
+    fn steam_running_game(&self) -> BackendResult<Option<String>> {
+        self.record("steam_running_game", String::new());
+        if let Some(answer) = self.next("steam_running_game") {
+            return answer;
+        }
+        self.inner.steam_running_game()
+    }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         self.record("steam_bulk_edit", format!("{:?}", (&request,)));
         if let Some(answer) = self.next("steam_bulk_edit") {

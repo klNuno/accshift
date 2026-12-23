@@ -610,3 +610,30 @@ fn switch_result_failure_names_a_known_cause() {
         }
     }
 }
+
+#[test]
+fn a_hidden_account_stays_out_of_every_load_and_comes_back_whole() {
+    let hooks = Hooks("riot");
+    let mut loader = riot_loader();
+    let load = |loader: &mut AccountLoader| {
+        let ticket = loader.begin_load(&hooks, LoadOptions::default());
+        let read = snapshot(vec![alice(), bob()], "bob");
+        loader.finish_load(&ticket, read, &hooks, None, 0.0);
+    };
+    load(&mut loader);
+
+    loader.set_hidden(vec![("riot".into(), "bob".into())]);
+    assert_eq!(loader.accounts(), [alice()]);
+    load(&mut loader);
+    assert_eq!(loader.accounts(), [alice()], "a refresh showed it");
+    assert!(loader.account("bob").is_none());
+    assert_eq!(loader.loaded_accounts(), [alice(), bob()]);
+
+    loader.set_hidden(Vec::new());
+    assert_eq!(loader.accounts(), [alice(), bob()]);
+    assert_eq!(loader.current_account_id(), Some("bob"));
+
+    // The same id on another platform is another account.
+    loader.set_hidden(vec![("steam".into(), "bob".into())]);
+    assert_eq!(loader.accounts(), [alice(), bob()]);
+}

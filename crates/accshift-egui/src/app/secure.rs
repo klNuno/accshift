@@ -40,6 +40,7 @@ impl AppModel {
             return;
         };
         let now = Instant::now();
+        b.secure.hold_backend_lock(self.undo.needs_backend());
         // The blur's `mousemove`, `mousedown` and `keydown` listeners.
         ctx.input(|i| {
             for event in &i.events {

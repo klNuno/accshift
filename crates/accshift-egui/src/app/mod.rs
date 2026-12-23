@@ -54,6 +54,7 @@ pub mod shortcuts;
 mod theme;
 pub mod theme_editor;
 mod ui_scale;
+mod undo;
 mod updates;
 pub mod vars;
 mod wallpaper;
@@ -323,6 +324,8 @@ pub struct AppModel {
     /// A menu switch owns the same launchers as a grid or persona switch.
     menu_switch: Option<effects::MenuSwitch>,
     waiting_switch: Option<WaitingSwitch>,
+    /// The deletion that can still be undone.
+    undo: undo::Undo,
     /// The logs folder opening from a toast.
     logs_job: Option<Pending<BackendResult<()>>>,
     /// The switch a running Steam game held back, while its confirm shows.
@@ -446,7 +449,11 @@ impl AppModel {
 
     /// The window is about to hide: covers the grid for its last frame when
     /// streamer mode may need it. True when that frame is owed.
-    pub fn cover_to_hide(&mut self) -> bool {
+    pub fn cover_to_hide(&mut self, to_tray: bool) -> bool {
+        // A minimized window comes back to its toast.
+        if to_tray {
+            self.end_undo_offer();
+        }
         self.booted
             .as_mut()
             .is_some_and(|b| b.streamer.cover_to_hide(std::time::Instant::now()))

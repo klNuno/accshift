@@ -108,12 +108,7 @@ pub(super) fn picker(
     }
 
     let list = top + vec2(0.0, head_h + PICKER_GAP);
-    let accounts = input
-        .panel
-        .accounts_by_platform
-        .get(platform_id)
-        .cloned()
-        .unwrap_or_default();
+    let accounts = input.panel.choices(platform_id);
     let hint = if input.panel.accounts_loading {
         Some("personas.loadingAccounts")
     } else if accounts.is_empty() {

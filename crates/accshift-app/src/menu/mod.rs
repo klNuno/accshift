@@ -163,6 +163,31 @@ pub enum PlatformTask {
     },
 }
 
+impl PlatformTask {
+    /// The accounts the task acts on.
+    pub fn accounts(&self) -> Vec<&str> {
+        match self {
+            Self::SteamOpenClient { steam_id, .. }
+            | Self::SteamSwitchMode { steam_id, .. }
+            | Self::SteamRunGame { steam_id, .. }
+            | Self::SteamClearDefaultGame { steam_id }
+            | Self::SteamOpenUserdata { steam_id } => vec![steam_id],
+            Self::SteamCopyGameSettings {
+                from_steam_id,
+                to_steam_id,
+                ..
+            } => vec![from_steam_id, to_steam_id],
+            Self::RiotOpenClient { profile_id, .. }
+            | Self::RiotCapture { profile_id, .. }
+            | Self::RiotRunGame { profile_id, .. } => vec![profile_id],
+            Self::Forget { account_id, .. }
+            | Self::RestorePreviousSession { account_id, .. }
+            | Self::SetAccountLabel { account_id, .. } => vec![account_id],
+            Self::SteamClearBrowserCache => Vec::new(),
+        }
+    }
+}
+
 /// A submenu filled on open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmenuLoader {

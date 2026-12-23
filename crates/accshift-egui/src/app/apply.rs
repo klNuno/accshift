@@ -40,6 +40,7 @@ impl AppModel {
             }
             self.apply_one(ctx, action);
         }
+        self.tick_undo(ctx);
         self.mount_dialogs();
         let Some(b) = self.booted.as_mut() else {
             return;
@@ -188,15 +189,24 @@ impl AppModel {
         self.switch_after_add(ctx, id, true)
     }
 
-    /// Switches to a loaded account of the active tab, once no add holds the
-    /// launcher any more.
+    /// Switches to a loaded account of the active tab, once no add and no
+    /// forget holds the launcher any more.
     fn switch_after_add(&mut self, ctx: &Context, id: &str, keeps_setup: bool) -> SwitchStart {
         let Some(b) = self.booted.as_mut() else {
             return SwitchStart::Refused;
         };
-        if b.accounts.add_settling() {
+        let tab = b.nav.active_tab.clone();
+        let adding = b.accounts.add_settling();
+        if !adding {
+            if self.refuse_while_switching() {
+                return SwitchStart::Refused;
+            }
+            self.settle_forget(&tab, &[id]);
+        }
+        if adding || self.undo.forgetting() {
+            self.drop_waiting_operation();
             let waiting = WaitingSwitch {
-                platform: b.nav.active_tab.clone(),
+                platform: tab,
                 account: id.to_owned(),
                 keeps_setup,
             };
@@ -212,14 +222,8 @@ impl AppModel {
             }
             return SwitchStart::Waiting;
         }
-        let account = b
-            .accounts
-            .loading
-            .loader
-            .accounts()
-            .iter()
-            .find(|a| a.id == id)
-            .cloned();
+        let loader = self.booted.as_ref().map(|b| &b.accounts.loading.loader);
+        let account = loader.and_then(|loader| loader.account(id)).cloned();
         if account.is_some_and(|account| self.switch_account(&account)) {
             SwitchStart::Started
         } else {
@@ -227,8 +231,9 @@ impl AppModel {
         }
     }
 
-    /// Runs the switch that waited for an add to end, and tells the link that
-    /// asked for it. Leaving its tab, a lock or a restore drops it.
+    /// Runs the switch that waited for an add or a forget to end, and tells
+    /// the link that asked for it. Leaving its tab, a lock or a restore drops
+    /// it.
     pub(super) fn finish_waiting_switch(&mut self, ctx: &Context) {
         let Some(waiting) = self.waiting_switch.take() else {
             return;
@@ -262,7 +267,7 @@ impl AppModel {
                 Some(&waiting.account),
             );
         }
-        if b.accounts.add_settling() {
+        if b.accounts.add_settling() || self.undo.forgetting() {
             self.waiting_switch = Some(waiting);
             return;
         }
@@ -293,6 +298,10 @@ impl AppModel {
         if self.refuse_while_switching() {
             return;
         }
+        let again = id.clone();
+        if self.after_tab_forgets(&[&id], move |app, _| app.reconnect_roblox(again)) {
+            return;
+        }
         if let Some(b) = self
             .booted
             .as_mut()
@@ -304,7 +313,8 @@ impl AppModel {
 
     /// The title bar's plus: starts the add-account flow.
     fn add_account(&mut self) {
-        if self.refuse_while_switching() {
+        if self.refuse_while_switching() || self.after_tab_forgets(&[], |app, _| app.add_account())
+        {
             return;
         }
         if let Some(b) = self.booted.as_mut() {
@@ -425,6 +435,9 @@ impl AppModel {
                 self.logs_job = Some(self.jobs.run(|backend| backend.open_logs_folder()));
             }
             ToastEvent::Action(id) => {
+                if self.undo_clicked(id) {
+                    return;
+                }
                 if self.backup.holds_writes() || self.backup.restart_needed() {
                     return;
                 }

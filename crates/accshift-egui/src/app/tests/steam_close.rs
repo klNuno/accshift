@@ -427,14 +427,22 @@ fn whatever_else_closes_steam_asks_first() {
         let (mut app, mock) = held_back(&ctx, way);
         answer(&mut app, &ctx, DialogEvent::Confirm);
         let expected = match way.0 {
-            "platform_forget_account" => (true, true, 1, false),
+            "platform_forget_account" => (true, false, 1, false),
             "steam_clear_browser_cache" => (false, false, 1, false),
             _ => (false, false, 0, true),
         };
         wait(&mut app, &ctx, |app| done(app) != (false, false, 0, false));
         assert_eq!(done(&app), expected, "{}", way.0);
-        assert_eq!(mock.seen(way.0), 2, "{}", way.0);
+        // A forget asks before the card goes, and runs after its toast.
+        let forget = way.0 == "platform_forget_account";
+        assert_eq!(mock.seen(way.0), if forget { 0 } else { 2 }, "{}", way.0);
         assert!(app.dialogs.confirm_dialog().is_none(), "{}", way.0);
+        if forget {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(11);
+            app.toasts.tick(end);
+            wait(&mut app, &ctx, |app| done(app) == (true, true, 0, false));
+            assert_eq!(mock.seen(way.0), 1);
+        }
     }
 }
 
@@ -446,6 +454,8 @@ fn a_no_leaves_steam_and_what_it_held_back_alone() {
         answer(&mut app, &ctx, DialogEvent::Cancel);
         wait(&mut app, &ctx, idle);
         assert_eq!(done(&app), (false, false, 0, false), "{}", way.0);
-        assert_eq!(mock.seen(way.0), 1, "{}", way.0);
+        let asked_first = way.0 == "platform_forget_account";
+        let tries = if asked_first { 0 } else { 1 };
+        assert_eq!(mock.seen(way.0), tries, "{}", way.0);
     }
 }

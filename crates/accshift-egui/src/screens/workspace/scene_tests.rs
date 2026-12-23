@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
+use egui::{pos2, vec2, Context, Event, Id, Key, Modifiers, PointerButton, Pos2, RawInput};
 
 use crate::harness;
 use crate::screens::Screen;
@@ -724,11 +724,11 @@ fn dialogs_cancel_cycle_and_submit() {
     assert!(!smurfs(&run));
 }
 
-/// "Forget" on the `main` card, confirmed with its button: the task runs
-/// on the pool and its failure becomes a toast. The mock refuses
-/// `platform_forget_account`, so the card stays (the mock's message
-/// starts with `Error: `; the real backend rejects with the bare
-/// message).
+/// "Forget" on the `main` card, confirmed with its button: the card goes
+/// with a toast, and the task runs on the pool once that toast is closed.
+/// Its failure becomes a toast. The mock refuses `platform_forget_account`,
+/// so the card comes back (the mock's message starts with `Error: `; the
+/// real backend rejects with the bare message).
 #[test]
 fn forget_confirm_runs_the_task() {
     use accshift_app::text::Text;
@@ -752,14 +752,31 @@ fn forget_confirm_runs_the_task() {
     run.click(pos2(240.0, 338.0));
     assert!(state(&run).0);
     run.click(pos2(575.0, 258.0));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while state(&run).1.is_empty() {
-        assert!(Instant::now() < deadline, "the task never landed");
-        run.frame();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let (open, toasts) = state(&run);
-    assert!(!open);
+    let wait = |run: &mut Run, landed: &dyn Fn(&[Text]) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !landed(&state(run).1) {
+            assert!(Instant::now() < deadline, "the task never landed");
+            run.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let forgotten = |toasts: &[Text]| {
+        let key = toasts.first().and_then(Text::key_str);
+        key == Some("steam.forgotAccount")
+    };
+    wait(&mut run, &forgotten);
+    run.settle();
+    assert!(!state(&run).0);
+    assert!(!labels(&run).iter().any(|l| l == "main"));
+    let Screen::App(app) = &run.screen else {
+        panic!("not the app")
+    };
+    let toast = Id::unique(("accshift::toast", app.toasts().toasts()[0].id));
+    let close = run.ctx.read_response(toast.with("close")).unwrap().rect;
+    run.click(close.center());
+    wait(&mut run, &|toasts| !toasts.is_empty() && !forgotten(toasts));
+    run.settle();
+    let toasts = state(&run).1;
     assert_eq!(
         toasts,
         [Text::raw(

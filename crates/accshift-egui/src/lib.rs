@@ -134,9 +134,9 @@ impl Shell {
     }
 
     /// [`AppModel::cover_to_hide`].
-    pub fn cover_to_hide(&mut self) -> bool {
+    pub fn cover_to_hide(&mut self, to_tray: bool) -> bool {
         match &mut self.screen {
-            Screen::App(app) => app.cover_to_hide(),
+            Screen::App(app) => app.cover_to_hide(to_tray),
             _ => false,
         }
     }

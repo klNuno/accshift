@@ -144,6 +144,13 @@ pub(super) struct Shortcuts {
 }
 
 impl Shortcuts {
+    /// The account left the platform's list after the tab read it.
+    pub(super) fn forget_listed(&mut self, platform: &str, account: &str) {
+        if let Some(accounts) = self.lists.get_mut(platform) {
+            accounts.retain(|listed| listed.id != account);
+        }
+    }
+
     /// The mock's fake registrar, refusing what `setup` lists.
     #[cfg(any(test, feature = "harness"))]
     pub(super) fn mock(failures: &[(String, String)]) -> Self {
@@ -791,7 +798,7 @@ impl AppModel {
         };
         let account_name = |platform_id: &str, account_id: &str| {
             let loaded = if b.nav.active_tab == platform_id {
-                b.accounts.loading.loader.accounts()
+                b.accounts.loading.loader.loaded_accounts()
             } else {
                 &[]
             };
@@ -890,7 +897,12 @@ impl AppModel {
                     platform_id: platform.id.clone(),
                     account_id: account.id.clone(),
                 };
-                if !targets.contains(&target) {
+                let hidden = b
+                    .accounts
+                    .loading
+                    .loader
+                    .is_hidden(&platform.id, &account.id);
+                if !hidden && !targets.contains(&target) {
                     picker.push((
                         format!("{} \u{b7} {}", account_label(account), platform.name),
                         target,

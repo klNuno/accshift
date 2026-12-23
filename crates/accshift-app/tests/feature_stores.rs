@@ -1,7 +1,9 @@
 //! The client stores: settings, folders, personas and the small shared
 //! stores.
 
-use accshift_app::folders::{FolderStore, ItemRef};
+use accshift_app::display::FolderNavigation;
+use accshift_app::drag::DropCommit;
+use accshift_app::folders::{load_folder_store, FolderStore, ItemKind, ItemRef};
 use accshift_app::personas::{persona_assignments_for_save, AssignmentsForSave, PersonaAssignment};
 use accshift_app::settings::{
     api_key_draft_after_successful_save, complete_onboarding_consent, diff_settings,
@@ -311,6 +313,174 @@ fn move_store() -> ClientStores {
             }
         }),
     )
+}
+
+/// A folder between two accounts, holding a folder that holds one too.
+fn nested_folders() -> FolderStore {
+    let value = json!({
+        "version": 1,
+        "folders": [
+            { "id": "first", "name": "First", "parentId": null, "platform": "steam" },
+            { "id": "smurfs", "name": "Smurfs", "parentId": null, "platform": "steam" },
+            { "id": "old", "name": "Old", "parentId": "smurfs", "platform": "steam" },
+            { "id": "older", "name": "Older", "parentId": "old", "platform": "steam" },
+            { "id": "last", "name": "Last", "parentId": null, "platform": "steam" }
+        ],
+        "itemOrder": {
+            "root:steam": [
+                { "type": "folder", "id": "first" },
+                { "type": "account", "id": "before" },
+                { "type": "folder", "id": "smurfs" },
+                { "type": "account", "id": "after" },
+                { "type": "folder", "id": "last" }
+            ],
+            "first": [],
+            "smurfs": [
+                { "type": "account", "id": "s1" },
+                { "type": "folder", "id": "old" },
+                { "type": "account", "id": "s2" }
+            ],
+            "old": [{ "type": "folder", "id": "older" }, { "type": "account", "id": "o1" }],
+            "older": [{ "type": "account", "id": "x1" }],
+            "last": [{ "type": "account", "id": "l1" }]
+        }
+    });
+    load_folder_store(Some(&value))
+}
+
+/// The accounts of a platform, whatever their bucket, in order.
+fn every_account(store: &FolderStore) -> Vec<String> {
+    let items = store.item_order.values().flatten();
+    let mut ids: Vec<String> = items
+        .filter(|item| item.kind == ItemKind::Account)
+        .map(|item| item.id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn restoring_a_deleted_folder_puts_back_its_subtree_and_every_order() {
+    let mut store = nested_folders();
+    let before = store.clone();
+    for id in ["smurfs", "old", "older", "first", "last"] {
+        let deleted = store.delete_folder(id).expect("the folder exists");
+        assert!(store.folder(id).is_none());
+        assert!(store.restore_folder(&deleted));
+        assert_eq!(store, before, "{id}");
+    }
+    assert_eq!(store.delete_folder("ghost"), None);
+    assert_eq!(store, before);
+}
+
+#[test]
+fn restoring_a_folder_twice_changes_nothing() {
+    let mut store = nested_folders();
+    let before = store.clone();
+    let deleted = store.delete_folder("smurfs").unwrap();
+    assert!(store.restore_folder(&deleted));
+    assert!(!store.restore_folder(&deleted));
+    assert_eq!(store, before);
+}
+
+#[test]
+fn an_account_moved_since_the_deletion_stays_where_it_went() {
+    let mut store = nested_folders();
+    let accounts = every_account(&store);
+    let deleted = store.delete_folder("smurfs").unwrap();
+    store.move_item(&ItemRef::account("x1"), None, Some("last"), "steam", None);
+    // Created and moved into meanwhile: neither is lost.
+    store.create_folder("new".into(), "New", None, "steam");
+    store.move_item(&ItemRef::account("s2"), None, Some("new"), "steam", None);
+    assert!(store.restore_folder(&deleted));
+
+    assert_eq!(every_account(&store), accounts);
+    assert_eq!(
+        store.items_in_folder(None, "steam"),
+        [
+            ItemRef::folder("first"),
+            ItemRef::account("before"),
+            ItemRef::folder("smurfs"),
+            ItemRef::account("after"),
+            ItemRef::folder("last"),
+            ItemRef::folder("new"),
+        ]
+    );
+    assert_eq!(
+        store.items_in_folder(Some("smurfs"), "steam"),
+        [ItemRef::account("s1"), ItemRef::folder("old")]
+    );
+    assert_eq!(
+        store.items_in_folder(Some("old"), "steam"),
+        [ItemRef::folder("older"), ItemRef::account("o1")]
+    );
+    assert!(store.items_in_folder(Some("older"), "steam").is_empty());
+    assert_eq!(
+        store.items_in_folder(Some("last"), "steam"),
+        [ItemRef::account("l1"), ItemRef::account("x1")]
+    );
+    assert_eq!(
+        store.items_in_folder(Some("new"), "steam"),
+        [ItemRef::account("s2")]
+    );
+}
+
+#[test]
+fn an_account_forgotten_since_the_deletion_does_not_come_back() {
+    let mut store = nested_folders();
+    let deleted = store.delete_folder("smurfs").unwrap();
+    assert!(store.forget_account("o1", "steam"));
+    assert!(store.restore_folder(&deleted));
+    assert_eq!(
+        store.items_in_folder(Some("old"), "steam"),
+        [ItemRef::folder("older")]
+    );
+    assert_eq!(
+        every_account(&store),
+        ["after", "before", "l1", "s1", "s2", "x1"]
+    );
+}
+
+#[test]
+fn a_folder_whose_parent_was_deleted_since_comes_back_at_the_root() {
+    let mut store = nested_folders();
+    let accounts = every_account(&store);
+    let deleted = store.delete_folder("old").unwrap();
+    store.delete_folder("smurfs").unwrap();
+    assert!(store.restore_folder(&deleted));
+
+    assert_eq!(store.folder("old").unwrap().parent_id, None);
+    assert_eq!(
+        store.folder("older").unwrap().parent_id.as_deref(),
+        Some("old")
+    );
+    assert_eq!(every_account(&store), accounts);
+    assert_eq!(
+        store.items_in_folder(None, "steam"),
+        [
+            ItemRef::folder("first"),
+            ItemRef::account("before"),
+            ItemRef::account("s1"),
+            ItemRef::folder("old"),
+            ItemRef::account("s2"),
+            ItemRef::account("after"),
+            ItemRef::folder("last"),
+        ]
+    );
+    assert_eq!(
+        store.items_in_folder(Some("old"), "steam"),
+        [ItemRef::folder("older"), ItemRef::account("o1")]
+    );
+}
+
+#[test]
+fn a_deleted_folder_comes_back_from_disk_as_it_was() {
+    let mut stores = move_store();
+    let before = stores.folders().clone();
+    let deleted = stores.delete_folder("smurfs").unwrap();
+    assert!(stores.folders().folder("smurfs").is_none());
+    stores.restore_folder(&deleted);
+    assert_eq!(stores.folders(), &before);
 }
 
 fn ids(folders: &FolderStore, platform: &str) -> Vec<String> {
@@ -713,4 +883,32 @@ fn a_refresh_rebuilds_the_typed_copy_and_a_local_write_does_not() {
     });
     assert_eq!(stores.settings().language.code(), "ru");
     assert_eq!(stores.settings().animations, AnimationsMode::System);
+}
+
+#[test]
+fn an_account_off_the_grid_keeps_its_place_when_the_cards_around_it_move() {
+    let account = |id: &str| ItemRef::account(id);
+    let mut stores = ClientStores::new(ClientStorage::default(), StoreContext::shipped());
+    let ids: Vec<String> = ["a", "b", "c", "d"].map(str::to_string).to_vec();
+    stores.sync_loaded_accounts(&ids, "steam");
+    let mut navigation = FolderNavigation::new();
+    navigation.set_hidden(vec![("steam".into(), "b".into())]);
+    navigation.refresh_current_items(&stores, "steam");
+    assert_eq!(
+        navigation.account_items(),
+        ["a", "c", "d"].map(account).to_vec()
+    );
+
+    let reorder = |stores: &mut ClientStores, shown: [&str; 3]| {
+        let items = shown.map(account).to_vec();
+        DropCommit::Reorder {
+            folder: None,
+            items,
+        }
+        .apply(stores, "steam");
+        let items = stores.items_in_folder(None, "steam").iter();
+        items.map(|item| item.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(reorder(&mut stores, ["d", "a", "c"]), ["d", "a", "b", "c"]);
+    assert_eq!(reorder(&mut stores, ["c", "a", "d"]), ["c", "a", "b", "d"]);
 }

@@ -241,7 +241,7 @@ fn the_window_hides_after_a_covered_frame() {
         let mut done = (stage, Vec::new());
         hide_covered(
             &mut done,
-            |(stage, _)| stage.shell.cover_to_hide(),
+            |(stage, _)| stage.shell.cover_to_hide(true),
             |(stage, log)| {
                 let frame = stage.frame(at);
                 let textures = &mut stage.textures;

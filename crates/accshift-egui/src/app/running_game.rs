@@ -100,6 +100,7 @@ impl AppModel {
             &mut effects,
         );
         self.running_game = Some((ticket, game.to_string(), held));
+        self.undo.refused.clear();
         self.apply_effects(ctx, effects);
         true
     }
@@ -119,6 +120,15 @@ impl AppModel {
         };
         if !allowed {
             self.settle_link_game(ctx, false);
+            return;
+        }
+        self.start_held(ctx, game, held);
+    }
+
+    /// Starts what `game` held back, once no forget runs.
+    fn start_held(&mut self, ctx: &Context, game: String, held: Held) {
+        if self.undo.forgetting() {
+            self.after_forgets(move |app, ctx| app.start_held(ctx, game, held));
             return;
         }
         let Some(b) = self.booted.as_mut() else {
@@ -160,6 +170,7 @@ impl AppModel {
 
     /// The refusal as a toast, where the question cannot be asked.
     pub(super) fn report_running_game(&mut self, game: &str) {
+        self.undo.refused.clear();
         self.toasts.push_sticky(
             Toast::new(
                 Text::with("toast.switchSteamGame", [("game", game)]),
