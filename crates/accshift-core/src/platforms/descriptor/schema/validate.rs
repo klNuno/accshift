@@ -182,6 +182,17 @@ impl OsProfile {
                     format!("expected a bare binary name, found `{guard}`"),
                 ));
             }
+            let packaged = self
+                .executable
+                .as_ref()
+                .is_some_and(|executable| executable.packages().next().is_some());
+            if packaged && !launch.args.is_empty() {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{field}.launch.args"),
+                    "expected none: Windows starts a packaged app without arguments",
+                ));
+            }
             if !guard.is_empty() && launch.args.is_empty() {
                 return Err(DescriptorError::new(
                     source,
@@ -199,6 +210,31 @@ impl OsProfile {
                     format!("expected a bare process name, found `{process}`"),
                 ));
             }
+        }
+
+        for (index, name) in self.close.inside_install_dir.iter().enumerate() {
+            let mut processes = self.close.processes.iter();
+            if !processes.any(|process| process.eq_ignore_ascii_case(name)) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{field}.close.insideInstallDir[{index}]"),
+                    format!("expected one of the names in `close.processes`, found `{name}`"),
+                ));
+            }
+        }
+        if os == Os::Linux && !self.close.inside_install_dir.is_empty() {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.close.insideInstallDir"),
+                "expected none: on Linux a launcher may run from another folder than its binary",
+            ));
+        }
+        if !self.close.inside_install_dir.is_empty() && self.executable.is_none() {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.executable"),
+                "expected an executable block, found none while `close.insideInstallDir` is set",
+            ));
         }
 
         for (index, condition) in self
@@ -276,14 +312,15 @@ impl OsProfile {
     pub(super) fn validate_state(&self, source: &str, field: &str) -> Result<(), DescriptorError> {
         // Left behind by a switch, the file would still name the account that
         // left, and the next capture would go under it.
-        if let Some(path) = self.identity.source.session_file() {
-            if !self.state.files.iter().any(|item| item.live == *path) {
-                return Err(DescriptorError::new(
-                    source,
-                    format!("{field}.identity.source.path"),
-                    "expected the `live` location of a `state.files` item: the id must follow the session",
-                ));
-            }
+        let id_source = &self.identity.source;
+        if id_source.session_file().is_some()
+            && self.state.identity_items(id_source).next().is_none()
+        {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.identity.source.path"),
+                "expected the `live` location of a `state.files` item, or of the `state.jsonMembers` item that has the key: the id must follow the session",
+            ));
         }
 
         for (index, item) in self.state.files.iter().enumerate() {
@@ -296,6 +333,75 @@ impl OsProfile {
                 false,
             )?;
             validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
+        }
+        for (index, item) in self.state.json_members.iter().enumerate() {
+            let at = format!("{field}.state.jsonMembers[{index}]");
+            validate_spec_in_file_roots(
+                source,
+                &format!("{at}.live"),
+                &item.live,
+                &self.roots,
+                false,
+            )?;
+            validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
+            if item.members.is_empty() || item.members.iter().any(String::is_empty) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.members"),
+                    "expected the names of the members to keep, found none or an empty one",
+                ));
+            }
+            if self
+                .state
+                .files
+                .iter()
+                .any(|file| may_be_one_file(&file.live, &item.live))
+            {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.live"),
+                    "expected a file no `state.files` item takes whole",
+                ));
+            }
+            let taken = |folder: &PathTemplate| {
+                let mut places = item.live.candidates().iter();
+                places.any(|place| may_hold(folder, place))
+            };
+            let mut folders = self.state.directories.iter().map(|dir| &dir.live);
+            if folders.any(|dir| dir.candidates().iter().any(taken))
+                || self.state.caches.iter().any(taken)
+            {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.live"),
+                    "expected a file outside the folders of `state.directories` and `state.caches`: they are replaced or emptied whole",
+                ));
+            }
+            // Two items may share a file, to give their members other flags.
+            // The second one looks for what the first one prepared.
+            let earlier = &self.state.json_members[..index];
+            if let Some(other) = earlier.iter().position(|other| {
+                other.live != item.live && may_be_one_file(&other.live, &item.live)
+            }) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.live"),
+                    format!("expected the exact text of the `live` of `state.jsonMembers[{other}]`, which may be the same file"),
+                ));
+            }
+            let earlier = earlier
+                .iter()
+                .filter(|other| other.live == item.live)
+                .flat_map(|other| &other.members);
+            for (position, name) in item.members.iter().enumerate() {
+                if item.members[..position].contains(name) || earlier.clone().any(|n| n == name) {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{at}.members[{position}]"),
+                        format!("expected each member of a file once, found `{name}` twice"),
+                    ));
+                }
+            }
         }
         for (index, item) in self.state.directories.iter().enumerate() {
             let at = format!("{field}.state.directories[{index}]");
@@ -394,21 +500,8 @@ impl Executable {
             ));
         }
         for (index, probe) in self.relative_probes.iter().enumerate() {
-            let bad = probe.trim().is_empty()
-                || probe != probe.trim()
-                || probe.starts_with(['/', '\\'])
-                || probe.contains(':')
-                || probe
-                    .split(['/', '\\'])
-                    .any(|part| part == ".." || part.is_empty());
-            if bad {
-                return Err(DescriptorError::new(
-                    source,
-                    format!("{field}.relativeProbes[{index}]"),
-                    format!("expected a relative sub-directory, found `{probe}`"),
-                ));
-            }
-            validate_segments(source, &format!("{field}.relativeProbes[{index}]"), probe)?;
+            let at = format!("{field}.relativeProbes[{index}]");
+            validate_relative(source, &at, probe, "a relative sub-directory")?;
         }
         for (index, candidate) in self.candidates.iter().enumerate() {
             let at = format!("{field}.candidates[{index}]");
@@ -453,6 +546,9 @@ impl Executable {
                         ));
                     }
                 }
+                ExecutableCandidate::Package(package) => {
+                    package.validate(source, &at, os, &self.file_name)?
+                }
                 ExecutableCandidate::UninstallEntry {
                     display_name,
                     value,
@@ -473,6 +569,71 @@ impl Executable {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+impl PackageCandidate {
+    fn validate(
+        &self,
+        source: &str,
+        field: &str,
+        os: Os,
+        file_name: &str,
+    ) -> Result<(), DescriptorError> {
+        if os != Os::Windows {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.kind"),
+                "expected another kind: only Windows has packages",
+            ));
+        }
+        // Both end up in what Windows is asked to open: nothing but names.
+        let plain = |text: &str, extra: &str| {
+            !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+        };
+        let family = self
+            .family
+            .split_once('_')
+            .is_some_and(|(name, publisher)| {
+                plain(name, ".-") && publisher.len() == 13 && plain(publisher, "")
+            });
+        if !family {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.family"),
+                format!(
+                    "expected a package family name, `<name>_<publisher id>`, found `{}`",
+                    self.family
+                ),
+            ));
+        }
+        if !plain(&self.application_id, ".") {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.applicationId"),
+                format!(
+                    "expected the id of an application of the package, found `{}`",
+                    self.application_id
+                ),
+            ));
+        }
+        let at = format!("{field}.binary");
+        validate_relative(source, &at, &self.binary, "a path inside the package")?;
+        let last = self.binary.rsplit(['/', '\\']).next().unwrap_or_default();
+        if !last.eq_ignore_ascii_case(file_name) {
+            return Err(DescriptorError::new(
+                source,
+                at,
+                format!(
+                    "expected a path ending with `fileName` ({file_name}), found `{}`",
+                    self.binary
+                ),
+            ));
         }
         Ok(())
     }

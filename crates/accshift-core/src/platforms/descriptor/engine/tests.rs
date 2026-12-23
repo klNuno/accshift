@@ -11,7 +11,13 @@ mod epic;
 mod file_identity;
 mod interrupted;
 mod journal_writes;
+mod json_members;
+#[cfg(not(target_os = "linux"))]
+mod linked_binary;
+#[cfg(windows)]
+mod packaged;
 mod previous;
+mod registry_values;
 mod used_after_a_cut;
 
 struct TempCtx {

@@ -157,7 +157,11 @@ pub(crate) fn spawn_setup_launch(launch: impl FnOnce() + Send + 'static) -> std:
 }
 
 pub(crate) fn setup_expired(last_touched_at: u64, ttl_ms: u64) -> bool {
-    now_unix_ms().saturating_sub(last_touched_at) > ttl_ms
+    expired_at(now_unix_ms(), last_touched_at, ttl_ms)
+}
+
+fn expired_at(now: u64, last_touched_at: u64, ttl_ms: u64) -> bool {
+    now.saturating_sub(last_touched_at) > ttl_ms
 }
 
 pub(crate) fn make_setup_status(

@@ -29,6 +29,7 @@ pub mod cred;
 pub mod engine;
 pub mod hooks;
 pub mod library;
+mod packages;
 pub mod paths;
 pub mod plan;
 pub mod reg;

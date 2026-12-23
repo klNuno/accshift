@@ -157,10 +157,8 @@ fn setup_expired_false_when_within_ttl() {
 
 #[test]
 fn setup_expired_boundary_at_exact_ttl() {
-    // At exactly the TTL boundary, elapsed == ttl, not > ttl, so should be false.
-    let ts = now_unix_ms();
-    // last_touched_at = ts means elapsed ≈ 0, well within any TTL
-    assert!(!setup_expired(ts, 0));
+    assert!(!expired_at(6_000, 1_000, 5_000));
+    assert!(expired_at(6_001, 1_000, 5_000));
 }
 
 #[test]

@@ -479,7 +479,8 @@ fn a_swap_cut_halfway_is_undone_while_the_launcher_runs() {
     let folder = service.snapshot_root(&ctx, ANNA).unwrap();
     let aside = folder.with_file_name(format!("{ANNA}.accshift-restore-old"));
     fs::rename(&folder, aside).unwrap();
-    *service.probes.open.lock().unwrap() = service.process_names().first().cloned();
+    let names = &service.profile().unwrap().close.processes;
+    *service.probes.open.lock().unwrap() = names.first().cloned();
 
     service.settle_at_startup(&ctx).unwrap();
     assert_eq!(captures(&service, &ctx, ANNA), ["boris", "anna"]);
