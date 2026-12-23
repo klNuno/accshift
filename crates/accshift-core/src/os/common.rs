@@ -635,8 +635,8 @@ mod tests {
         let _ = std::fs::remove_file(&exe);
     }
 
-    // A command-line tool may share its process name with the launcher:
-    // `claude.exe` is one, in any case.
+    // A command-line tool may share its process name with the launcher, whose
+    // letter case differs or not.
     #[cfg(windows)]
     #[test]
     fn a_program_of_the_same_name_elsewhere_is_left_alone() {
