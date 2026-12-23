@@ -270,12 +270,13 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
 /// holds.
 pub fn stopped_toast(message: &str) -> Option<Text> {
     use accshift_core::platforms::descriptor::{
-        launcher_replaced, unnamed_auto_sign_in, unnamed_session, unnamed_yet,
+        launcher_replaced, unnamed_auto_sign_in, unnamed_session, unnamed_sign_in, unnamed_yet,
     };
     still_running_text("toast.launcherStillRunning", message).or_else(|| {
         let (key, launcher) = unnamed_session(message)
             .map(|launcher| ("toast.unnamedSession", launcher))
             .or_else(|| Some(("toast.unnamedAutoSignIn", unnamed_auto_sign_in(message)?)))
+            .or_else(|| Some(("toast.unnamedSignIn", unnamed_sign_in(message)?)))
             .or_else(|| Some(("toast.unnamedYet", unnamed_yet(message)?)))
             .or_else(|| Some(("toast.launcherReplaced", launcher_replaced(message)?)))?;
         Some(Text::with(key, [("launcher", launcher.to_string())]))
@@ -340,6 +341,18 @@ mod tests {
                 "toast.unnamedAutoSignIn",
                 [("launcher", "Rockstar Games Launcher")]
             )
+        );
+    }
+
+    #[test]
+    fn a_launcher_named_by_a_file_never_asks_for_a_sign_out() {
+        let toast = stopped_toast(
+            "Claude: could not tell which account is signed in, so its session cannot be kept. If it asks you to sign in, do so, then try again. Do not sign out there.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with("toast.unnamedSignIn", [("launcher", "Claude")])
         );
     }
 

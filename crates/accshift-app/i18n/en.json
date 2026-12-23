@@ -436,6 +436,7 @@
   "toast.launcherReplaced": "{launcher} is being updated, so its session was left as it was. Wait until it is done, then try again.",
   "toast.unnamedSession": "{launcher}: Accshift cannot tell which account is signed in, so it cannot keep its session. Sign out there, or sign back in if you already did, then try again.",
   "toast.unnamedAutoSignIn": "{launcher}: Accshift cannot tell which account is signed in, so it cannot keep its session. Sign in there again with \"Auto Sign In\" ticked, then try again.",
+  "toast.unnamedSignIn": "{launcher}: Accshift cannot tell which account is signed in, so it cannot keep its session. If {launcher} asks you to sign in, do so, then try again. Do not sign out there.",
   "toast.unnamedYet": "{launcher}: Accshift cannot tell yet which account is signed in, so it cannot keep its session. Wait until it has opened, then try again.",
   "toast.noRiotProfilesFound": "No Riot profiles yet. Click + to add one.",
   "toast.noBattleNetAccountsFound": "No Battle.net accounts found. Sign in to Battle.net at least once, then refresh.",

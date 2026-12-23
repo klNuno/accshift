@@ -41,7 +41,7 @@ use std::sync::OnceLock;
 
 pub use engine::{
     launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_auto_sign_in,
-    unnamed_session, unnamed_yet, DescriptorOrigin, DescriptorService,
+    unnamed_session, unnamed_sign_in, unnamed_yet, DescriptorOrigin, DescriptorService,
 };
 pub use schema::{Descriptor, DescriptorError};
 

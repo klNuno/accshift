@@ -688,6 +688,16 @@ impl DescriptorService {
             .iter()
             .all(|condition| self.condition_holds(runtime, condition, ConditionInput::default()))
     }
+
+    /// Whether the file that names the account names nobody and `captureWhen`
+    /// sees no session. Either nobody is signed in, or the launcher keeps both
+    /// where the descriptor does not look, and what an add clears may still be
+    /// that session.
+    pub(super) fn may_hold_an_unseen_session(&self, runtime: &Runtime<'_>) -> bool {
+        runtime.profile.identity.source.session_file().is_some()
+            && self.read_identity_in(runtime).is_none()
+            && !self.capture_worth_running(runtime)
+    }
 }
 
 /// The items that tell one session from another: the marked ones a setup

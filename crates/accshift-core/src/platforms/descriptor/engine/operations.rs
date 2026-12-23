@@ -323,9 +323,13 @@ impl DescriptorService {
             },
         )?;
 
-        // Nobody is signed in until the flow completes.
-        self.clear_live_state(app, &runtime)
-            .inspect_err(|_| self.jobs.remove(&setup_id))?;
+        // Nobody is signed in until the flow completes. With nobody signed in
+        // that the descriptor can see, the launcher opens on its sign-in screen
+        // by itself, or on a session that would be lost here.
+        if !self.may_hold_an_unseen_session(&runtime) {
+            self.clear_live_state(app, &runtime)
+                .inspect_err(|_| self.jobs.remove(&setup_id))?;
+        }
         self.clear_cache_leftovers(app);
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }

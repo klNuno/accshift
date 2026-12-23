@@ -436,6 +436,7 @@
   "toast.launcherReplaced": "{launcher} se está actualizando, así que no se ha tocado su sesión. Espera a que termine y vuelve a intentarlo.",
   "toast.unnamedSession": "{launcher}: Accshift no puede saber qué cuenta tiene la sesión iniciada, así que no puede guardarla. Cierra la sesión allí, o vuelve a iniciarla si ya lo hiciste, e inténtalo de nuevo.",
   "toast.unnamedAutoSignIn": "{launcher}: Accshift no puede saber qué cuenta tiene la sesión iniciada, así que no puede guardarla. Vuelve a iniciar sesión allí con \"Auto Sign In\" (inicio de sesión automático) marcado e inténtalo de nuevo.",
+  "toast.unnamedSignIn": "{launcher}: Accshift no puede saber qué cuenta tiene la sesión iniciada, así que no puede guardarla. Si {launcher} te pide iniciar sesión, hazlo e inténtalo de nuevo. No cierres la sesión allí.",
   "toast.unnamedYet": "{launcher}: Accshift todavía no puede saber qué cuenta tiene la sesión iniciada, así que no puede guardarla. Espera a que la aplicación se haya abierto e inténtalo de nuevo.",
   "toast.noRiotProfilesFound": "Aún no hay perfiles de Riot. Haz clic en + para añadir uno.",
   "toast.noBattleNetAccountsFound": "No se encontraron cuentas de Battle.net. Inicia sesión en Battle.net al menos una vez y actualiza.",

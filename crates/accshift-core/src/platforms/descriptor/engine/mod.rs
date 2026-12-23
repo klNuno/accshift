@@ -518,6 +518,8 @@ fn unnamed_end(source: &IdentitySource) -> &'static str {
     };
     if hook.is_some_and(|hook| hook.sign_out_ends_copies()) {
         UNNAMED_AUTO_SIGN_IN
+    } else if source.session_file().is_some() {
+        UNNAMED_SIGN_IN
     } else {
         UNNAMED_SESSION
     }
@@ -673,6 +675,16 @@ const UNNAMED_AUTO_SIGN_IN: &str = ": could not tell which account is signed in,
 /// [`unnamed_session`], where the user is to sign in and never to sign out.
 pub fn unnamed_auto_sign_in(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_AUTO_SIGN_IN)
+}
+
+/// The same, for a launcher known by the file that names its account: whether
+/// its sign-out ends the copies kept here is not something that file says.
+const UNNAMED_SIGN_IN: &str = ": could not tell which account is signed in, so its session cannot be kept. If it asks you to sign in, do so, then try again. Do not sign out there.";
+
+/// [`unnamed_session`], where the user may have to sign in and is never to sign
+/// out.
+pub fn unnamed_sign_in(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_SIGN_IN)
 }
 
 /// The same, for a launcher that names its account at each start: see

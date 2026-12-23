@@ -180,8 +180,9 @@ fn assert_stops(service: &DescriptorService, ctx: &dyn AppContext, live: &Path, 
             service.begin(ctx).err()
         };
         let case = format!("{case}, switches {switches}");
-        let said = error.as_deref().and_then(unnamed_session);
+        let said = error.as_deref().and_then(unnamed_sign_in);
         assert_eq!(said, Some("Test Launcher"), "{case}: {error:?}");
+        assert!(error.unwrap().ends_with("Do not sign out there."), "{case}");
         assert!(files() == before, "{case}: the session changed");
     }
 }
@@ -248,6 +249,42 @@ fn a_session_with_no_id_stops_an_add_and_a_switch() {
             sign_in(&live, kind, "22");
             assert_stops(&service, &ctx, &live, &format!("{kind}, gate {gate}"));
         }
+    }
+}
+
+/// Both the id and what tells that there is a session are somewhere else: what
+/// an add would erase may be that session.
+#[test]
+fn an_add_erases_nothing_when_it_sees_neither_an_id_nor_a_session() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        let root = scratch("file-id-unseen");
+        let live = root.join("live");
+        let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+        let service = gated(&live, kind, true, true);
+        list_one(&service, &*ctx, &live, kind);
+        sign_in(&live, kind, "22");
+        fs::remove_file(live.join("session.json")).unwrap();
+
+        let mut plan = DryRunPlan::new("gog", "setup", "");
+        service.plan_setup_clear(&*ctx, &mut plan);
+        assert!(plan.steps.is_empty(), "{kind}: {:?}", plan.steps);
+        let started = service.begin(&*ctx).unwrap();
+        assert_eq!(started.state, "waiting_for_client", "{kind}");
+        let token = fs::read_to_string(live.join("auth/token"));
+        assert_eq!(token.unwrap(), "token of 22", "{kind}: erased");
+        assert!(live.join("account").exists(), "{kind}");
+
+        // It was only a launcher with nobody signed in.
+        sign_in(&live, kind, "2222");
+        let status = service
+            .get_setup_status(ctx.clone(), &started.setup_id)
+            .unwrap();
+        assert_eq!(
+            (status.state.as_str(), status.account_id.as_str()),
+            ("ready", "2222"),
+            "{kind}"
+        );
     }
 }
 
