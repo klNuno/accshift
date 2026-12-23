@@ -89,8 +89,10 @@ jobs:
       - name: Install the bundler
         run: corepack pnpm install --frozen-lockfile
 
+      # The telemetry contract among them: what the client sends (Rust) against
+      # the Worker above, run from its source.
       - name: Bundle script tests
-        run: node --test crates/accshift-egui/bundle/linux-deps.test.mjs crates/accshift-egui/bundle/macos.test.mjs scripts/release-notes.test.mjs scripts/release-assets.test.mjs scripts/release-workflow.test.mjs scripts/monthly-stats-snapshot.test.mjs
+        run: node --test crates/accshift-egui/bundle/linux-deps.test.mjs crates/accshift-egui/bundle/macos.test.mjs scripts/release-notes.test.mjs scripts/release-assets.test.mjs scripts/release-workflow.test.mjs scripts/monthly-stats-snapshot.test.mjs scripts/telemetry-contract.test.mjs
 
       # esbuild and the Stream Deck SDK: the start test bundles the plugin
       # and runs it against a fake Stream Deck.

@@ -13,6 +13,8 @@
 //! Queue is RAM only by design, to stay outside the scope of ePrivacy art. 5(3).
 
 mod client;
+#[cfg(test)]
+mod contract_tests;
 mod events;
 pub mod install_id;
 mod platform_info;
