@@ -423,9 +423,9 @@ fn pids_alive(pids: &[Pid]) -> bool {
     })
 }
 
-/// The live processes of the current user whose executable `picks` accepts. A
-/// process Windows says nothing about belongs to someone else, or could not be
-/// ended anyway.
+/// The live processes of the current user, in their own session, whose
+/// executable `picks` accepts. A process Windows says nothing about belongs to
+/// someone else, or could not be ended anyway.
 fn own_processes(system: &System, picks: impl Fn(&Path) -> bool) -> Vec<&sysinfo::Process> {
     let user = system
         .process(Pid::from_u32(std::process::id()))
@@ -434,7 +434,7 @@ fn own_processes(system: &System, picks: impl Fn(&Path) -> bool) -> Vec<&sysinfo
         .processes()
         .values()
         .filter(|p| is_live(p) && p.exe().is_some_and(&picks))
-        .filter(|p| user.is_some() && p.user_id() == user)
+        .filter(|p| user.is_some() && p.user_id() == user && is_own(system, p))
         .collect()
 }
 
@@ -563,6 +563,8 @@ mod tests {
         assert!(picked.iter().any(|p| p.pid() == own));
         let others: Vec<_> = picked.iter().filter(|p| p.user_id() != user).collect();
         assert!(others.is_empty(), "{} of another user", others.len());
+        // The same user may be signed in twice, over remote desktop for one.
+        assert!(picked.iter().all(|p| super::is_own(&system, p)));
     }
 
     use super::{is_allowed_url, is_streaming_process_name, name_matches};
