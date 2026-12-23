@@ -34,15 +34,9 @@ fn nodes(run: &mut Run) -> Vec<Node> {
 fn find(nodes: &[Node], role: Role, name: &str) -> Node {
     let named =
         |n: &&Node| n.role() == role && (n.label() == Some(name) || n.value() == Some(name));
-    let Some(node) = nodes.iter().find(named) else {
-        let all: Vec<_> = nodes
-            .iter()
-            .filter(|n| n.label().or(n.value()).is_some())
-            .map(|n| (n.role(), n.label().or(n.value()).unwrap()))
-            .collect();
-        panic!("no {role:?} named {name:?} in {all:?}")
-    };
-    node.clone()
+    let node = nodes.iter().find(named);
+    node.unwrap_or_else(|| panic!("no {role:?} named {name:?}"))
+        .clone()
 }
 
 #[test]

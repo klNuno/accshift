@@ -175,7 +175,7 @@ fn deleting_only_the_settings_file_drops_the_pin_and_keeps_the_rest() {
     assert_eq!(stores.account_card_color(STEAM_ID), "#8b5cf6");
     assert_eq!(stores.folder_card_color("f1"), "#f97316");
     let accounts = real.platform_get_accounts("steam").unwrap();
-    assert!(accounts.to_string().contains(STEAM_ID), "{accounts}");
+    assert!(accounts.to_string().contains(STEAM_ID));
 }
 
 /// An install whose stores all exist has nothing left to take from the
