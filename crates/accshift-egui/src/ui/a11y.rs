@@ -84,9 +84,6 @@ pub fn account(ctx: &Context, id: Id, a: &AccountCardItem, selected: bool, local
                 .map(|chip| chip.text.resolve(locale));
             words.extend(bans);
             words.extend(session.map(|key| translate(locale, key)));
-            if words.is_empty() {
-                words.push(warning.tooltip.resolve(locale));
-            }
         }
         if !words.is_empty() {
             node.set_description(words.join(", "));

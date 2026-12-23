@@ -83,6 +83,17 @@ fn an_empty_result_is_read() {
     find(&nodes(&mut run), Role::Label, &text);
 }
 
+/// The focused node is named `name`.
+fn reads(run: &mut Run, name: &str) {
+    let update = run.frame().platform_output.accesskit_update.unwrap();
+    let (_, node) = update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == update.focus)
+        .expect("the focused node");
+    assert_eq!(node.label(), Some(name));
+}
+
 /// The arrows give the card egui's own focus, so a screen reader follows
 /// them; Escape takes it back, and Enter still opens or switches at once.
 #[test]
@@ -90,15 +101,6 @@ fn the_arrows_focus_the_card_itself() {
     let mut run = open("workspace-glass-dark-100");
     let focused = |run: &Run| run.ctx.memory(|m| m.focused());
     let on_card = |run: &Run| focused(run).is_some_and(|id| run.workspace().owns(id));
-    let reads = |run: &mut Run, name: &str| {
-        let update = run.frame().platform_output.accesskit_update.unwrap();
-        let (_, node) = update
-            .nodes
-            .iter()
-            .find(|(id, _)| *id == update.focus)
-            .expect("the focused node");
-        assert_eq!(node.label(), Some(name));
-    };
     run.key(Key::ArrowRight);
     assert!(on_card(&run), "focus is on {:?}", focused(&run));
     reads(&mut run, "Smurfs");
@@ -120,6 +122,17 @@ fn the_arrows_focus_the_card_itself() {
         ),
         _ => panic!("not the app"),
     }
+}
+
+/// The rows of the list mount under keys of their own.
+#[test]
+fn the_arrows_focus_the_row_itself() {
+    let mut run = open("list-glass-dark-100");
+    run.key(Key::ArrowDown);
+    assert!(run.workspace().kb_widget().is_some());
+    reads(&mut run, "Smurfs");
+    run.key(Key::ArrowRight);
+    reads(&mut run, "chill");
 }
 
 #[test]

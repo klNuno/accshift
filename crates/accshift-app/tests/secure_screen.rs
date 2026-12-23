@@ -202,6 +202,8 @@ fn three_wrong_codes_offer_a_help_that_unlocks_nothing() {
     // Its button opens the folder, and says when it could not.
     let refused = Err("no file manager");
     rig.backend.push("open_settings_folder", refused);
+    // A double click opens it once, and its answer is not lost.
+    rig.screen.open_settings_folder(&rig.jobs);
     rig.screen.open_settings_folder(&rig.jobs);
     rig.drain_jobs();
     rig.frame(ms);

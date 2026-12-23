@@ -212,6 +212,15 @@ mod tests {
         };
         let mut cards = [item("a"), item("b")];
         cards[1].warning = Some(banned_and_expired());
+        // What Steam's ban check hands back for an account without a ban.
+        cards[0].warning = Some(WarningPresentation {
+            tooltip: Text::raw(""),
+            card_outline_tone: None,
+            list_has_red: false,
+            list_has_orange: false,
+            list_has_blue: false,
+            chips: Vec::new(),
+        });
         ctx.enable_accesskit();
         let ids = [Id::unique("card-a"), Id::unique("card-b")];
         let mut clock = 0.0;

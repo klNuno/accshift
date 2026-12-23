@@ -338,8 +338,11 @@ impl SecureScreen {
         }
     }
 
-    /// The help's button: opens the folder of `settings.json`.
+    /// The help's button: opens the folder of `settings.json`, once at a time.
     pub fn open_settings_folder(&mut self, jobs: &Jobs) {
+        if self.folder.is_some() {
+            return;
+        }
         self.pin_help_error = None;
         self.folder = Some(jobs.run(|backend| backend.open_settings_folder()));
     }
