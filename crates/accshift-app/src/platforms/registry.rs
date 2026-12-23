@@ -55,7 +55,7 @@ pub struct PlatformChrome {
 }
 
 /// The shipped platform ids in display order (`PLATFORM_CHROME` keys).
-pub const CHROME_ORDER: [&str; 10] = [
+pub const CHROME_ORDER: [&str; 11] = [
     "steam",
     "riot",
     "battle-net",
@@ -66,6 +66,7 @@ pub const CHROME_ORDER: [&str; 10] = [
     "jagex",
     "discord",
     "ea",
+    "rockstar",
 ];
 
 fn per_os(entries: &[(RuntimeOs, &str)]) -> Option<PathPlaceholder> {
@@ -173,6 +174,11 @@ pub fn chrome(id: &str) -> Option<PlatformChrome> {
         "jagex" => simple("#eab308", "settings.jagex", Some("settings.jagexPath")),
         "discord" => simple("#5865f2", "settings.discord", Some("settings.discordPath")),
         "ea" => simple("#ff4747", "settings.ea", Some("settings.eaPath")),
+        "rockstar" => simple(
+            "#fcaf17",
+            "settings.rockstar",
+            Some("settings.rockstarPath"),
+        ),
         _ => return None,
     })
 }

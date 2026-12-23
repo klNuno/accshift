@@ -390,6 +390,7 @@ fn real_payloads() -> Vec<RealPayload> {
         ("gog", "g1", "Gog Main", "gog main"),
         ("jagex", "j1", "Jagex Main", "jagex"),
         ("discord", "d1", "Discord Main", "discord"),
+        ("rockstar", "rockstar1", "Rockstar Main", "rockstar"),
         ("ea", "ea1", "EA Main", "ea"),
         (
             "ubisoft",

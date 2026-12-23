@@ -27,7 +27,7 @@ const files = (map) => ({
 describe("key images", () => {
   test("platform icons match the GUI", () => {
     const rust = readRustIcons();
-    assert.equal(Object.keys(rust).length, 10);
+    assert.equal(Object.keys(rust).length, 11);
     assert.deepEqual({ ...PLATFORM_ICON_PATHS }, rust);
   });
 

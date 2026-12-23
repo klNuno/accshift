@@ -53,6 +53,7 @@ pub const TARGET_GOG_SNAPSHOTS: &str = "platform.gog.snapshots";
 pub const TARGET_JAGEX_SNAPSHOTS: &str = "platform.jagex.snapshots";
 pub const TARGET_DISCORD_SNAPSHOTS: &str = "platform.discord.snapshots";
 pub const TARGET_EA_SNAPSHOTS: &str = "platform.ea.snapshots";
+pub const TARGET_ROCKSTAR_SNAPSHOTS: &str = "platform.rockstar.snapshots";
 
 const DEV_SCOPE_DIR: &str = "dev";
 

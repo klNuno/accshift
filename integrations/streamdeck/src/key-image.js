@@ -16,6 +16,7 @@ const TILE_COLORS = {
   jagex: "#2b2b2b",
   discord: "#5865f2",
   ea: "#ff4747",
+  rockstar: "#b57a00",
 };
 const DEFAULT_TILE = "#a855f7";
 

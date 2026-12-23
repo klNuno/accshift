@@ -2,10 +2,10 @@
 //!
 //! Some launchers keep the signed-in account somewhere no template can point
 //! at: Discord buries it in raw leveldb bytes, Riot answers a local HTTPS API,
-//! Epic seals it with its token, the EA app has one file per account.
-//! Everything else about them is still data, so rather than keep more
-//! hand-written platforms, a descriptor names one of the hooks below and the
-//! engine calls it where its own steps cannot reach.
+//! Epic seals it with its token, the EA app has one file per account, Rockstar
+//! writes it as a number. Everything else about them is still data, so
+//! rather than keep more hand-written platforms, a descriptor names one of the
+//! hooks below and the engine calls it where its own steps cannot reach.
 //!
 //! A hook is deliberately narrow. It receives the paths its descriptor
 //! declared for it, already resolved and checked against the sandbox, and
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 pub(super) mod discord;
 pub(super) mod ea;
 pub(super) mod epic;
+pub(super) mod rockstar;
 
 /// What a hook is allowed to know about this machine.
 ///
@@ -92,8 +93,12 @@ pub trait NativeHook: Sync {
 /// Every hook a descriptor may name. The schema validates against this list,
 /// so a typo is a load error naming the field, not a step that silently does
 /// nothing at run time.
-static HOOKS: &[&(dyn NativeHook + 'static)] =
-    &[&discord::LEVELDB, &ea::USER_FILES, &epic::ACCESS_TOKEN];
+static HOOKS: &[&(dyn NativeHook + 'static)] = &[
+    &discord::LEVELDB,
+    &ea::USER_FILES,
+    &epic::ACCESS_TOKEN,
+    &rockstar::AUTO_SIGN_IN,
+];
 
 pub fn hook(name: &str) -> Option<&'static dyn NativeHook> {
     HOOKS.iter().copied().find(|hook| hook.name() == name)

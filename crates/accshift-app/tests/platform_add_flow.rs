@@ -445,12 +445,17 @@ fn setup_texts(rig: &Rig, locale: Locale) -> Vec<String> {
 /// one: its name must be in them.
 #[test]
 fn a_shipped_launcher_without_texts_of_its_own_is_named_too() {
-    for (id, name) in [("ea", "EA app")] {
+    for (id, name) in [("ea", "EA app"), ("rockstar", "Rockstar Games Launcher")] {
         for state in ["waiting_for_client", "waiting_for_login", "failed"] {
             let mut rig = Rig::new(id);
             rig.begin(id, setup_json("s1", state, "", "", ""));
             for locale in LOCALES {
                 let shown = setup_texts(&rig, locale);
+                // Rockstar saves nothing without this box, off by default.
+                let name = match (id, state) {
+                    ("rockstar", "waiting_for_login") => "Auto Sign In",
+                    _ => name,
+                };
                 assert!(
                     shown.iter().any(|text| text.contains(name))
                         && !shown.iter().any(|text| text.contains(".setup")),

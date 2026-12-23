@@ -53,6 +53,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("ubisoft.json", include_str!("descriptors/ubisoft.json")),
     ("discord.json", include_str!("descriptors/discord.json")),
     ("ea.json", include_str!("descriptors/ea.json")),
+    ("rockstar.json", include_str!("descriptors/rockstar.json")),
 ];
 
 /// Parses every shipped descriptor, keeping the failures rather than hiding
@@ -519,6 +520,7 @@ mod tests {
             (ids::UBISOFT, "Ubisoft", "Ubisoft Connect"),
             (ids::DISCORD, "Discord", "Discord"),
             (ids::EA, "EA", "EA app"),
+            (ids::ROCKSTAR, "Rockstar", "Rockstar Games Launcher"),
         ] {
             let descriptor = loaded.iter().find(|d| d.id == id).unwrap();
             assert_eq!(descriptor.short_name, short_name);
@@ -563,7 +565,9 @@ mod tests {
     #[test]
     fn every_shipped_platform_has_a_service_on_windows() {
         let ids: Vec<&str> = services().iter().map(|s| s.id()).collect();
-        for expected in ["gog", "jagex", "epic", "ubisoft", "discord", "ea"] {
+        for expected in [
+            "gog", "jagex", "epic", "ubisoft", "discord", "ea", "rockstar",
+        ] {
             assert!(ids.contains(&expected), "{expected} has no service");
         }
     }
