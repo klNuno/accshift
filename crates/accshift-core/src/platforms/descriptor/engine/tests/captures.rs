@@ -80,3 +80,17 @@ fn a_capture_that_fails_halfway_keeps_the_whole_previous_one() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_empty_session_file_is_not_a_session() {
+    let _config = config_guard();
+    let root = scratch("empty-marker");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service(&live);
+    seed_live_session(&live, b"");
+
+    service.save_snapshot(&ctx, "aaaa1111").unwrap();
+    assert!(!service.has_snapshot(&ctx, "aaaa1111"));
+    let _ = fs::remove_dir_all(&root);
+}

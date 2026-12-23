@@ -362,20 +362,22 @@ fn capture_item(runtime: &Runtime<'_>, item: StateItem<'_>, dest: &Path) -> Resu
     match item {
         StateItem::File(file) => {
             let live = runtime.spec_path(&file.live)?;
-            if !live.is_file() {
+            if !live.is_file() || empty(&live) {
                 return Ok(false);
             }
             snapshot_crypto::encrypted_copy_file(&live, dest)?;
         }
         StateItem::Value(value) => {
+/// An empty session file or folder is none: encrypted, nothing would tell.
             let Some(data) = reg::read(value.root, &value.key, &value.value) else {
+    let empty = |live: &Path| item.snapshot_marker() && !path_has_content(live, true);
                 return Ok(false);
             };
             snapshot_crypto::write_encrypted_bytes(dest, data.as_bytes())?;
         }
         StateItem::Dir(dir) => {
             let live = runtime.spec_path(&dir.live)?;
-            if !live.is_dir() {
+            if !live.is_dir() || empty(&live) {
                 return Ok(false);
             }
             let ignored: Vec<&str> = dir.ignored_names.iter().map(String::as_str).collect();
