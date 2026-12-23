@@ -12,7 +12,9 @@ use super::{
 impl Editor {
     /// The primary button on the field's box `response`: a press places
     /// the caret (Shift extends, a second press selects a word, a third
-    /// the value), a drag extends by the press's unit.
+    /// the value), a drag extends by the press's unit. The secondary button
+    /// places the caret too, for the field menu's Paste, unless it lands on
+    /// the selection, which Cut and Copy then act on.
     pub fn pointer(
         &mut self,
         ui: &Ui,
@@ -21,7 +23,11 @@ impl Editor {
         rules: &Rules,
         layout: &View,
     ) {
-        self.track(ui, response, value, rules, &|at: Pos2| {
+        let selected = |at: Pos2| {
+            let selection = layout.selection_rect(layout.line);
+            selection.is_some_and(|r| r.x_range().contains(at.x))
+        };
+        self.track(ui, response, value, rules, &selected, &|at: Pos2| {
             (hit(layout, at.x), false)
         });
     }
@@ -35,22 +41,29 @@ impl Editor {
         rules: &Rules,
         rows: &Rows,
     ) {
-        self.track(ui, response, value, rules, &|at: Pos2| rows.hit(at));
+        let selection = self.selection();
+        let selected = |at: Pos2| rows.selected(selection.clone(), at);
+        self.track(ui, response, value, rules, &selected, &|at: Pos2| {
+            rows.hit(at)
+        });
     }
 
-    /// The primary button for a field whose `hit` gives the value offset at
-    /// a point, and whether the caret shows at the end of the row before.
+    /// The buttons for a field whose `hit` gives the value offset at a
+    /// point, and whether the caret shows at the end of the row before;
+    /// `selected` says whether the point is on the selection.
     fn track(
         &mut self,
         ui: &Ui,
         response: &Response,
         value: &str,
         rules: &Rules,
+        selected: &dyn Fn(Pos2) -> bool,
         hit: &dyn Fn(Pos2) -> (usize, bool),
     ) {
-        let (pressed, origin, pos, down, time, shift) = ui.input(|i| {
+        let (pressed, menu, origin, pos, down, time, shift) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
+                i.pointer.secondary_pressed(),
                 i.pointer.press_origin(),
                 i.pointer.interact_pos(),
                 i.pointer.primary_down(),
@@ -60,7 +73,7 @@ impl Editor {
         });
         // As `take_focus`: a press in the same frame as the last release
         // reads the hit test.
-        let here = pressed
+        let here = (pressed || menu)
             && (response.is_pointer_button_down_on()
                 || ui
                     .ctx()
@@ -71,8 +84,19 @@ impl Editor {
             let Some(at) = origin.or(pos) else {
                 return;
             };
+            if !pressed && selected(at) {
+                return;
+            }
             let (p, up) = hit(at);
             let p = p.min(n);
+            if !pressed {
+                self.press = None;
+                self.drag = None;
+                self.preedit.clear();
+                self.move_to(p, false);
+                self.upstream = up;
+                return;
+            }
             let count = match self.press {
                 Some((t, last, c))
                     if time - t <= MULTI_CLICK_TIME
