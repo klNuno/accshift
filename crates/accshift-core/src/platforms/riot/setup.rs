@@ -159,7 +159,7 @@ pub(super) fn run_riot_setup_launch(
             if let Err(lock_error) = given_back {
                 restore_previous_profile(app_handle, profile_id, previous_profile_id);
                 finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
-                error = format!("{error}; the client was left as it is: {lock_error}");
+                error = format!("{error}; the client was not started again: {lock_error}");
             }
             error
         }
