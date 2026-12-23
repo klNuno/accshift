@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-Only the latest release line receives security fixes. Older versions are not
-patched; upgrade to the current release before reporting.
+Only the latest published version receives security fixes. Older versions are
+not patched; update before reporting.
 
-| Version | Supported |
-| ------- | --------- |
-| 1.0.x   | Yes       |
-| < 1.0   | No        |
+| Version                      | Supported |
+| ---------------------------- | --------- |
+| The latest published version | Yes       |
+| Any older version            | No        |
 
 ## Reporting a vulnerability
 

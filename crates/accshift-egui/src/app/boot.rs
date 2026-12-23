@@ -273,6 +273,7 @@ impl AppModel {
             boot_error: None,
             booted: None,
             saves: Vec::new(),
+            unsaved_toast: None,
             external_refresh: Default::default(),
             backup: super::backup_flow::BackupFlow::waking(ctx),
             ui_scale: Default::default(),

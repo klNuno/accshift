@@ -101,7 +101,7 @@ Never sent, in any mode: account names, platform identifiers such as SteamID,
 passwords, tokens, cookies, persona or folder names, file paths and log files.
 An event can say "an account was added on Steam"; it cannot say which account.
 Your IP address reaches the server like any request does; the server derives a
-country code from it and never stores the address.
+country code from it and never forwards it to where the events are stored.
 
 [docs/analytics.md](./docs/analytics.md) lists every event and field, shows a
 real payload, says where the data is stored and how to export or delete it. The
