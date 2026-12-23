@@ -300,6 +300,42 @@ fn steam_ids_are_redacted_by_shape() {
 }
 
 #[test]
+fn url_queries_and_credentials_are_redacted() {
+    for (text, expected) in [
+        (
+            "error for url (https://host.test/api/key?secret=a,b&x=1#part)",
+            "error for url (https://host.test/api/key?<query>)",
+        ),
+        (
+            "GET HTTP://user:pa.ss@mail.test:8080/a?b=c failed",
+            "GET HTTP://<userinfo>@mail.test:8080/a?<query> failed",
+        ),
+        (
+            "{\"url\":\"https://token@host.test\",\"next\":\"http://h/?é=ü\"}",
+            "{\"url\":\"https://<userinfo>@host.test\",\"next\":\"http://h/?<query>\"}",
+        ),
+        (
+            "'https://a.test?x=1', then https://b.test/?y=2.",
+            "'https://a.test?<query>', then https://b.test/?<query>.",
+        ),
+    ] {
+        assert_eq!(sanitize_log_text(text), expected);
+        assert_eq!(sanitize_log_text(expected), expected);
+    }
+    // What helps a report stays: the host and the path, and other schemes.
+    for kept in [
+        "https://github.com/owner/repo/releases/latest.json",
+        "https://host.test/docs#anchor",
+        "did it open https://host.test/page?",
+        "https://host.test/@handle",
+        "accshift://switch/steam/main?mode=online",
+        "why? http and https: ://",
+    ] {
+        assert_eq!(sanitize_log_text(kept), kept);
+    }
+}
+
+#[test]
 fn sanitize_log_text_combines_redactions() {
     let input = "user jean@mail.com Hero#1234 550e8400-e29b-41d4-a716-446655440000";
     assert_eq!(sanitize_log_text(input), "user <email> <battletag> <uuid>");
@@ -368,6 +404,34 @@ fn sanitize_log_text_scrubs_xdg_dirs() {
         result,
         "paths %XDG_DATA_HOME%/accshift and %XDG_CONFIG_HOME%/accshift"
     );
+}
+
+// The 32-bit id Steam names the folder after gives the SteamID64 back.
+#[test]
+fn a_steam_userdata_folder_is_redacted() {
+    for (input, expected) in [
+        (
+            r"Could not replace D:\Steam\userdata\12345678\730\local\a.cfg: denied",
+            r"Could not replace D:\Steam\userdata\<steamid>\730\local\a.cfg: denied",
+        ),
+        (
+            r"D:\\Steam\\userdata\\12345678\\730",
+            r"D:\\Steam\\userdata\\<steamid>\\730",
+        ),
+        (
+            "/srv/Steam/userdata/12345678",
+            "/srv/Steam/userdata/<steamid>",
+        ),
+        (
+            r"D:\Steam\UserData\12345678\730",
+            r"D:\Steam\UserData\<steamid>\730",
+        ),
+        ("userdata/anonymous/7", "userdata/anonymous/7"),
+        ("userdata 12345678 é", "userdata 12345678 é"),
+        ("userdata/", "userdata/"),
+    ] {
+        assert_eq!(sanitize_log_text(input), expected);
+    }
 }
 
 // The whole point of the structured layer: `fields` is data, not prose,

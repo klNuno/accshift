@@ -292,6 +292,9 @@ async fn fetch_from(
     Ok(accounts)
 }
 
+// The URL of the bridge can hold its key, in the path or in the query, and a
+// `reqwest::Error` prints the URL it failed on: every error below drops it.
+
 /// POST {url}/accounts with the ids; falls back to GET {url}?ids=... when
 /// the server does not know the route (older third-party servers).
 async fn fetch_chunk(
@@ -308,7 +311,7 @@ async fn fetch_chunk(
     let response = request
         .send()
         .await
-        .map_err(|e| format!("Bridge request failed: {}", e))?;
+        .map_err(|e| format!("Bridge request failed: {}", e.without_url()))?;
 
     let status = response.status();
     if matches!(
@@ -346,7 +349,7 @@ async fn fetch_filtered_get(
     let response = request
         .send()
         .await
-        .map_err(|e| format!("Bridge request failed: {}", e))?;
+        .map_err(|e| format!("Bridge request failed: {}", e.without_url()))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Bridge returned {}", status));
@@ -374,7 +377,7 @@ async fn read_limited_json<T: DeserializeOwned>(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("Bridge response read failed: {e}"))?
+        .map_err(|e| format!("Bridge response read failed: {}", e.without_url()))?
     {
         if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
             return Err("Bridge response too large".to_string());
@@ -480,7 +483,7 @@ async fn check_from(
     let response = request
         .send()
         .await
-        .map_err(|e| format!("Bridge check failed: {}", e))?;
+        .map_err(|e| format!("Bridge check failed: {}", e.without_url()))?;
 
     let status = response.status();
     if matches!(
@@ -631,6 +634,42 @@ mod tests {
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn a_failed_request_never_names_the_bridge_url() {
+        // Three servers that hang up, then a response cut before its end.
+        let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n{";
+        let (base, _requests, server) = serve_responses(vec![vec![], vec![], vec![], cut.to_vec()]);
+        // The key of a link sits in its path or in its query.
+        let url = format!("{base}/api/pathkey?secret=querykey");
+        let id = "76561198000000001";
+        let ids = [id.to_string()];
+        let client = client();
+        let errors = crate::runtime::block_on(async {
+            [
+                fetch_from(&client, &url, "", &ids).await.unwrap_err(),
+                super::fetch_filtered_get(&client, &url, "", &ids)
+                    .await
+                    .unwrap_err(),
+                check_from(&client, &url, "", id).await.unwrap_err(),
+                fetch_from(&client, &url, "", &ids).await.unwrap_err(),
+            ]
+        });
+        server.join().unwrap();
+
+        for (error, start) in errors.iter().zip([
+            "Bridge request failed",
+            "Bridge request failed",
+            "Bridge check failed",
+            "Bridge response read failed",
+        ]) {
+            assert!(error.starts_with(start), "{error}");
+            assert!(
+                !error.contains("pathkey") && !error.contains("querykey"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

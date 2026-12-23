@@ -943,6 +943,33 @@ fn the_releaser_frees_the_name_before_the_service_drops() {
     drop(first);
 }
 
+/// A second launch exits as soon as it has handed its arguments over. What
+/// arrived before the release is there to read right after it: an app that
+/// closes starts again with it.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn launches_handed_over_before_the_release_are_all_delivered() {
+    let identifier = test_identifier("release-late");
+    let first = match single_instance::acquire(&identifier, &["first.exe".into()], "", None) {
+        Launch::Primary(service) => service,
+        other => panic!("first launch: {other:?}"),
+    };
+    let sent: Vec<Vec<String>> = (0..20)
+        .map(|n| vec!["second.exe".to_string(), n.to_string()])
+        .collect();
+    for args in &sent {
+        match single_instance::acquire(&identifier, args, "", None) {
+            Launch::Forwarded => {}
+            other => panic!("second launch: {other:?}"),
+        }
+    }
+    first.releaser()();
+    let received: Vec<Vec<String>> = std::iter::from_fn(|| first.try_recv())
+        .map(|second| second.args)
+        .collect();
+    assert_eq!(received, sent);
+}
+
 /// A relaunch that starts no process leaves the app open: it must still be
 /// the single instance, so the next launch is forwarded to it instead of
 /// opening a second app on the same data.

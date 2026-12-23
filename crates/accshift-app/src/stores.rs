@@ -491,7 +491,7 @@ impl ClientStores {
         self.storage.begin_refresh(next)
     }
 
-    /// Drops the debounced writes not handed out yet: after a restore whose
+    /// Drops the writes not handed out yet: after a restore whose
     /// files could not be read back, they would put the old setup back.
     pub fn discard_pending_saves(&mut self) {
         self.storage.discard_pending_saves();

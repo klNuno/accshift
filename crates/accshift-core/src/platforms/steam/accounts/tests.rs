@@ -1,9 +1,10 @@
 use super::{
     clear_integrated_browser_cache_with, copy_game_settings, forget_account_with,
-    parse_launch_options, remove_loginuser_entry, settle_client_stop, steam_id_to_account_id,
+    get_copyable_games, parse_launch_options, remove_loginuser_entry, settle_client_stop,
+    steam_id_to_account_id,
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // SteamID64 whose account ids are 1 and 2, used to build userdata paths.
 const FROM_ID: &str = "76561197960265729";
@@ -426,61 +427,196 @@ fn remove_loginuser_entry_ignores_braces_inside_strings() {
 }
 
 // -----------------------------------------------------------------------
-// copy_game_settings (stage / backup / swap)
+// copy_game_settings (settings files merged into the target)
 // -----------------------------------------------------------------------
+
+fn game_folder(root: &Path, account: &str) -> PathBuf {
+    root.join("userdata").join(account).join("730")
+}
+
+fn write_game_file(folder: &Path, relative: &str, content: &str) {
+    let path = folder.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn read_game_file(folder: &Path, relative: &str) -> String {
+    fs::read_to_string(folder.join(relative)).unwrap_or_else(|_| "missing".into())
+}
 
 #[test]
 fn copy_game_settings_creates_target_when_absent() {
     let root = copy_test_root("absent");
-    let src = root.join("userdata").join("1").join("730");
-    fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("localconfig.vdf"), b"from-data").unwrap();
+    let source = game_folder(&root, "1");
+    write_game_file(&source, "local/cfg/config.cfg", "from-data");
     // Destination account dir exists but has no copy of app 730 yet.
     fs::create_dir_all(root.join("userdata").join("2")).unwrap();
 
     copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
 
-    let target = root.join("userdata").join("2").join("730");
-    assert_eq!(
-        fs::read_to_string(target.join("localconfig.vdf")).unwrap(),
-        "from-data"
-    );
-    // Staging and backup scratch dirs are cleaned up.
-    assert!(!root
-        .join("userdata")
-        .join("2")
-        .join(".730.copy-staging")
-        .exists());
-    assert!(!root
-        .join("userdata")
-        .join("2")
-        .join(".730.copy-backup")
-        .exists());
+    let target = game_folder(&root, "2");
+    assert_eq!(read_game_file(&target, "local/cfg/config.cfg"), "from-data");
+    // The game folder is all the copy leaves in the account.
+    assert_eq!(fs::read_dir(root.join("userdata/2")).unwrap().count(), 1);
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn copy_game_settings_overwrites_existing_target() {
-    let root = copy_test_root("overwrite");
-    let src = root.join("userdata").join("1").join("730");
-    fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("new.cfg"), b"new").unwrap();
-    // Pre-existing target with different content.
-    let target = root.join("userdata").join("2").join("730");
-    fs::create_dir_all(&target).unwrap();
-    fs::write(target.join("old.cfg"), b"old").unwrap();
+fn copy_game_settings_keeps_the_saves_of_the_target() {
+    let root = copy_test_root("saves");
+    let source = game_folder(&root, "1");
+    let target = game_folder(&root, "2");
+    let saves = [
+        "remote/save1.dat",
+        "remote/progress.dat",
+        "remote/cfg/save1.json",
+        "remote/cfg/career.sav",
+        "remotecache.vdf",
+    ];
+    for file in saves.into_iter().chain(["local/cfg/config.cfg"]) {
+        write_game_file(&source, file, "source");
+        write_game_file(&target, file, "target");
+    }
+    write_game_file(&target, "remote/only-here.sav", "target");
+    write_game_file(&target, "local/cfg/only-here.cfg", "target");
 
     copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
 
-    // The new payload replaced the old one; the stale file is gone.
-    assert_eq!(fs::read_to_string(target.join("new.cfg")).unwrap(), "new");
-    assert!(!target.join("old.cfg").exists());
-    // Backup is removed after a successful swap.
-    assert!(!root
-        .join("userdata")
-        .join("2")
-        .join(".730.copy-backup")
-        .exists());
+    assert_eq!(read_game_file(&target, "local/cfg/config.cfg"), "source");
+    for file in saves
+        .into_iter()
+        .chain(["remote/only-here.sav", "local/cfg/only-here.cfg"])
+    {
+        assert_eq!(read_game_file(&target, file), "target", "{file}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn copy_game_settings_refuses_a_linked_target() {
+    for link in ["730", "730/local", "730/local/cfg"] {
+        let root = copy_test_root("linked");
+        write_game_file(&game_folder(&root, "1"), "local/cfg/config.cfg", "source");
+        let elsewhere = root.join("elsewhere");
+        write_game_file(&elsewhere, "config.cfg", "elsewhere");
+        let link = root.join("userdata/2").join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        crate::test_fs::link_folder(&link, &elsewhere);
+
+        let result = copy_game_settings(&root, FROM_ID, TO_ID, "730");
+
+        assert!(result.is_err(), "{} was followed", link.display());
+        assert_eq!(read_game_file(&elsewhere, "config.cfg"), "elsewhere");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn copy_game_settings_works_with_a_userdata_moved_to_another_disk() {
+    let root = copy_test_root("moved-userdata");
+    let moved = root.join("moved");
+    let _ = fs::remove_dir_all(root.join("userdata"));
+    crate::test_fs::link_folder(&root.join("userdata"), &{
+        fs::create_dir_all(&moved).unwrap();
+        moved.clone()
+    });
+    write_game_file(&game_folder(&root, "1"), "local/cfg/config.cfg", "source");
+    write_game_file(&game_folder(&root, "2"), "local/cfg/config.cfg", "target");
+
+    let result = copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
+
+    assert_eq!((result.copied, result.total, result.error), (1, 1, None));
+    let landed = fs::read_to_string(moved.join("2/730/local/cfg/config.cfg")).unwrap();
+    assert_eq!(landed, "source");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn copy_game_settings_replaces_a_file_the_player_made_read_only() {
+    let root = copy_test_root("read-only");
+    write_game_file(
+        &game_folder(&root, "1"),
+        "local/cfg/cs2_video.txt",
+        "source",
+    );
+    let target = game_folder(&root, "2");
+    write_game_file(&target, "local/cfg/cs2_video.txt", "target");
+    let file = target.join("local/cfg/cs2_video.txt");
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only.clone()).unwrap();
+
+    let result = copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
+
+    assert_eq!((result.copied, result.total, result.error), (1, 1, None));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "source");
+    assert!(fs::metadata(&file).unwrap().permissions().readonly());
+
+    // A failed copy leaves the attribute as well as the bytes.
+    let blocked = crate::storage::block_temp_file(&file);
+    assert!(copy_game_settings(&root, FROM_ID, TO_ID, "730").is_err());
+    drop(blocked);
+    assert!(fs::metadata(&file).unwrap().permissions().readonly());
+    fs::set_permissions(&file, writable).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn copy_game_settings_tells_how_many_files_landed() {
+    let root = copy_test_root("partial");
+    let source = game_folder(&root, "1");
+    let target = game_folder(&root, "2");
+    for file in ["cfg/a.cfg", "cfg/b.cfg", "cfg/c.cfg"] {
+        write_game_file(&source, file, "source");
+        write_game_file(&target, file, "target");
+    }
+    let copy = || copy_game_settings(&root, FROM_ID, TO_ID, "730");
+
+    let blocked = crate::storage::block_temp_file(&target.join("cfg").join("b.cfg"));
+    let result = copy().unwrap();
+    assert_eq!((result.copied, result.total), (1, 3));
+    assert!(result.error.is_some());
+    assert_eq!(read_game_file(&target, "cfg/a.cfg"), "source");
+    assert_eq!(read_game_file(&target, "cfg/b.cfg"), "target");
+    drop(blocked);
+
+    // Nothing landed at all: a failure, not a partial copy.
+    let blocked = crate::storage::block_temp_file(&target.join("cfg").join("a.cfg"));
+    assert!(copy().is_err());
+    drop(blocked);
+
+    // Copying again finishes the job and leaves no temp file.
+    let result = copy().unwrap();
+    assert_eq!((result.copied, result.total, result.error), (3, 3, None));
+    assert_eq!(read_game_file(&target, "cfg/c.cfg"), "source");
+    assert_eq!(fs::read_dir(target.join("cfg")).unwrap().count(), 3);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_game_with_only_saves_has_no_settings_to_copy() {
+    let root = copy_test_root("only-saves");
+    write_game_file(
+        &root,
+        "steamapps/appmanifest_730.acf",
+        "\"AppState\"\n{\n\t\"appid\"\t\"730\"\n\t\"name\"\t\"Demo\"\n}\n",
+    );
+    let source = game_folder(&root, "1");
+    write_game_file(&source, "remote/save1.dat", "save");
+    write_game_file(&source, "remote/cfg/slot1.json", "save");
+    write_game_file(&source, "remotecache.vdf", "index");
+
+    let offered = || get_copyable_games(&root, FROM_ID).unwrap();
+    assert_eq!(offered().len(), 0);
+    let result = copy_game_settings(&root, FROM_ID, TO_ID, "730").unwrap();
+    assert_eq!((result.copied, result.total), (0, 0));
+    assert!(!game_folder(&root, "2").exists());
+
+    write_game_file(&source, "remote/cfg/hero_grid_config.json", "grid");
+    assert_eq!(offered().len(), 1);
+    assert_eq!(offered()[0].app_id, "730");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -638,7 +774,7 @@ fn copy_game_settings_works_while_steam_runs() {
     assert!(probe_saw_steam, "the fake Steam process was not detected");
     result.unwrap();
     assert_eq!(fs::read(target.join("new.cfg")).unwrap(), b"new");
-    assert!(!target.join("old.cfg").exists());
+    assert_eq!(fs::read(target.join("old.cfg")).unwrap(), b"old");
     let _ = fs::remove_dir_all(&root);
 }
 
