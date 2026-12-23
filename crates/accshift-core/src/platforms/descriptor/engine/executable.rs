@@ -254,7 +254,16 @@ fn folder_of(binary: &Path) -> Option<PathBuf> {
     let is_link = fs::symlink_metadata(binary).is_ok_and(|meta| meta.is_symlink());
     let target = is_link.then(|| fs::canonicalize(binary).ok()).flatten();
     let binary = target.as_deref().unwrap_or(binary);
-    binary.parent().map(PathBuf::from)
+    install_folder(binary, cfg!(target_os = "macos")).map(PathBuf::from)
+}
+
+/// The folder `binary` is in. With `bundles`, the whole macOS app around it:
+/// its helpers are not beside its binary.
+pub(super) fn install_folder(binary: &Path, bundles: bool) -> Option<&Path> {
+    let is_bundle = |folder: &&Path| folder.extension().is_some_and(|end| end == "app");
+    let parent = binary.parent()?;
+    let bundle = parent.ancestors().filter(is_bundle).last();
+    Some(bundle.filter(|_| bundles).unwrap_or(parent))
 }
 
 /// The folders the launcher's processes run from.

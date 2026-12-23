@@ -817,3 +817,20 @@ fn closing_inside_the_install_folder_needs_a_launcher_to_look_for() {
     .unwrap_err();
     assert_eq!(err.field, "os.windows.close.insideInstallDir[1]");
 }
+
+#[test]
+fn a_linux_launcher_is_not_told_by_its_folder() {
+    let err = with_windows(|v| {
+        let mut profile = v["os"]["windows"].take();
+        profile["roots"] = serde_json::json!({ "files": ["${HOME}/.demo"] });
+        profile["executable"]["candidates"][0]["template"] = "${HOME}/demo/demo".into();
+        profile["identity"]["source"] = serde_json::json!({
+            "kind": "jsonFile", "path": "${HOME}/.demo/session.json", "key": "id",
+        });
+        profile["state"]["files"][0]["live"] = "${HOME}/.demo/session.json".into();
+        profile["close"]["insideInstallDir"] = serde_json::json!(["Demo.exe"]);
+        v["os"] = serde_json::json!({ "linux": profile });
+    })
+    .unwrap_err();
+    assert_eq!(err.field, "os.linux.close.insideInstallDir", "{err}");
+}

@@ -310,12 +310,14 @@ session out when they exit.
 A name may not be enough: a command-line tool can be called like the launcher, in
 any case. `insideInstallDir` lists those of `processes` that other programs are named
 like. For these names, only the processes that run from the folder of the launcher's
-binary, or from one below it, count as the launcher. When the binary is a link, that is
-the folder of the file it points to. For a `package`, that is the whole package, in any
-version. The others are neither waited for nor closed. When the launcher is not found,
-nobody can tell: a process of that name then stops the operation, and stays open. The
-names that are not in the list are closed wherever they run from, like a helper that
-several launchers of a publisher share.
+binary, or from one below it, count as the launcher. When the binary is a link, that
+is the folder of the file it points to. On macOS, that is the whole `.app` around the
+binary. For a `package`, that is the whole package, in any version. Linux does not
+take this list: an AppImage or a start script runs the launcher from another folder.
+The others are neither waited for nor closed. When the launcher is not found, nobody
+can tell: a process of that name then stops the operation, and stays open. The names
+that are not in the list are closed wherever they run from, like a helper that several
+launchers of a publisher share.
 
 `launch.args` are passed to the binary, optionally only when the resolved binary
 is named `argsOnlyFor`, which is how a launcher reached through an updater stub

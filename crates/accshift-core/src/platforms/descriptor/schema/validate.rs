@@ -222,6 +222,13 @@ impl OsProfile {
                 ));
             }
         }
+        if os == Os::Linux && !self.close.inside_install_dir.is_empty() {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.close.insideInstallDir"),
+                "expected none: on Linux a launcher may run from another folder than its binary",
+            ));
+        }
         if !self.close.inside_install_dir.is_empty() && self.executable.is_none() {
             return Err(DescriptorError::new(
                 source,

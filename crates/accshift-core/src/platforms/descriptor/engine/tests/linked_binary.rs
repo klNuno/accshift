@@ -1,5 +1,6 @@
-//! A launcher reached through a link, in a folder many programs share.
+//! The folder a launcher runs from: through a link, or inside a macOS app.
 
+use super::super::executable::install_folder;
 use super::*;
 use crate::platforms::descriptor::schema::Os;
 
@@ -51,4 +52,18 @@ fn a_launcher_behind_a_link_runs_from_the_folder_the_link_points_to() {
         close.unwrap().note,
         format!("only from {}", folder.display())
     );
+}
+
+#[test]
+fn a_macos_app_keeps_its_helpers_in_its_bundle() {
+    let binary = Path::new("/Applications/Demo.app/Contents/MacOS/Demo");
+    let bundle = Path::new("/Applications/Demo.app");
+    assert_eq!(install_folder(binary, true), Some(bundle));
+
+    let updater = bundle.join("Contents/Frameworks/Updater.app/Contents/MacOS/Updater");
+    assert_eq!(install_folder(&updater, true), Some(bundle));
+
+    let tool = Path::new("/opt/demo/bin/demo");
+    assert_eq!(install_folder(tool, true), Some(Path::new("/opt/demo/bin")));
+    assert_eq!(install_folder(binary, false), binary.parent());
 }
