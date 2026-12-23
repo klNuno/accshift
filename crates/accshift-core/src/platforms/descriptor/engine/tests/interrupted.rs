@@ -6,7 +6,7 @@ use super::*;
 
 /// The launcher names its account in the registry, next to a session file and
 /// a session folder: three steps that a power cut can split.
-fn service(live_root: &Path) -> DescriptorService {
+pub(super) fn service(live_root: &Path) -> DescriptorService {
     let json = fixture(live_root)
         .replace(
             r#""source": { "kind": "synthetic" }"#,
@@ -36,13 +36,13 @@ const CUTS_OF_ONE_STEP: usize = 4;
 /// Every step of [`cut`] went through: only copies are left to delete.
 const DONE: usize = 5;
 
-fn sign_in(live: &Path, id: &str) {
+pub(super) fn sign_in(live: &Path, id: &str) {
     seed_live_session(live, id.as_bytes());
     reg::fake::set(RegistryHive::CurrentUser, TEST_KEY, "userId", id);
 }
 
 /// The account each of the three live items belongs to.
-fn live_owners(live: &Path) -> [String; 3] {
+pub(super) fn live_owners(live: &Path) -> [String; 3] {
     let text = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
     [
         text(live.join("session.json")),
@@ -51,7 +51,7 @@ fn live_owners(live: &Path) -> [String; 3] {
     ]
 }
 
-fn leftovers(live: &Path) -> Vec<String> {
+pub(super) fn leftovers(live: &Path) -> Vec<String> {
     fs::read_dir(live)
         .unwrap()
         .flatten()
@@ -61,7 +61,7 @@ fn leftovers(live: &Path) -> Vec<String> {
 }
 
 /// `aaaa` signed in, `bbbb` captured, and a switch to it cut at `step`.
-fn cut(root: &Path, step: usize) -> (DescriptorService, TempCtx, PathBuf) {
+pub(super) fn cut(root: &Path, step: usize) -> (DescriptorService, TempCtx, PathBuf) {
     let live = root.join("live");
     let ctx = TempCtx {
         root: root.to_path_buf(),
@@ -74,7 +74,12 @@ fn cut(root: &Path, step: usize) -> (DescriptorService, TempCtx, PathBuf) {
     (service, ctx, live)
 }
 
-fn cut_switch(service: &DescriptorService, ctx: &dyn AppContext, target: &str, step: usize) {
+pub(super) fn cut_switch(
+    service: &DescriptorService,
+    ctx: &dyn AppContext,
+    target: &str,
+    step: usize,
+) {
     *service.probes.power_cut_at.lock().unwrap() = Some(step);
     let dead =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.switch(ctx, target)));
@@ -391,5 +396,62 @@ fn an_item_2_0_3_left_aside_in_a_capture_comes_back_at_startup() {
 
     service.settle_at_startup(&ctx).unwrap();
     assert!(folder.join("auth").is_dir());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Others may read and write the file, and nobody deletes or replaces it.
+fn hold_in_place(path: &Path, share: u32) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).share_mode(share).open(path).unwrap()
+}
+
+const FILE_SHARE_READ: u32 = 1;
+const FILE_SHARE_WRITE: u32 = 2;
+
+// Regression: the journal still asked for an undo that had been made, and the
+// next pass made it again over the session signed in to since.
+#[test]
+fn an_undo_that_was_made_is_not_made_again() {
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("cut-undone-journal");
+    let (service, ctx, live) = cut(&root, 2);
+    let journal = service.journal_path(&ctx).unwrap();
+
+    let held = hold_in_place(&journal, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"]);
+    drop(held);
+    assert!(journal.exists());
+
+    sign_in(&live, "cccc");
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(live_owners(&live), ["cccc", "cccc", "cccc"]);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some("cccc"));
+    assert!(!journal.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+// Regression: put back by a copy, and the journal gone with its only trace.
+#[test]
+fn a_copy_left_by_an_undo_is_deleted_later() {
+    let _config = config_guard();
+    let _registry = reg::fake::install();
+    let root = scratch("cut-undone-copy");
+    let (service, ctx, live) = cut(&root, 2);
+    let copy = live.join("session.json.accshift-restore-old");
+
+    let held = hold_in_place(&copy, FILE_SHARE_READ);
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"]);
+    assert!(copy.exists());
+    assert!(service.journal_path(&ctx).unwrap().exists());
+    drop(held);
+
+    service.settle_at_startup(&ctx).unwrap();
+    assert_eq!(live_owners(&live), ["aaaa", "aaaa", "aaaa"]);
+    assert_eq!(leftovers(&live), Vec::<String>::new());
+    assert!(!service.journal_path(&ctx).unwrap().exists());
     let _ = fs::remove_dir_all(&root);
 }

@@ -5,6 +5,10 @@ use super::state_item::StateItem;
 use super::*;
 use crate::platforms::descriptor::schema::{DirItem, FileItem};
 
+/// Where a test cuts a restore that has decrypted everything and has not said
+/// so in its journal yet.
+pub(super) const DECRYPTED: usize = usize::MAX;
+
 impl DescriptorService {
     /// Copies the live session into the account's snapshot, all of it or none:
     /// a capture that fails leaves the previous one whole, and nothing at all
@@ -30,7 +34,9 @@ impl DescriptorService {
                 }
             }
             Ok(())
-        })
+        })?;
+        self.end_doubt(app);
+        Ok(())
     }
 
     /// The account's snapshot directory, or the error naming the way out when
@@ -87,7 +93,11 @@ impl DescriptorService {
             &self.descriptor.id,
             account_id,
             self.capture_target(app),
+            self.live_in_doubt(app),
             self.staging_paths(app, &runtime)?,
+            StateItem::all(&runtime.profile.state)
+                .map(|item| Place::of(item, &runtime))
+                .collect::<Result<_, _>>()?,
         );
         self.write_journal(app, &journal)?;
         let applied = self.apply_restore(app, &runtime, &cache_dir, account_id, &mut journal);
@@ -110,7 +120,11 @@ impl DescriptorService {
         }
         let mut steps = Vec::new();
         self.stage_restore(runtime, cache_dir, &mut steps)?;
+        self.reach_restore_step(DECRYPTED);
         journal.steps = steps.iter().map(Undo::of).collect::<Result<_, _>>()?;
+        for place in &mut journal.places {
+            steps.iter().try_for_each(|step| place.know_after(step))?;
+        }
         self.write_journal(app, journal)?;
         for (index, (step, undo)) in steps.iter().zip(&journal.steps).enumerate() {
             self.reach_restore_step(index);
@@ -119,8 +133,9 @@ impl DescriptorService {
         self.reach_restore_step(steps.len());
         self.record_live_account(app, Some(account_id))?;
         self.reach_restore_step(steps.len() + 1);
-        journal.done = true;
-        self.write_journal(app, journal)?;
+        let in_doubt = std::mem::take(&mut journal.in_doubt);
+        self.mark_done(app, journal)
+            .inspect_err(|_| journal.in_doubt = in_doubt)?;
         self.reach_restore_step(steps.len() + 2);
         Ok(())
     }
@@ -129,6 +144,9 @@ impl DescriptorService {
     fn reach_restore_step(&self, _step: usize) {
         #[cfg(test)]
         {
+            if let Some(hook) = self.probes.at_restore_step.lock().unwrap().as_ref() {
+                hook(_step);
+            }
             let cut_at = *self.probes.power_cut_at.lock().unwrap();
             assert_ne!(cut_at, Some(_step), "power cut");
         }
@@ -325,7 +343,13 @@ impl DescriptorService {
         let cfg = config::load_config(app);
         let marker = self.current_from(&runtime, &cfg);
         if !reads_untracked_sessions(runtime.profile) {
-            return marker;
+            // A switch cut halfway may leave a session nobody vouches for. The
+            // launcher may still name it, which is enough for an account that
+            // has no capture to lose.
+            return marker.filter(|_| !self.live_in_doubt(app)).or_else(|| {
+                self.read_identity_in(&runtime)
+                    .filter(|id| self.require_snapshot(app, &runtime, id).is_err())
+            });
         }
         let Some(live) = self.live_identity(&runtime, &cfg) else {
             return marker;

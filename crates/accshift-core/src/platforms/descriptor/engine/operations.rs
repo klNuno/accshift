@@ -203,6 +203,7 @@ impl DescriptorService {
         )?;
 
         self.clear_live_state(app)?;
+        self.end_doubt(app);
         if self
             .profile()
             .map(|p| p.identity.current == CurrentSource::Config)

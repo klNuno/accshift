@@ -23,6 +23,124 @@ pub(super) struct RestoreJournal {
     staging: Vec<PathBuf>,
     /// Empty while the restore is still decrypting.
     pub(super) steps: Vec<Undo>,
+    /// Every live item, to tell whether someone used the launcher since.
+    pub(super) places: Vec<Place>,
+    /// The live state may mix two accounts, on a platform where only the
+    /// launcher's own id names it: nobody is named, and no capture of it
+    /// replaces another. Lasts until a session is put in place or captured.
+    pub(super) in_doubt: bool,
+}
+
+/// One live item with all that the restore may leave there. Anything else was
+/// written by the launcher.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Place {
+    Path {
+        live: PathBuf,
+        known: Vec<Option<Print>>,
+    },
+    /// The texts are encrypted: one may be a credential.
+    Value {
+        item: RegistryItem,
+        known: Vec<Option<Vec<u8>>>,
+    },
+}
+
+impl Place {
+    pub(super) fn of(item: StateItem<'_>, runtime: &Runtime<'_>) -> Result<Self, String> {
+        let path = |live| Place::Path {
+            live,
+            known: Vec::new(),
+        };
+        let mut place = match item {
+            StateItem::File(file) => path(runtime.spec_path(&file.live)?),
+            StateItem::Dir(dir) => path(runtime.spec_path(&dir.live)?),
+            StateItem::Value(item) => Place::Value {
+                item: item.clone(),
+                known: Vec::new(),
+            },
+        };
+        place.know_now()?;
+        Ok(place)
+    }
+
+    /// Accepts what is there now.
+    fn know_now(&mut self) -> Result<(), String> {
+        match self {
+            Place::Path { live, known } => known.push(print_of(live)),
+            Place::Value { item, known } => known.push(seal(value_text(item))?),
+        }
+        Ok(())
+    }
+
+    /// Accepts what `step` puts there, once it is staged.
+    pub(super) fn know_after(&mut self, step: &RestoreStep) -> Result<(), String> {
+        match (self, step) {
+            (
+                Place::Path { live, known },
+                RestoreStep::File {
+                    staging, live: to, ..
+                }
+                | RestoreStep::Dir { staging, live: to },
+            ) if live == to => known.push(print_of(staging)),
+            (
+                Place::Path { live, known },
+                RestoreStep::RemoveFile { live: to } | RestoreStep::RemoveDir { live: to },
+            ) if live == to => known.push(None),
+            (Place::Value { item, known }, RestoreStep::Value { item: to, data })
+                if same_value(item, to) =>
+            {
+                known.push(seal(Some(data.clone()).filter(|text| !text.is_empty()))?)
+            }
+            (Place::Value { item, known }, RestoreStep::RemoveValue { item: to })
+                if same_value(item, to) =>
+            {
+                known.push(None)
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Whether anyone but the restore wrote there. An item caught between its
+    /// two renames is missing while its copy waits.
+    fn touched(&self, steps: &[Undo]) -> bool {
+        match self {
+            Place::Path { live, known } => {
+                let now = print_of(live);
+                let moving = now.is_none()
+                    && steps.iter().any(|step| {
+                        step.live() == Some(live) && step.backup().is_some_and(Path::exists)
+                    });
+                !moving && !known.contains(&now)
+            }
+            Place::Value { item, known } => {
+                let now = value_text(item);
+                !known.iter().any(|text| match (text, &now) {
+                    (Some(text), Some(now)) => {
+                        crate::secrets::decrypt_bytes(text).is_ok_and(|text| text == now.as_bytes())
+                    }
+                    (None, None) => true,
+                    _ => false,
+                })
+            }
+        }
+    }
+}
+
+fn value_text(item: &RegistryItem) -> Option<String> {
+    reg::read(item.root, &item.key, &item.value)
+}
+
+fn same_value(one: &RegistryItem, other: &RegistryItem) -> bool {
+    one.root == other.root && one.key == other.key && one.value == other.value
+}
+
+fn seal(text: Option<String>) -> Result<Option<Vec<u8>>, String> {
+    text.map(|text| crate::secrets::encrypt_bytes(text.as_bytes()))
+        .transpose()
+        .map_err(|e| e.to_string())
 }
 
 impl RestoreJournal {
@@ -30,7 +148,9 @@ impl RestoreJournal {
         platform: &str,
         account: &str,
         outgoing: Option<String>,
+        in_doubt: bool,
         staging: Vec<PathBuf>,
+        places: Vec<Place>,
     ) -> Self {
         Self {
             platform: platform.to_string(),
@@ -39,6 +159,8 @@ impl RestoreJournal {
             done: false,
             staging,
             steps: Vec::new(),
+            places,
+            in_doubt,
         }
     }
 }
@@ -56,6 +178,19 @@ impl DescriptorService {
         let bytes = serde_json::to_vec(journal)
             .map_err(|e| format!("Could not write the restore journal: {e}"))?;
         crate::storage::write_bytes_atomic(&self.journal_path(app)?, &bytes)
+    }
+
+    /// Marks the journal done, once the disk says so too: an older one still
+    /// asking for an undo would be believed.
+    pub(super) fn mark_done(
+        &self,
+        app: &dyn AppContext,
+        journal: &mut RestoreJournal,
+    ) -> Result<(), String> {
+        journal.done = true;
+        let written = self.write_journal(app, journal);
+        journal.done = written.is_ok();
+        written
     }
 
     /// Every place a restore may decrypt to, and the copies an earlier one
@@ -94,7 +229,7 @@ impl DescriptorService {
         journal: RestoreJournal,
         applied: Result<(), String>,
     ) -> Result<(), String> {
-        let failures = self.settle(app, journal);
+        let failures = self.settle(app, journal, false);
         applied.map_err(|mut message| {
             for failure in failures {
                 message.push_str("; could not undo: ");
@@ -107,26 +242,65 @@ impl DescriptorService {
     /// Takes a restore to its end: undone unless it is done, then the copies
     /// deleted. What could not be undone or deleted yet stays in the journal,
     /// for the next pass to try again. Only an undo that fails is a failure.
-    fn settle(&self, app: &dyn AppContext, mut journal: RestoreJournal) -> Vec<String> {
+    ///
+    /// After a cut, someone may have used the launcher before this runs. The
+    /// live state is then theirs, whole or not, and an undo would put half of
+    /// an older session beside it. It stays as it is and nobody is named: both
+    /// accounts of the switch have a good capture.
+    fn settle(
+        &self,
+        app: &dyn AppContext,
+        mut journal: RestoreJournal,
+        after_a_cut: bool,
+    ) -> Vec<String> {
         let mut failures = Vec::new();
         if !journal.done {
-            failures = roll_back(&mut journal.steps);
-            if failures.is_empty() {
-                failures.extend(
-                    self.record_live_account(app, journal.outgoing.as_deref())
-                        .err(),
-                );
+            let used = after_a_cut
+                && journal
+                    .places
+                    .iter()
+                    .any(|place| place.touched(&journal.steps));
+            if used {
+                journal.in_doubt = self.only_the_launcher_names();
+            } else {
+                failures = roll_back(&mut journal.steps, &mut journal.staging);
+                if !failures.is_empty() {
+                    // An undo that stopped halfway is no one else's doing.
+                    failures.extend(
+                        journal
+                            .places
+                            .iter_mut()
+                            .filter_map(|place| place.know_now().err()),
+                    );
+                }
             }
-            journal.done = failures.is_empty();
+            if failures.is_empty() {
+                let owner = journal.outgoing.as_deref().filter(|_| !used);
+                failures.extend(self.record_live_account(app, owner).err());
+            }
+            if failures.is_empty() {
+                if let Err(error) = self.mark_done(app, &mut journal) {
+                    if used {
+                        // Nothing else keeps the doubt.
+                        failures.push(error);
+                    }
+                }
+            }
         }
         if journal.done {
             journal.steps.retain(|step| step.forget_backup().is_err());
+            journal.places.clear();
         }
         journal.staging.retain(|path| remove(path).is_err());
 
-        let over = journal.done && journal.steps.is_empty() && journal.staging.is_empty();
+        let over = journal.done
+            && !journal.in_doubt
+            && journal.steps.is_empty()
+            && journal.staging.is_empty();
         let kept = if over {
-            self.journal_path(app).and_then(|path| remove(&path))
+            self.journal_path(app)
+                .and_then(|path| remove(&path))
+                .or_else(|_| self.write_journal(app, &journal))
         } else {
             self.write_journal(app, &journal)
         };
@@ -205,7 +379,7 @@ impl DescriptorService {
             redact_id(&journal.account),
             journal.done
         );
-        let failures = self.settle(app, journal);
+        let failures = self.settle(app, journal, true);
         if !failures.is_empty() {
             return Err(format!(
                 "Could not undo an interrupted switch: {}",
@@ -219,6 +393,39 @@ impl DescriptorService {
             detail,
         );
         Ok(())
+    }
+
+    /// Whether no record can say that nobody is signed in: the launcher's own
+    /// id is read as it is.
+    fn only_the_launcher_names(&self) -> bool {
+        self.profile().is_ok_and(|profile| {
+            profile.identity.current == CurrentSource::Identity
+                && !matches!(profile.identity.source, IdentitySource::LogTail { .. })
+        })
+    }
+
+    /// Whether the launcher's id is not to be believed. A journal that cannot
+    /// be read right now may say so.
+    pub(super) fn live_in_doubt(&self, app: &dyn AppContext) -> bool {
+        if !self.only_the_launcher_names() {
+            return false;
+        }
+        match self.journal_path(app).map(fs::read) {
+            Ok(Ok(bytes)) => serde_json::from_slice::<RestoreJournal>(&bytes)
+                .map_or(true, |journal| journal.in_doubt),
+            Ok(Err(e)) => e.kind() != std::io::ErrorKind::NotFound,
+            Err(_) => false,
+        }
+    }
+
+    /// The live session is known again: another one is in place, or it was
+    /// captured whole under the id it names.
+    pub(super) fn end_doubt(&self, app: &dyn AppContext) {
+        let journal = self.read_journal(app).ok().flatten();
+        if let Some(mut journal) = journal.filter(|journal| journal.done && journal.in_doubt) {
+            journal.in_doubt = false;
+            self.settle(app, journal, false);
+        }
     }
 
     /// Says whose session is live, `None` when nobody can tell, for the

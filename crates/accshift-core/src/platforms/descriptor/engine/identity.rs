@@ -293,6 +293,7 @@ impl DescriptorService {
     pub(super) fn current_account_id(&self, app: &dyn AppContext) -> Option<String> {
         let runtime = self.runtime(app).ok()?;
         self.current_from(&runtime, &config::load_config(app))
+            .filter(|_| !self.live_in_doubt(app))
     }
 
     pub(super) fn current_from(&self, runtime: &Runtime<'_>, cfg: &AppConfig) -> Option<String> {

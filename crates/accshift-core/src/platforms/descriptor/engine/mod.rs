@@ -137,7 +137,12 @@ struct TestProbes {
     /// Panics before this step of a restore, which stops it with nothing
     /// cleaned up, as a power cut would.
     power_cut_at: std::sync::Mutex<Option<usize>>,
+    /// Runs before each step of a restore.
+    at_restore_step: std::sync::Mutex<Option<StepHook>>,
 }
+
+#[cfg(test)]
+type StepHook = Box<dyn Fn(usize) + Send>;
 
 #[cfg(test)]
 fn probe(counter: &std::sync::atomic::AtomicUsize) {

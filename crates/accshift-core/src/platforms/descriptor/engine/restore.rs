@@ -195,14 +195,18 @@ pub(super) fn apply_restore_step(step: &RestoreStep, undo: &Undo) -> Result<(), 
 }
 
 /// Undoes the steps, last first, and keeps in `steps` the ones that could not
-/// be. Returns why.
-pub(super) fn roll_back(steps: &mut Vec<Undo>) -> Vec<String> {
+/// be. Returns why. A step undone by a copy may leave its backup: they all go
+/// to `copies`, to be deleted.
+pub(super) fn roll_back(steps: &mut Vec<Undo>, copies: &mut Vec<PathBuf>) -> Vec<String> {
     let mut failures = Vec::new();
     let mut left: Vec<Undo> = std::mem::take(steps)
         .into_iter()
         .rev()
         .filter(|step| match step.undo() {
-            Ok(()) => false,
+            Ok(()) => {
+                copies.extend(step.backup().map(PathBuf::from));
+                false
+            }
             Err(error) => {
                 failures.push(error);
                 true
