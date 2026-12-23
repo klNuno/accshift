@@ -67,9 +67,9 @@ impl RealBackend {
     /// The startup maintenance: arms the keyring index, then on a
     /// background thread re-encrypts legacy plaintext snapshots, purges the
     /// plaintext backups, sweeps Riot rollback copies, deletes the WebView2
-    /// caches older installs left and frees orphaned keyring entries, each locked
-    /// step under the cross-process write lock. Call
-    /// once after [`Self::begin_session`], before any action can write a
+    /// caches older installs left and the temp files of writes cut short, and
+    /// frees orphaned keyring entries, each locked step under the cross-process
+    /// write lock. Call once after [`Self::begin_session`], before any action can write a
     /// secret. Touches the real keyring, so tests never call it.
     pub fn spawn_maintenance(&self) -> std::thread::JoinHandle<()> {
         spawn_snapshot_upgrade(self.ctx.clone())
@@ -239,6 +239,16 @@ impl Maintenance for SystemMaintenance {
 
     fn prune_caches(&mut self) {
         prune_webview_caches(&self.ctx);
+        let removed = accshift_core::storage::remove_stale_temp_files(&self.ctx);
+        if removed > 0 {
+            let _ = logging::append_app_log(
+                &self.ctx,
+                "info",
+                "backend.temp-files",
+                &format!("Deleted {removed} temp file(s) a write cut short left"),
+                None,
+            );
+        }
     }
 
     fn keyring_gc(&mut self) {

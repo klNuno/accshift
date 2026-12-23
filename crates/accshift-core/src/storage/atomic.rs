@@ -115,6 +115,52 @@ pub(super) fn unique_tmp_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name(format!(".accshift-{}-{n}.tmp", std::process::id()))
 }
 
+/// Whether `name` is one [`unique_tmp_path`] gives.
+fn is_tmp_name(name: &str) -> bool {
+    let numbers = name
+        .strip_prefix(".accshift-")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .and_then(|rest| rest.split_once('-'));
+    numbers.is_some_and(|(process, n)| {
+        [process, n]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// A temp file younger than this may belong to a write that goes on.
+const STALE_TMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Deletes the temp files that writes cut short left in the state folders, and
+/// returns how many. Each holds a whole copy of the file it was to replace.
+pub fn remove_stale_temp_files(app_handle: &dyn AppContext) -> usize {
+    let roots = [app_data_root(app_handle), app_local_data_root(app_handle)];
+    let mut folders: Vec<_> = roots
+        .into_iter()
+        .flatten()
+        .map(|r| r.join("state"))
+        .collect();
+    folders.extend(restore_journals_dir(app_handle));
+    folders.extend(client_store_folders(app_handle));
+    folders.sort();
+    folders.dedup();
+    let now = std::time::SystemTime::now();
+    let stale = |entry: &fs::DirEntry| {
+        // Of the entry itself: a link is not followed.
+        let written = entry.metadata().ok().filter(fs::Metadata::is_file);
+        entry.file_name().to_str().is_some_and(is_tmp_name)
+            && written
+                .and_then(|metadata| now.duration_since(metadata.modified().ok()?).ok())
+                .is_some_and(|age| age >= STALE_TMP_AGE)
+    };
+    folders
+        .iter()
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|entry| stale(entry) && fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
 /// Writes `bytes` to a new temp file next to `path`, synced.
 fn stage_tmp(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<std::path::PathBuf, String> {
     let tmp_path = unique_tmp_path(path);

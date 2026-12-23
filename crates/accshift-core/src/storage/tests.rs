@@ -531,3 +531,41 @@ fn an_outside_change_between_two_window_moves_still_shows() {
     fs::write(&path, "{ not json").unwrap();
     assert_ne!(config_fingerprints(&ctx)[1], after[1]);
 }
+
+/// A write stopped before its rename leaves the whole new file beside the old.
+#[test]
+fn only_old_temp_files_of_the_state_folders_are_deleted() {
+    let root = unique_test_root("stale-temp");
+    let ctx = TestCtx { root: root.clone() };
+    let state = app_data_root(&ctx).unwrap().join("state");
+    let user = client_store_path(&ctx, STORE_FOLDERS).unwrap();
+    let user = user.parent().unwrap();
+    let write = |path: PathBuf, minutes: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"{}").unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        let age = std::time::Duration::from_secs(minutes * 60);
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        path
+    };
+    let gone = [
+        write(state.join(".accshift-4242-0.tmp"), 61),
+        write(user.join(".accshift-1-17.tmp"), 9000),
+    ];
+    let kept = [
+        write(state.join(".accshift-4242-1.tmp"), 5),
+        write(state.join(".accshift-x-1.tmp"), 9000),
+        write(state.join(".accshift-4242.tmp"), 9000),
+        write(state.join("portable-config.json"), 9000),
+        write(user.join("notes.tmp"), 9000),
+        write(root.join(".accshift-4242-2.tmp"), 9000),
+    ];
+    assert_eq!(remove_stale_temp_files(&ctx), 2);
+    for path in gone {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    for path in kept {
+        assert!(path.exists(), "{}", path.display());
+    }
+}
