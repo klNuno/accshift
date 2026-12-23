@@ -31,7 +31,16 @@ impl BackendError {
     /// True when an operation (a switch, here or in the CLI) kept the
     /// cross-process lock longer than the call could wait.
     pub fn is_lock_contended(&self) -> bool {
-        self.message == accshift_core::lock::LockError::Contended.to_string()
+        use accshift_core::lock::LockError::{Busy, Contended};
+        [Busy, Contended]
+            .iter()
+            .any(|error| self.message == error.to_string())
+    }
+
+    /// The Steam game a refused call would have closed: it goes through once
+    /// the user agrees and the call says so.
+    pub fn running_game(&self) -> Option<&str> {
+        accshift_core::platforms::steam::running_game_name(&self.message)
     }
 }
 

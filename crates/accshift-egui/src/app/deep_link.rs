@@ -25,7 +25,8 @@ use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
 use egui::Context;
 
-use super::{Action, AppModel};
+use super::running_game::Held;
+use super::{Action, AppModel, SwitchStart};
 
 mod deck;
 
@@ -40,6 +41,8 @@ enum Waiting {
     Confirm(ConfirmTicket),
     /// The operation id, unique across tabs even for identical account ids.
     Switch(u64),
+    /// A switch that has not started: an add still holds the launcher.
+    Queued,
 }
 
 /// The controller and what it waits for.
@@ -48,6 +51,9 @@ pub(super) struct DeepLinks {
     pub(super) controller: DeepLinkController,
     waiting: Option<Waiting>,
     verification: Option<deck::Verification>,
+    /// What each key was told.
+    #[cfg(test)]
+    pub(super) replies: Vec<accshift_app::lifecycle::deep_link::DeckResult>,
 }
 
 impl DeepLinks {
@@ -64,7 +70,7 @@ impl DeepLinks {
 const POLL_EVERY: Duration = Duration::from_millis(100);
 
 /// `account.displayName || account.username || account.id`.
-fn account_label(account: &PlatformAccount) -> String {
+pub(super) fn account_label(account: &PlatformAccount) -> String {
     [&account.display_name, &account.username, &account.id]
         .into_iter()
         .find(|value| !value.is_empty())
@@ -161,14 +167,15 @@ impl AppModel {
         }
         // A visible grid marks success itself. For links the controller
         // supplies the success message, including after a tab change.
-        if !switched || (!linked && !report.applied) {
-            if let Some(toast) = report.feedback {
+        let running_game = match &report.status {
+            SwitchStatus::GameRunning(game) => Some(game.clone()),
+            _ => None,
+        };
+        if running_game.is_none() && (!switched || (!linked && !report.applied)) {
+            if let Some(toast) = report.feedback.clone() {
                 if matches!(report.status, SwitchStatus::Failed(_)) {
-                    self.recovery_toast(
-                        toast,
-                        "common.retry",
-                        format!("switch:{}:{}", report.platform_id, report.account_id),
-                    );
+                    let retry = format!("switch:{}:{}", report.platform_id, report.account_id);
+                    self.switch_failed_toast(toast, retry);
                 } else {
                     self.toasts.push_sticky(toast, Instant::now());
                 }
@@ -181,6 +188,53 @@ impl AppModel {
                 SwitchStatus::SignInRequired => DeepLinkAnswer::SignInRequired,
                 _ => DeepLinkAnswer::Switched(switched),
             };
+            self.step_deep_link(ctx, Step::Answer(answer));
+        }
+        // Asked once the link is answered: its own confirm comes first.
+        if let Some(game) = running_game {
+            let account = self
+                .booted
+                .as_ref()
+                .and_then(|b| b.accounts.loading.loader.account(&report.account_id))
+                .cloned();
+            let asked = account
+                .is_some_and(|account| self.ask_to_quit_game(ctx, &game, Held::Account(account)));
+            if let Some(toast) = report.feedback.filter(|_| !asked) {
+                self.recovery_toast(
+                    toast,
+                    "common.retry",
+                    format!("switch:{}:{}", report.platform_id, report.account_id),
+                );
+            }
+        }
+    }
+
+    /// Whether the switch that waits for an add answers a link or a shortcut.
+    pub(super) fn link_waits_for_add(&self) -> bool {
+        matches!(self.deep_links.waiting, Some(Waiting::Queued))
+    }
+
+    /// What became of the switch a link or a shortcut asked for: one that
+    /// waits keeps it open.
+    pub(super) fn link_switch_started(&mut self, ctx: &Context, start: SwitchStart) {
+        let operation = self
+            .booted
+            .as_ref()
+            .and_then(|b| b.accounts.loading.loader.active_switch_id());
+        self.deep_links.waiting = match (start, operation) {
+            (SwitchStart::Started, Some(id)) => Some(Waiting::Switch(id)),
+            (SwitchStart::Waiting, _) => Some(Waiting::Queued),
+            _ => None,
+        };
+        if self.deep_links.waiting.is_none() {
+            self.step_deep_link(ctx, Step::Answer(DeepLinkAnswer::Switched(false)));
+        }
+    }
+
+    /// The waiting switch will not run: answers the link that asked for it.
+    pub(super) fn waiting_link_dropped(&mut self, ctx: &Context, answer: DeepLinkAnswer) {
+        if self.link_waits_for_add() {
+            self.deep_links.waiting = None;
             self.step_deep_link(ctx, Step::Answer(answer));
         }
     }
@@ -294,20 +348,12 @@ impl AppModel {
                 }
                 DeepLinkAction::Switch(account) => {
                     // A shortcut switches as the account's card does.
-                    let started = if self.deep_links.controller.is_shortcut() {
-                        self.switch_loaded_account(&account.id)
+                    let start = if self.deep_links.controller.is_shortcut() {
+                        self.switch_loaded_account(ctx, &account.id)
                     } else {
-                        self.switch_account(&account)
+                        self.switch_linked_account(ctx, &account.id)
                     };
-                    let operation = self
-                        .booted
-                        .as_ref()
-                        .and_then(|b| b.accounts.loading.loader.active_switch_id());
-                    if let Some(id) = operation.filter(|_| started) {
-                        self.deep_links.waiting = Some(Waiting::Switch(id));
-                    } else {
-                        self.step_deep_link(ctx, Step::Answer(DeepLinkAnswer::Switched(false)));
-                    }
+                    self.link_switch_started(ctx, start);
                 }
             }
         }

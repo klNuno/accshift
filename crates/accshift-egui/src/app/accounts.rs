@@ -16,6 +16,7 @@
 //! `AddFlowStarted`, polls its setup on the same frame tick and puts its
 //! pending card, forced open on the setup sections, in the lists.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -172,6 +173,10 @@ pub struct Accounts {
     /// The selected ids while the bulk edit mode is open: the cards
     /// turn accent when selected and switch on one click.
     pub bulk_selection: Option<BTreeSet<String>>,
+    /// The account of this tab whose switch waits for an add to end.
+    pub waiting_switch: Option<String>,
+    /// The account whose Reconnect is closing and opening its launcher.
+    pub busy_account: Option<String>,
     /// The card being pressed or dragged.
     pub drag: DragManager,
     /// The ids of the dragged card's list as last rendered.
@@ -249,6 +254,8 @@ impl Accounts {
             cs2: Cs2Cards::default(),
             tour: None,
             bulk_selection: None,
+            waiting_switch: None,
+            busy_account: None,
             drag: DragManager::default(),
             drag_order: Vec::new(),
             add_flow: PlatformAddFlow::new(),
@@ -309,26 +316,34 @@ impl Accounts {
         tab: &str,
         account: &PlatformAccount,
         persona_switching: bool,
+        close_game: CloseGame,
     ) -> bool {
         self.with_loading(jobs, stores, tab, |loading, ctx| {
-            loading.handle_account_switch(ctx, account, persona_switching)
+            loading.handle_account_switch(ctx, account, persona_switching, close_game)
         })
     }
 
     /// The add button: refused while the tab is unusable, an add
     /// runs or a setup is open. A setup the platform starts lands as
-    /// `AddFlowStarted` from [`Self::update`].
-    pub fn add_account(&mut self, jobs: &Jobs, stores: &mut ClientStores, tab: &str) -> bool {
+    /// `AddFlowStarted` from [`Self::update`]. `close_game`: the user agreed
+    /// to quit the running Steam game.
+    pub fn add_account(
+        &mut self,
+        jobs: &Jobs,
+        stores: &mut ClientStores,
+        tab: &str,
+        close_game: CloseGame,
+    ) -> bool {
         let active = self.add_flow.is_active();
         self.with_loading(jobs, stores, tab, |loading, ctx| {
-            loading.handle_add_account_click(ctx, active)
+            loading.handle_add_account_click(ctx, active, close_game)
         })
     }
 
     pub fn reconnect_roblox(&mut self, jobs: &Jobs, stores: &mut ClientStores, id: String) {
         let active = self.add_flow.is_active();
         if self.with_loading(jobs, stores, "roblox", |loading, ctx| {
-            loading.start_setup(ctx, active, Some(id))
+            loading.start_setup(ctx, active, Some(id), CloseGame::NO)
         }) {
             // Quick Login's code is shown at the root, never inside a search.
             self.navigate_to(stores, "roblox", None);
@@ -375,6 +390,12 @@ impl Accounts {
         self.with_add_flow(jobs, tab, Instant::now(), |flow, ctx| {
             flow.cancel_if_conflicting(ctx, platform_id, account_id)
         });
+    }
+
+    /// An add or its cancel still talks to its launcher: a switch would
+    /// find it taken.
+    pub fn add_settling(&self) -> bool {
+        self.loading.adding() || self.add_flow.is_cancelling()
     }
 
     /// True when `account_id` is the pending setup card's.
@@ -626,6 +647,8 @@ impl Accounts {
             active_tab: tab,
             pending_setup_account: self.setup.as_ref().map(|(account, _)| account),
             bulk_selection: self.bulk_selection.as_ref(),
+            waiting_switch: self.waiting_switch.as_deref(),
+            busy_account: self.busy_account.as_deref(),
             drag_item: self.drag.drag_item(),
             collapsed_sections: self.pipeline.collapsed_sections(),
         };

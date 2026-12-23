@@ -62,6 +62,8 @@ pub enum LoadingEvent {
         roblox_reconnect_id: Option<String>,
         toast: Toast,
     },
+    /// The add was refused over this running Steam game.
+    AddGameRunning(String),
     /// A toast that stays until [`LoadingEvent::DismissToast`] with its text.
     StickyToast(Toast),
     /// Remove the sticky toast showing this text.

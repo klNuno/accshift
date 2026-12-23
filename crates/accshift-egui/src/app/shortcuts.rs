@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use accshift_app::actions::keyboard::KeyCommand;
+use accshift_app::actions::keyboard::{listed_shortcuts, KeyCommand};
 use accshift_app::error::BackendResult;
 use accshift_app::jobs::{Pending, Poll};
 use accshift_app::lifecycle::deep_link::DeepLinkSwitchRequest;
@@ -913,7 +913,10 @@ impl AppModel {
             // Nothing could fire: the tab offers nothing to listen for.
             picker.clear();
         }
+        let mut in_app = listed_shortcuts(b.runtime_os == RuntimeOs::Macos);
+        in_app.retain(|(key, _)| settings.personas_enabled || *key != "titlebar.personas");
         ShortcutsView {
+            in_app,
             available,
             stops_on_close: !(b.runtime_os == RuntimeOs::Windows && settings.close_to_tray),
             rows,

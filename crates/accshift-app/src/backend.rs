@@ -7,6 +7,7 @@
 
 use crate::error::BackendResult;
 use crate::types::*;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -47,6 +48,29 @@ impl SupportDiagnostic {
             self.cause
         )
     }
+}
+
+thread_local! {
+    static DIAGNOSTIC_MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs a backend call nobody asked for: what fails in it on this thread does
+/// not replace [`Backend::support_diagnostic`].
+pub(crate) fn without_diagnostic<R>(run: impl FnOnce() -> R) -> R {
+    /// Unmutes on a panic too: the job threads outlive one.
+    struct Unmute;
+    impl Drop for Unmute {
+        fn drop(&mut self) {
+            DIAGNOSTIC_MUTED.set(false);
+        }
+    }
+    DIAGNOSTIC_MUTED.set(true);
+    let _unmute = Unmute;
+    run()
+}
+
+pub(crate) fn diagnostic_muted() -> bool {
+    DIAGNOSTIC_MUTED.get()
 }
 
 /// The logic layer the UI talks to. `Send + Sync` so one instance serves the
@@ -121,7 +145,13 @@ pub trait Backend: Send + Sync {
         account_id: &str,
         params: &Value,
     ) -> BackendResult<()>;
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()>;
+    /// `close_game`: the user agreed to quit the running Steam game.
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: &CloseGame,
+    ) -> BackendResult<()>;
     /// Swaps the account's saved session with the one it replaced. A switch
     /// when the account is the one signed in, so the PIN guards it the same.
     fn platform_restore_previous_session(
@@ -200,6 +230,7 @@ pub trait Backend: Send + Sync {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: &CloseGame,
     ) -> BackendResult<()>;
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>>;
     /// Ids without a result are absent from the map.
@@ -223,7 +254,9 @@ pub trait Backend: Send + Sync {
     ) -> BackendResult<BulkEditResult>;
     fn steam_get_copyable_games(&self, from_steam_id: &str) -> BackendResult<Vec<CopyableGame>>;
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()>;
-    fn steam_clear_browser_cache(&self) -> BackendResult<()>;
+    /// `params`: as a Steam switch takes them.
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()>;
+    fn steam_is_running(&self) -> BackendResult<bool>;
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult>;
     fn steam_get_account_games(&self, steam_id: &str) -> BackendResult<Vec<CopyableGame>>;
 
@@ -245,7 +278,9 @@ pub trait Backend: Send + Sync {
     // ---------------------------------------------------------------- Riot, Roblox
 
     fn riot_capture_profile(&self, profile_id: &str) -> BackendResult<()>;
-    fn riot_open_client(&self) -> BackendResult<()>;
+    /// Opens the client to sign in to the profile. Another account in place
+    /// is saved and signed out first, and the profile becomes current.
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()>;
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()>;
     /// Riot profile ids whose saved session is past its restore window,
     /// read offline from the snapshots. Unreadable ones are left out.

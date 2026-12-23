@@ -82,8 +82,6 @@ pub struct BulkProps<'a> {
     pub selected: usize,
     pub selected_ids: &'a [String],
     pub accounts: &'a [accshift_app::platforms::PlatformAccount],
-    /// The active account is selected: the warning shows.
-    pub active_selected: bool,
     /// `--accent-fg`, Next's and Apply's text.
     pub accent_fg: Rgba,
     pub focus_visible: bool,

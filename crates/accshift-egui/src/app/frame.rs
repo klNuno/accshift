@@ -22,6 +22,7 @@ impl AppModel {
             o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses;
             o.zoom_with_keyboard = false;
         });
+        super::keys::drop_confirm_repeats(&ctx);
         let now = ctx.input(|i| i.time);
         self.last_time = now;
         self.poll_boot(&ctx);
@@ -39,7 +40,7 @@ impl AppModel {
         self.pump_submenus();
         self.pump_tasks(&ctx);
         self.tick_onboarding(&ctx, now);
-        self.tick_bulk_edit();
+        self.tick_bulk_edit(&ctx);
         self.sync_grid_modes();
         // No transform scope outlives the frame that opened it.
         crate::ui::text::set_transform(&ctx, None);
@@ -146,7 +147,8 @@ impl AppModel {
     }
 
     /// What the grid shows besides the accounts: the tour's fake accounts,
-    /// which replace the grid while it runs, and the bulk edit selection.
+    /// which replace the grid while it runs, the bulk edit selection and the
+    /// switch that waits for an add.
     fn sync_grid_modes(&mut self) {
         let Some(b) = self.booted.as_mut() else {
             return;
@@ -156,6 +158,13 @@ impl AppModel {
             .bulk
             .is_open()
             .then(|| b.bulk.selected_ids().iter().cloned().collect());
+        b.accounts.waiting_switch = self
+            .waiting_switch
+            .as_ref()
+            .filter(|waiting| waiting.platform == b.nav.active_tab)
+            .map(|waiting| waiting.account.clone());
+        let menu_switch = self.menu_switch.as_ref();
+        b.accounts.busy_account = menu_switch.and_then(|switch| switch.account_id.clone());
     }
 
     /// One frame of the accounts: loads, switches, the add flow and avatar
@@ -190,7 +199,9 @@ impl AppModel {
         );
         self.apply_loading_events(ctx, events);
         self.apply_add_flow_events(flow_events);
-        self.finish_palette_switch();
+        self.poll_palette_lists();
+        self.finish_palette_switch(ctx);
+        self.finish_waiting_switch(ctx);
     }
 
     /// Expired toasts go before drawing, and the next expiry wakes the UI.

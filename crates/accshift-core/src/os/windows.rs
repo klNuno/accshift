@@ -315,13 +315,19 @@ fn shell_execute(verb: &str, file: &str, args: &str) -> Result<(), AppError> {
     let verb_w = to_wide_null(verb);
     let file_w = to_wide_null(file);
     let params_w = to_wide_null(args);
+    // Else the program starts in the folder accshift happens to run from.
+    let folder_w = Path::new(file)
+        .parent()
+        .map(|folder| to_wide_null(&folder.to_string_lossy()));
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb_w.as_ptr(),
             file_w.as_ptr(),
             params_w.as_ptr(),
-            std::ptr::null(),
+            folder_w
+                .as_ref()
+                .map_or(std::ptr::null(), |folder| folder.as_ptr()),
             SW_SHOWNORMAL,
         )
     };
@@ -372,31 +378,45 @@ fn quote_windows_args(args: &[String]) -> String {
     out
 }
 
-pub fn kill_and_relaunch_steam_elevated(
-    steam_path: &Path,
-    launch_options: &[String],
-) -> Result<(), AppError> {
-    // The only caller reaches this path after stop_steam already tried a
-    // same-privilege kill of steam.exe/steamwebhelper.exe and got back
-    // AppError::SteamElevated, i.e. Steam is already confirmed running
-    // elevated and unkillable at our privilege level. Repeating that same
-    // kill+wait cycle here is guaranteed to fail again and only adds dead
-    // time before the UAC prompt, so go straight to the elevated relaunch
-    // and let the elevated Steam instance itself replace/exit via the
-    // runas-launched process.
-    let steam_exe = steam_path.join(steam_executable_name());
-    let args = quote_windows_args(launch_options);
-    shell_execute("runas", &steam_exe.to_string_lossy(), &args)
-}
-
-pub fn request_steam_shutdown(steam_path: &Path) -> bool {
+pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> super::ShutdownRequest {
     let steam_exe = steam_path.join(steam_executable_name());
     if !steam_exe.exists() {
-        return false;
+        return super::ShutdownRequest::default();
     }
-    super::detach_stdio(hidden_command(&steam_exe).arg("-shutdown"))
-        .spawn()
-        .is_ok()
+    request_shutdown_with(
+        elevated,
+        |args| {
+            super::detach_stdio(hidden_command(&steam_exe).args(args))
+                .spawn()
+                .map(drop)
+        },
+        |args| shell_execute("runas", &steam_exe.to_string_lossy(), args),
+    )
+}
+
+/// `-shutdown` takes the same way as the launch: started directly, and
+/// through UAC when the executable requires elevation or `elevated` asks for
+/// it. A client that runs as administrator only listens to the latter.
+fn request_shutdown_with(
+    elevated: bool,
+    spawn: impl FnOnce(&[String]) -> std::io::Result<()>,
+    run_as_admin: impl FnOnce(&str) -> Result<(), AppError>,
+) -> super::ShutdownRequest {
+    let args = ["-shutdown".to_string()];
+    let through_uac = std::cell::Cell::new(false);
+    let run_as_admin = || {
+        through_uac.set(true);
+        run_as_admin(&quote_windows_args(&args))
+    };
+    let sent = if elevated {
+        run_as_admin()
+    } else {
+        spawn_or_elevate(|| spawn(&args), run_as_admin)
+    };
+    super::ShutdownRequest {
+        delivered: sent.is_ok(),
+        through_uac: through_uac.get(),
+    }
 }
 
 pub fn launch_steam(
@@ -411,9 +431,11 @@ pub fn launch_steam(
     } else {
         spawn_or_elevate(
             || {
-                super::detach_stdio(hidden_command(&steam_exe).args(launch_options))
-                    .spawn()
-                    .map(drop)
+                super::start_launcher(
+                    hidden_command(&steam_exe)
+                        .args(launch_options)
+                        .current_dir(steam_path),
+                )
             },
             || {
                 let args = quote_windows_args(launch_options);
@@ -421,6 +443,205 @@ pub fn launch_steam(
             },
         )
     }
+}
+
+/// The process that owns the desktop, `explorer.exe` unless the user runs
+/// another shell. `None` in a session without a desktop.
+fn shell_process_id() -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    let mut process_id = 0;
+    // SAFETY: both calls take a window handle Windows checks, and the pointer
+    // is a local.
+    unsafe {
+        let window = GetShellWindow();
+        if !window.is_null() {
+            GetWindowThreadProcessId(window, &mut process_id);
+        }
+    }
+    (process_id != 0).then_some(process_id)
+}
+
+/// Starts a launcher as if the user had opened it from the desktop: child of
+/// the shell, with the shell's rights and variables, outside our process tree
+/// and our job. When Windows refuses any part of that, it starts as our own
+/// child: a switch never fails over who the parent is.
+pub(super) fn start_launcher(command: &mut Command) -> std::io::Result<()> {
+    start_launcher_under(shell_process_id(), command)
+}
+
+fn start_launcher_under(shell: Option<u32>, command: &mut Command) -> std::io::Result<()> {
+    if shell.is_some_and(|shell| start_as_child_of(shell, command).is_ok()) {
+        return Ok(());
+    }
+    super::detach_stdio(command).spawn().map(drop)
+}
+
+/// Starts `command` as a child of the process `parent_id`, which must run as
+/// our own user. On an error nothing was started.
+fn start_as_child_of(parent_id: u32, command: &Command) -> std::io::Result<()> {
+    use std::io::Error;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
+    use windows_sys::Win32::System::Environment::{
+        CreateEnvironmentBlock, DestroyEnvironmentBlock,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+        InitializeProcThreadAttributeList, OpenProcess, UpdateProcThreadAttribute,
+        CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_CREATE_PROCESS,
+        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW,
+    };
+
+    let text = |value: &std::ffi::OsStr| {
+        value
+            .to_str()
+            .filter(|value| !value.contains('\0'))
+            .map(str::to_owned)
+            .ok_or_else(|| Error::other("not a string Windows can take"))
+    };
+    let program = text(command.get_program())?;
+    let args = command
+        .get_args()
+        .map(text)
+        .collect::<Result<Vec<_>, _>>()?;
+    let directory = command
+        .get_current_dir()
+        .map(|directory| text(directory.as_os_str()))
+        .transpose()?
+        .map(|directory| to_wide_null(&directory));
+    let mut command_line = to_wide_null(&format!("\"{program}\" {}", quote_windows_args(&args)));
+    let program = to_wide_null(&program);
+
+    // SAFETY: every pointer is to a local that outlives the call, the
+    // attribute list has the size Windows asked for and is deleted once, and
+    // each handle Windows returns gets one owner.
+    unsafe {
+        let parent = OpenProcess(
+            PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            parent_id,
+        );
+        if parent.is_null() {
+            return Err(Error::last_os_error());
+        }
+        let parent = OwnedHandle::from_raw_handle(parent);
+        let token = process_token(parent.as_raw_handle(), TOKEN_QUERY | TOKEN_DUPLICATE)?;
+        // Another account owns the desktop when accshift was started with
+        // that of an administrator: Steam would open on the wrong profile.
+        let own_token = process_token(GetCurrentProcess(), TOKEN_QUERY)?;
+        if !same_user(&token, &own_token)? {
+            return Err(Error::other("the desktop belongs to another user"));
+        }
+
+        let mut size = 0;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+        let mut attributes = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let attributes = attributes.as_mut_ptr().cast();
+        if InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) == 0 {
+            return Err(Error::last_os_error());
+        }
+        let parent_handle = parent.as_raw_handle();
+        let mut environment = std::ptr::null_mut();
+        let mut started = false;
+        if UpdateProcThreadAttribute(
+            attributes,
+            0,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+            (&raw const parent_handle).cast(),
+            size_of_val(&parent_handle),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        ) != 0
+            && CreateEnvironmentBlock(&mut environment, token.as_raw_handle(), 0) != 0
+        {
+            let mut startup = STARTUPINFOEXW::default();
+            startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            startup.lpAttributeList = attributes;
+            let mut process = PROCESS_INFORMATION::default();
+            started = CreateProcessW(
+                program.as_ptr(),
+                command_line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                // A launcher has a window of its own: no console for it.
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                environment,
+                directory
+                    .as_ref()
+                    .map_or(std::ptr::null(), |directory| directory.as_ptr()),
+                &startup.StartupInfo,
+                &mut process,
+            ) != 0;
+            if started {
+                drop(OwnedHandle::from_raw_handle(process.hThread));
+                drop(OwnedHandle::from_raw_handle(process.hProcess));
+            }
+        }
+        let error = (!started).then(Error::last_os_error);
+        if !environment.is_null() {
+            DestroyEnvironmentBlock(environment);
+        }
+        DeleteProcThreadAttributeList(attributes);
+        error.map_or(Ok(()), Err)
+    }
+}
+
+/// # Safety
+/// `process` must be an open process handle.
+unsafe fn process_token(
+    process: std::os::windows::io::RawHandle,
+    access: windows_sys::Win32::Security::TOKEN_ACCESS_MASK,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the caller vouches for `process`; the token gets one owner.
+    unsafe {
+        if windows_sys::Win32::System::Threading::OpenProcessToken(process, access, &mut token) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(OwnedHandle::from_raw_handle(token))
+    }
+}
+
+/// Whether both tokens, opened with `TOKEN_QUERY`, are of the same user.
+fn same_user(
+    a: &std::os::windows::io::OwnedHandle,
+    b: &std::os::windows::io::OwnedHandle,
+) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::{
+        EqualSid, GetTokenInformation, TokenUser, SECURITY_MAX_SID_SIZE, TOKEN_USER,
+    };
+    /// Aligned room for a `TOKEN_USER` and the SID it points to.
+    type Room = [usize; (size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize) / 8 + 1];
+    let read = |token: &std::os::windows::io::OwnedHandle| {
+        let mut room: Box<Room> = Box::new([0; _]);
+        let mut written = 0;
+        // SAFETY: the token is open and the size is that of the buffer.
+        let read = unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                room.as_mut_ptr().cast(),
+                size_of::<Room>() as u32,
+                &mut written,
+            )
+        };
+        if read == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(room)
+    };
+    let (a, b) = (read(a)?, read(b)?);
+    // SAFETY: Windows filled both buffers with a `TOKEN_USER`, whose SID is
+    // in the same buffer.
+    Ok(unsafe {
+        let sid = |room: &Room| (*room.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        EqualSid(sid(&a), sid(&b)) != 0
+    })
 }
 
 /// `ERROR_ELEVATION_REQUIRED`: the executable asks for admin rights, most
@@ -446,7 +667,7 @@ pub use super::picker::{select_file, select_folder};
 
 #[cfg(test)]
 mod elevation_tests {
-    use super::{spawn_or_elevate, ERROR_ELEVATION_REQUIRED};
+    use super::{request_shutdown_with, spawn_or_elevate, ERROR_ELEVATION_REQUIRED};
     use crate::error::AppError;
     use std::cell::Cell;
 
@@ -476,6 +697,52 @@ mod elevation_tests {
         );
         assert!(matches!(result, Err(AppError::ProcessStart(_))));
         assert!(!elevated.get());
+    }
+
+    // Regression: `-shutdown` had no way through UAC, so a steam.exe marked
+    // "Run as administrator" was never asked to close.
+    #[test]
+    fn a_shutdown_refused_for_elevation_goes_through_uac() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let request = request_shutdown_with(
+            false,
+            |_| Err(std::io::Error::from_raw_os_error(ERROR_ELEVATION_REQUIRED)),
+            |args| {
+                asked.borrow_mut().push(args.to_string());
+                Ok(())
+            },
+        );
+        assert_eq!(*asked.borrow(), ["-shutdown"]);
+        assert!(request.delivered && request.through_uac, "{request:?}");
+    }
+
+    #[test]
+    fn a_declined_shutdown_prompt_is_not_a_delivered_request() {
+        let request = request_shutdown_with(
+            false,
+            |_| Err(std::io::Error::from_raw_os_error(ERROR_ELEVATION_REQUIRED)),
+            |_| Err(AppError::ProcessStart("declined".into())),
+        );
+        assert!(!request.delivered && request.through_uac, "{request:?}");
+    }
+
+    #[test]
+    fn an_elevated_shutdown_never_tries_the_plain_launch() {
+        let request = request_shutdown_with(
+            true,
+            |_| panic!("an elevated client ignores a plain request"),
+            |args| {
+                assert_eq!(args, "-shutdown");
+                Ok(())
+            },
+        );
+        assert!(request.delivered && request.through_uac, "{request:?}");
+    }
+
+    #[test]
+    fn a_plain_shutdown_never_asks_for_uac() {
+        let request = request_shutdown_with(false, |_| Ok(()), |_| panic!("no elevation needed"));
+        assert!(request.delivered && !request.through_uac, "{request:?}");
     }
 
     #[test]
@@ -613,6 +880,18 @@ mod dpapi_tests {
     }
 }
 
+/// Ask the windows of `pid` to close, as their cross does. False when it has
+/// none, or when it cannot be asked.
+pub(super) fn ask_to_close(pid: u32) -> bool {
+    // Without `/F`, taskkill only posts WM_CLOSE.
+    hidden_command("taskkill")
+        .args(["/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// Terminate `pid` through a handle that asks for `PROCESS_TERMINATE` only.
 /// sysinfo kills through `taskkill /F`, which is refused ("Access is
 /// denied") on the Riot Client's processes while Vanguard is loaded; this
@@ -667,5 +946,170 @@ mod terminate_tests {
     fn terminate_pid_reports_a_process_it_cannot_open() {
         // Pid 0 is the idle process: OpenProcess always refuses it.
         assert!(!terminate_pid(0));
+    }
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    //! Real launches of a harmless child: this test binary, which runs
+    //! `report_the_launch` alone, without a window, and writes down how it
+    //! was started.
+
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const REPORT: &str = "accshift-launch-report=";
+
+    /// What the child saw: its parent, its folder, its arguments, and a
+    /// variable cargo sets for this process only.
+    #[derive(Debug)]
+    struct Report {
+        parent: u32,
+        directory: PathBuf,
+        args: Vec<String>,
+        cargo_variable: bool,
+        user_profile: bool,
+    }
+
+    #[test]
+    fn report_the_launch() {
+        let args: Vec<String> = std::env::args().collect();
+        let Some(file) = args.iter().find_map(|arg| arg.strip_prefix(REPORT)) else {
+            return;
+        };
+        let own = sysinfo::Pid::from_u32(std::process::id());
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[own]), true);
+        let parent = system.process(own).and_then(|own| own.parent()).unwrap();
+        let report = serde_json::json!({
+            "parent": parent.as_u32(),
+            "directory": std::env::current_dir().unwrap(),
+            "args": args,
+            "cargoVariable": std::env::var_os("CARGO_PKG_NAME").is_some(),
+            "userProfile": std::env::var_os("USERPROFILE").is_some(),
+        });
+        let written = format!("{file}.tmp");
+        std::fs::write(&written, report.to_string()).unwrap();
+        std::fs::rename(written, file).unwrap();
+    }
+
+    /// A folder with a copy of this binary, standing for a launcher.
+    struct Launcher(PathBuf);
+
+    impl Launcher {
+        fn new(tag: &str) -> Self {
+            let folder = std::env::temp_dir()
+                .join(format!("accshift launcher {tag} {}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let folder = folder.canonicalize().unwrap();
+            // Without the verbatim prefix, which is no current directory.
+            let folder = PathBuf::from(folder.to_str().unwrap().trim_start_matches(r"\\?\"));
+            std::fs::copy(
+                std::env::current_exe().unwrap(),
+                folder.join("launcher.exe"),
+            )
+            .unwrap();
+            Self(folder)
+        }
+
+        /// The command, with arguments that need quoting.
+        fn command(&self) -> Command {
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let mut command = hidden_command(self.0.join("launcher.exe"));
+            command
+                .arg("--exact")
+                .arg(format!("{module}::report_the_launch"))
+                .arg("--")
+                .args(AWKWARD_ARGS)
+                .arg(format!("{REPORT}{}", self.0.join("report.json").display()))
+                .current_dir(&self.0);
+            command
+        }
+
+        fn report(&self) -> Report {
+            let file = self.0.join("report.json");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !file.exists() {
+                assert!(Instant::now() < deadline, "the child wrote no report");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            Report {
+                parent: report["parent"].as_u64().unwrap() as u32,
+                directory: PathBuf::from(report["directory"].as_str().unwrap()),
+                args: serde_json::from_value(report["args"].clone()).unwrap(),
+                cargo_variable: report["cargoVariable"].as_bool().unwrap(),
+                user_profile: report["userProfile"].as_bool().unwrap(),
+            }
+        }
+    }
+
+    impl Drop for Launcher {
+        fn drop(&mut self) {
+            // The child may still be on its way out, with its exe locked.
+            for _ in 0..100 {
+                if std::fs::remove_dir_all(&self.0).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    const AWKWARD_ARGS: [&str; 4] = [r"C:\My Games\", r#"say "hi" to \"us\""#, "", "-applaunch"];
+
+    // Regression: a launcher started by accshift was grouped under it in the
+    // Task Manager, with the rights and the variables accshift started with.
+    #[test]
+    fn a_launcher_belongs_to_the_desktop_not_to_accshift() {
+        let Some(shell) = shell_process_id() else {
+            // Not `eprintln!`: the test harness keeps that for failed tests.
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED a_launcher_belongs_to_the_desktop_not_to_accshift: \
+                 this session has no desktop, so nothing was checked"
+            );
+            return;
+        };
+        let launcher = Launcher::new("desktop");
+        crate::os::start_launcher(&mut launcher.command()).unwrap();
+        let report = launcher.report();
+
+        assert_eq!(report.parent, shell, "{report:?}");
+        assert_eq!(report.directory, launcher.0);
+        assert_eq!(report.args[4..8], AWKWARD_ARGS);
+        assert!(!report.cargo_variable, "accshift's variables leaked");
+        assert!(report.user_profile, "the user's variables are missing");
+    }
+
+    #[test]
+    fn a_launcher_still_starts_when_the_desktop_cannot_be_its_parent() {
+        // No desktop, then a process Windows never lets us open.
+        for (tag, shell) in [("no desktop", None), ("refused", Some(0))] {
+            let launcher = Launcher::new(tag);
+            start_launcher_under(shell, &mut launcher.command()).unwrap();
+            let report = launcher.report();
+
+            assert_eq!(report.parent, std::process::id(), "{report:?}");
+            assert_eq!(report.directory, launcher.0);
+            assert_eq!(report.args[4..8], AWKWARD_ARGS);
+        }
+    }
+
+    #[test]
+    fn a_missing_launcher_is_an_error() {
+        let mut command = hidden_command(r"C:\nonexistent\accshift launcher.exe");
+        assert!(crate::os::start_launcher(&mut command).is_err());
+    }
+
+    #[test]
+    fn the_user_of_a_process_is_compared_by_sid() {
+        use windows_sys::Win32::Security::TOKEN_QUERY;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: the pseudo handle of this process is always open.
+        let own = || unsafe { process_token(GetCurrentProcess(), TOKEN_QUERY).unwrap() };
+        assert!(same_user(&own(), &own()).unwrap());
     }
 }

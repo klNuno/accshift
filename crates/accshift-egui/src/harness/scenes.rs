@@ -664,6 +664,9 @@ impl SceneRun {
                         return;
                     }
                 }
+                // A busy PC can take over egui's 0.8 s to draw the frame
+                // between a press and its release: still a click here.
+                ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
                 // A fresh pointer and fresh widget state for every scene.
                 raw.events.push(Event::PointerGone);
                 ctx.data_mut(|d| d.clear());
@@ -1011,6 +1014,43 @@ mod tests {
             .count();
         assert_eq!(shots, 8);
         assert_eq!(scene.steps[0], Step::Wait(0.6));
+    }
+
+    // Regression: a frame over 0.8 s between the press and the release lost
+    // the click, and the scene shot the screen before it.
+    #[test]
+    fn a_slow_frame_never_loses_a_click() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("parity/scenes/spike-main.json");
+        let ctx = egui::Context::default();
+        let mut run = SceneRun::new(vec![load(&path).unwrap()], PathBuf::new());
+        run.feed(&ctx, &mut RawInput::default(), true);
+
+        let at = pos2(20.0, 20.0);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut clicked = false;
+        for (time, event) in [
+            (0.0, Event::PointerMoved(at)),
+            (0.1, button(true)),
+            (3.0, button(false)),
+        ] {
+            let input = RawInput {
+                time: Some(time),
+                events: vec![event],
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let area = egui::Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+                let target = ui.interact(area, egui::Id::unique("target"), egui::Sense::click());
+                clicked |= target.clicked();
+            });
+            output.textures_delta.clear();
+        }
+        assert!(clicked);
     }
 
     #[test]

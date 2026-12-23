@@ -176,6 +176,23 @@ pub(super) fn context_menu_key(live: &mut Live, event: &WindowEvent) -> bool {
     true
 }
 
+/// A repeat of Enter or Space whose press went to another window: egui, which
+/// only knows its own presses, would take it for a new one.
+pub(super) fn is_stray_repeat(
+    key: &winit::keyboard::Key,
+    pressed: bool,
+    repeat: bool,
+    down: impl Fn(egui::Key) -> bool,
+) -> bool {
+    use winit::keyboard::{Key, NamedKey};
+    let key = match key {
+        Key::Named(NamedKey::Enter) => egui::Key::Enter,
+        Key::Named(NamedKey::Space) => egui::Key::Space,
+        _ => return false,
+    };
+    pressed && repeat && !down(key)
+}
+
 pub(super) fn is_shortcut_press(pressed: bool, repeat: bool, synthetic: bool) -> bool {
     pressed && !repeat && !synthetic
 }

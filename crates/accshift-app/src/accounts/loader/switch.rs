@@ -30,6 +30,14 @@ impl SwitchTicket {
                 )),
             ),
             Err(error) if error.is_pin_locked() => (SwitchStatus::Locked, None),
+            Err(error) if error.running_game().is_some() => {
+                let game = error.running_game().unwrap_or_default().to_string();
+                let text = Text::with("toast.switchSteamGame", [("game", game.as_str())]);
+                (
+                    SwitchStatus::GameRunning(game),
+                    Some(Toast::new(text, ToastKind::Error)),
+                )
+            }
             Err(error)
                 if self.platform_id == "riot"
                     && error.message == accshift_core::platforms::RIOT_SIGN_IN_REQUIRED =>
@@ -51,17 +59,10 @@ impl SwitchTicket {
                     ("steam", "Steam is running as administrator") => {
                         Text::with("toast.switchSteamAdmin", account)
                     }
-                    _ => hooks.switch_error_toast(&error.message).unwrap_or_else(|| {
-                        let reason = accshift_core::diagnostics::sanitize_log_text(&error.message);
-                        Text::with(
-                            "toast.switchTargetFailed",
-                            [
-                                ("platform", self.platform_name.as_str()),
-                                ("account", label.as_str()),
-                                ("error", reason.as_str()),
-                            ],
-                        )
-                    }),
+                    // The backend's own message is English: it stays in the logs.
+                    (_, message) => known_cause_toast(message, &self.platform_name)
+                        .or_else(|| hooks.switch_error_toast(message))
+                        .unwrap_or_else(|| Text::with("toast.switchTargetFailed", target)),
                 };
                 (
                     SwitchStatus::Failed(error),
@@ -150,7 +151,7 @@ impl AccountLoader {
                 self.current_account_epoch += 1;
                 self.current_account.clear();
             }
-            SwitchStatus::Failed(_) => {
+            SwitchStatus::Failed(_) | SwitchStatus::GameRunning(_) => {
                 if let Some(cached) = hooks.cached_warning_states() {
                     self.replace_warning_states(cached);
                 }

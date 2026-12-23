@@ -103,15 +103,15 @@ impl Stage<'_> {
         }
         // The frost, above the panel and the title bar.
         secure_overlays::frost(ui, stage, self.obscured, &self.fv.vars);
-        // The bulk edit bar under the toasts, its settings dialog with the
-        // other dialogs.
+        // The bulk edit bar under the toasts, its settings dialog under the
+        // confirm it can ask for.
         self.bulk_edit(ui, BarStep::Select);
         self.toasts(ui);
         self.descriptor_preview(ui);
         self.theme_editor(ui);
-        self.app_dialogs(ui);
         self.bulk_edit(ui, BarStep::Settings);
         self.bulk_edit(ui, BarStep::Copy);
+        self.app_dialogs(ui);
         if self.bulk_escape && bulk_edit::escape_pressed(ui) {
             self.actions.push(Action::Bulk(BulkEvent::Escape));
         }
@@ -216,6 +216,7 @@ impl Stage<'_> {
                 dark: fv.dark,
                 glass: self.theme.theme.glass,
                 bulk_edit: self.bulk.is_open(),
+                is_mac: fv.os == crate::app::platforms::RuntimeOs::Macos,
                 now: fv.now,
             };
             let ws = &mut *self.ws;
@@ -259,7 +260,6 @@ impl Stage<'_> {
         let Some(bar) = bulk.bar().filter(|_| self.bulk_step == Some(step)) else {
             return;
         };
-        let current_account = self.accounts.loading.loader.current_account_id();
         let props = BulkProps {
             vars: &fv.vars,
             locale: fv.locale,
@@ -268,7 +268,6 @@ impl Stage<'_> {
             selected: bulk.selected_ids().len(),
             selected_ids: bulk.selected_ids(),
             accounts: self.accounts.loading.loader.accounts(),
-            active_selected: bulk.active_account_selected(current_account),
             accent_fg: fv.accent_fg,
             focus_visible: fv.focus_visible,
             dark: fv.dark,
@@ -381,6 +380,7 @@ impl Stage<'_> {
             viewport: fv.window,
             commands: &cmds.commands,
             accents: &cmds.accents,
+            missing: &cmds.missing,
             mount: state.mount,
             now: fv.now,
         };

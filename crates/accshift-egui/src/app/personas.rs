@@ -36,6 +36,7 @@ use accshift_app::time::Clock;
 use egui::{Context, Pos2};
 
 use super::persona_wizard::PersonaWizard;
+use super::running_game::Held;
 use super::{AppModel, Booted};
 
 /// What the panel asks for.
@@ -295,15 +296,19 @@ pub fn persona_menu(persona: &Persona) -> Vec<AppMenuEntry> {
     ]
 }
 
-fn switching_platform(b: &Booted) -> Option<&str> {
+fn platform_name(b: &Booted, id: &str) -> String {
+    b.accounts
+        .registry
+        .definition(id)
+        .map_or_else(|| id.to_owned(), |def| def.name.clone())
+}
+
+/// The tab's switch, or one that outlived its tab.
+pub(super) fn switching_platform(b: &Booted) -> Option<String> {
     let loading = &b.accounts.loading;
-    loading.switching_platform().or_else(|| {
-        loading.loader.switching().then(|| {
-            b.accounts
-                .registry
-                .definition(&b.nav.active_tab)
-                .map_or(b.nav.active_tab.as_str(), |def| def.name.as_str())
-        })
+    loading.switching_platform().map(str::to_owned).or_else(|| {
+        let switching = loading.loader.switching();
+        switching.then(|| platform_name(b, &b.nav.active_tab))
     })
 }
 
@@ -369,7 +374,7 @@ impl AppModel {
                 }
             }
         }
-        if let Some((persona, result)) = b.personas.poll_switch() {
+        if let Some((persona, mut result)) = b.personas.poll_switch() {
             if persona
                 .assignments
                 .iter()
@@ -378,8 +383,25 @@ impl AppModel {
                 b.secure.handle_backend_locked();
             }
             let platforms = persona_platforms(b);
-            let effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
+            // The game's own message stands in for "Steam failed".
+            let game = result.as_mut().and_then(|r| r.take_running_game());
+            let mut effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
+            if let Some(game) = game {
+                if result.is_some_and(|r| r.failed.is_empty()) {
+                    effects.retain(|effect| {
+                        !matches!(effect, accshift_app::actions::AppEffect::Toast(_))
+                    });
+                }
+                let mut steam = persona.clone();
+                steam.assignments.retain(|a| a.platform_id == "steam");
+                if !self.ask_to_quit_game(ctx, &game, Held::Persona(steam)) {
+                    self.report_running_game(&game);
+                }
+            }
             self.apply_effects(ctx, effects);
+            for assignment in &persona.assignments {
+                self.reconcile_active(&assignment.platform_id);
+            }
         } else if b.personas.switching() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -420,21 +442,43 @@ impl AppModel {
         if b.secure.is_pin_locked() || !b.stores.settings().personas_enabled {
             return true;
         }
-        if let Some(platform) = switching_platform(b).or_else(|| {
-            self.menu_switch
-                .as_ref()
-                .map(|(platform, _)| platform.as_str())
-        }) {
-            self.toasts.push(
-                Toast::new(
-                    Text::with("personas.switchBusy", [("platform", platform)]),
-                    ToastKind::Info,
-                ),
-                std::time::Instant::now(),
-            );
-            return true;
-        }
-        b.personas.switching()
+        self.refuse_while_switching()
+    }
+
+    /// Toasts which platforms a running switch holds, whichever part of the
+    /// app started it. False when none runs.
+    pub(super) fn refuse_while_switching(&mut self) -> bool {
+        let Some(b) = self.booted.as_ref() else {
+            return false;
+        };
+        let persona = b.personas.switching_persona().map(|persona| {
+            let ids = persona.assignments.iter().map(|a| &a.platform_id);
+            let names: Vec<String> = ids.map(|id| platform_name(b, id)).collect();
+            names.join(", ")
+        });
+        let menu = self.menu_switch.as_ref();
+        let Some(platform) = switching_platform(b)
+            .or_else(|| menu.map(|switch| platform_name(b, &switch.platform)))
+            .or(persona)
+        else {
+            return false;
+        };
+        let text = Text::with("personas.switchBusy", [("platform", platform)]);
+        self.toasts
+            .push(Toast::new(text, ToastKind::Info), std::time::Instant::now());
+        true
+    }
+
+    /// The same toast for a switch that still waits for an add.
+    pub(super) fn refuse_while_waiting(&mut self) -> bool {
+        let (Some(b), Some(waiting)) = (self.booted.as_ref(), self.waiting_switch.as_ref()) else {
+            return false;
+        };
+        let platform = platform_name(b, &waiting.platform);
+        let text = Text::with("personas.switchBusy", [("platform", platform)]);
+        self.toasts
+            .push(Toast::new(text, ToastKind::Info), std::time::Instant::now());
+        true
     }
 
     fn persona_plan(&self, persona: Persona) -> Option<PersonaPlan> {

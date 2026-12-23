@@ -120,6 +120,8 @@ impl Demo {
                 active_tab: TAB,
                 pending_setup_account: None,
                 bulk_selection: None,
+                waiting_switch: None,
+                busy_account: None,
                 drag_item: None,
                 collapsed_sections: &collapsed,
             },

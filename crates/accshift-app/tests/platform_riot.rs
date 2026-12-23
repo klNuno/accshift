@@ -4,7 +4,9 @@
 
 mod support;
 
-use accshift_app::menu::{MenuActionBody, MenuCommand, PlatformTask, SubmenuLoader, TaskEffect};
+use accshift_app::menu::{
+    ConfirmRequest, MenuActionBody, MenuCommand, PlatformTask, SubmenuLoader, TaskEffect,
+};
 use accshift_app::platforms::adapter::PlatformAdapter;
 use accshift_app::platforms::riot::{
     installed_games_submenu, riot_context_menu_actions, RiotProfile,
@@ -15,6 +17,8 @@ use accshift_app::stores::StoreContext;
 use accshift_app::text::Text;
 use accshift_app::types::RiotGame;
 use accshift_app::Backend;
+use accshift_core::pin::PIN_LOCKED_MESSAGE;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::Value;
 
 fn settings() -> AppSettings {
@@ -172,7 +176,12 @@ fn switch_result_missing_session_during_game_launch_refreshes_the_active_account
         Err(accshift_core::platforms::RIOT_SIGN_IN_REQUIRED),
     );
     let adapter = PlatformAdapter::shipped("riot").unwrap();
-    let outcome = adapter.run_task(&run_task("riot-3", "valorant"), &backend, &settings());
+    let outcome = adapter.run_task(
+        &run_task("riot-3", "valorant"),
+        &backend,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert!(outcome.effects.contains(&TaskEffect::RefreshAccounts));
     assert_eq!(
         outcome.toasts()[0].key_str(),
@@ -185,7 +194,12 @@ fn running_a_game_switches_in_the_mock_and_reloads() {
     let mock = support::mock("dev");
     let adapter = PlatformAdapter::shipped("riot").unwrap();
     assert_eq!(mock.platform_get_current_account("riot").unwrap(), "riot-1");
-    let outcome = adapter.run_task(&run_task("riot-3", "valorant"), &mock, &settings());
+    let outcome = adapter.run_task(
+        &run_task("riot-3", "valorant"),
+        &mock,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert_eq!(outcome.effects, vec![TaskEffect::RefreshAccounts]);
     assert_eq!(mock.seen("riot_switch_profile_and_launch_game"), 1);
     assert_eq!(mock.platform_get_current_account("riot").unwrap(), "riot-3");
@@ -196,7 +210,12 @@ fn running_a_game_is_logged_and_passes_the_product() {
     let backend = support::scripted("dev");
     let adapter = PlatformAdapter::shipped("riot").unwrap();
     backend.push("riot_switch_profile_and_launch_game", Ok(Value::Null));
-    adapter.run_task(&run_task("riot-2", "valorant"), &backend, &settings());
+    adapter.run_task(
+        &run_task("riot-2", "valorant"),
+        &backend,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert_eq!(
         backend.calls("riot_switch_profile_and_launch_game"),
         [format!("{:?}", (&"riot-2", &"valorant"))]
@@ -220,7 +239,12 @@ fn a_failed_run_toasts_the_error_logs_it_and_does_not_reload() {
         "riot_switch_profile_and_launch_game",
         Err("VALORANT is not installed"),
     );
-    let outcome = adapter.run_task(&run_task("riot-2", "valorant"), &backend, &settings());
+    let outcome = adapter.run_task(
+        &run_task("riot-2", "valorant"),
+        &backend,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert_eq!(
         outcome.effects,
         vec![TaskEffect::Toast(Text::raw("VALORANT is not installed"))]
@@ -238,12 +262,84 @@ fn a_failed_run_toasts_the_error_logs_it_and_does_not_reload() {
         "riot_switch_profile_and_launch_game",
         Err("pin_locked: locked"),
     );
-    let locked = adapter.run_task(&run_task("riot-2", "valorant"), &backend, &settings());
+    let locked = adapter.run_task(
+        &run_task("riot-2", "valorant"),
+        &backend,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert!(
         locked.toasts().is_empty() && !locked.effects.contains(&TaskEffect::RefreshAccounts),
         "{:?}",
         locked.effects
     );
+}
+
+#[test]
+fn a_capture_of_a_signed_out_client_asks_to_sign_in_first() {
+    let backend = support::scripted("dev");
+    let adapter = PlatformAdapter::shipped("riot").unwrap();
+    backend.push(
+        "riot_capture_profile",
+        Err(accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST),
+    );
+    let task = PlatformTask::RiotCapture {
+        profile_id: "riot-2".to_string(),
+        display_name: "Demo".to_string(),
+        verified_only: false,
+    };
+    let outcome = adapter.run_task(&task, &backend, &settings(), &CloseGame::NO);
+    assert_eq!(
+        outcome.effects,
+        vec![TaskEffect::Toast(Text::with(
+            "riot.captureSignInFirst",
+            [("profile", "Demo")]
+        ))]
+    );
+}
+
+#[test]
+fn opening_the_client_to_sign_in_refuses_like_a_switch() {
+    let backend = support::scripted("dev");
+    let adapter = PlatformAdapter::shipped("riot").unwrap();
+    let task = PlatformTask::RiotOpenClient {
+        profile_id: "riot-2".to_string(),
+        confirm: Box::new(ConfirmRequest {
+            title: Text::key("session.reconnectAction"),
+            message: Text::key("session.reconnectRiot"),
+            confirm_label: None,
+            on_confirm: PlatformTask::SteamClearBrowserCache,
+        }),
+    };
+    for (error, toast) in [
+        (
+            "League of Legends is in champion select: finish or leave champion select before reconnecting a Riot account.",
+            Text::key("riot.leagueInChampSelect"),
+        ),
+        (
+            "League of Legends is in an active match (InProgress): finish or leave the match before reconnecting a Riot account.",
+            Text::key("riot.leagueGameActive"),
+        ),
+        (
+            "Close Riot game processes before reconnecting a Riot account: VALORANT-Win64-Shipping.exe",
+            Text::raw("Close Riot game processes before reconnecting a Riot account: VALORANT-Win64-Shipping.exe"),
+        ),
+    ] {
+        backend.push("riot_open_client", Err(error));
+        let outcome = adapter.run_task(&task, &backend, &settings(), &CloseGame::NO);
+        // The launch can fail with the profile already current: the list says
+        // what is, and no dialog asks to sign in.
+        assert_eq!(
+            outcome.effects,
+            vec![TaskEffect::RefreshAccounts, TaskEffect::Toast(toast)],
+            "{error}"
+        );
+    }
+
+    // Behind the PIN there is nothing to reload, and the lock screen is up.
+    backend.push("riot_open_client", Err(PIN_LOCKED_MESSAGE));
+    let outcome = adapter.run_task(&task, &backend, &settings(), &CloseGame::NO);
+    assert_eq!(outcome.effects, vec![]);
 }
 
 #[test]
@@ -255,7 +351,12 @@ fn an_unconfirmed_account_toasts_its_own_text_and_does_not_reload() {
         "riot_switch_profile_and_launch_game",
         Err("Riot account not confirmed: Riot Client did not report the signed-in account in time; nothing was changed."),
     );
-    let outcome = adapter.run_task(&run_task("riot-2", "valorant"), &backend, &settings());
+    let outcome = adapter.run_task(
+        &run_task("riot-2", "valorant"),
+        &backend,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert_eq!(
         outcome.effects,
         vec![TaskEffect::Toast(Text::key("riot.accountNotConfirmed"))]
@@ -305,7 +406,12 @@ fn a_profile_without_a_recorded_account_asks_for_a_recapture() {
     );
     let backend = support::scripted("dev");
     backend.push("riot_switch_profile_and_launch_game", Err(message));
-    let outcome = adapter.run_task(&run_task("riot-2", "valorant"), &backend, &settings());
+    let outcome = adapter.run_task(
+        &run_task("riot-2", "valorant"),
+        &backend,
+        &settings(),
+        &CloseGame::NO,
+    );
     assert_eq!(
         outcome.effects,
         vec![TaskEffect::Toast(Text::key("riot.profileWithoutAccount"))]
@@ -335,6 +441,7 @@ fn league_champ_select_and_active_match_toast_dedicated_messages() {
         &run_task("riot-2", "league_of_legends"),
         &backend,
         &settings(),
+        &CloseGame::NO,
     );
     assert_eq!(
         outcome.effects,
@@ -346,6 +453,7 @@ fn league_champ_select_and_active_match_toast_dedicated_messages() {
         &run_task("riot-2", "league_of_legends"),
         &backend,
         &settings(),
+        &CloseGame::NO,
     );
     assert_eq!(
         outcome.effects,

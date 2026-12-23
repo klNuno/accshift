@@ -394,6 +394,110 @@ pub fn app_bindings() -> Vec<Binding> {
     table
 }
 
+/// A combo as the app writes it: `Ctrl+Shift+N`, `Cmd+Shift+N` on macOS.
+fn combo_label(combo: &str, is_mac: bool) -> String {
+    let parsed = parse_combo(combo);
+    let mut parts = Vec::new();
+    if parsed.mod_key {
+        parts.push(if is_mac { "Cmd" } else { "Ctrl" }.to_string());
+    }
+    if parsed.shift {
+        parts.push("Shift".to_string());
+    }
+    if parsed.alt {
+        parts.push(if is_mac { "Option" } else { "Alt" }.to_string());
+    }
+    parts.push(match parsed.key.as_str() {
+        "plus" => "+".to_string(),
+        "minus" => "-".to_string(),
+        "arrowleft" => "\u{2190}".to_string(),
+        "arrowright" => "\u{2192}".to_string(),
+        "arrowup" => "\u{2191}".to_string(),
+        "arrowdown" => "\u{2193}".to_string(),
+        "contextmenu" => "Menu".to_string(),
+        key if key.starts_with("digit") => key["digit".len()..].to_string(),
+        key => {
+            let mut chars = key.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    });
+    parts.join("+")
+}
+
+/// The first combo that runs `command`, for a tooltip or a hint.
+pub fn shortcut_label(command: KeyCommand, is_mac: bool) -> Option<String> {
+    app_bindings()
+        .iter()
+        .find(|binding| binding.command == command)
+        .map(|binding| combo_label(&binding.combo, is_mac))
+}
+
+/// The name of a command in the list of the app's shortcuts. `None` for
+/// Escape and for a second meaning of a combo already listed.
+fn command_label_key(command: KeyCommand) -> Option<&'static str> {
+    use KeyCommand as C;
+    Some(match command {
+        C::OpenPalette => "settings.shortcutsOpenPalette",
+        C::FocusSearch => "settings.shortcutsSearch",
+        C::AddAccount => "titlebar.addAccount",
+        C::NewFolder => "context.menu.newFolder",
+        C::Refresh => "titlebar.refresh",
+        C::ToggleBulkEdit => "bulkEdit.title",
+        C::ToggleSettings => "titlebar.settings",
+        C::OpenPersonas => "titlebar.personas",
+        C::ToggleViewMode => "settings.shortcutsViewMode",
+        C::CycleTab(1) => "settings.shortcutsNextTab",
+        C::CycleTab(_) => "settings.shortcutsPreviousTab",
+        C::TabByIndex(_) => "settings.shortcutsTabByNumber",
+        C::ZoomIn => "settings.shortcutsZoomIn",
+        C::ZoomOut => "settings.shortcutsZoomOut",
+        C::ResetZoom => "palette.zoomReset",
+        C::AltBack | C::BackspaceBack => "palette.backToParent",
+        C::CardMove(_) => "settings.shortcutsMoveCards",
+        C::CardActivate => "settings.shortcutsActivateCard",
+        C::RenameFocused => "context.menu.rename",
+        C::ContextMenuFocused => "settings.shortcutsCardMenu",
+        C::BulkToggleFocused => "settings.shortcutsToggleSelection",
+        C::BulkSelectAll => "bulkEdit.selectAll",
+        C::BulkDeselectAll => "bulkEdit.deselectAll",
+        C::Pass
+        | C::ClosePalette
+        | C::EscapeCancelDrag
+        | C::EscapeCloseDialog
+        | C::EscapePersonas
+        | C::EscapeApp
+        | C::FocusSettingsSearch => return None,
+    })
+}
+
+/// The binding table as the Shortcuts tab lists it: each command's name and
+/// its combos.
+pub fn listed_shortcuts(is_mac: bool) -> Vec<(&'static str, String)> {
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
+    for binding in app_bindings() {
+        let Some(key) = command_label_key(binding.command) else {
+            continue;
+        };
+        let label = combo_label(&binding.combo, is_mac);
+        match rows.iter_mut().find(|(k, _)| *k == key) {
+            None => rows.push((key, label)),
+            Some((_, combos)) => match binding.command {
+                // One line for the nine digits: `Ctrl+1-9`.
+                KeyCommand::TabByIndex(index) => {
+                    let first = combos.split('-').next().unwrap_or_default();
+                    *combos = format!("{first}-{}", index + 1);
+                }
+                // The same key, on layouts where `+` takes Shift.
+                KeyCommand::ZoomIn => {}
+                _ => *combos = format!("{combos}, {label}"),
+            },
+        }
+    }
+    rows
+}
+
 /// A plain call a binding makes into the app, no answer expected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyAction {

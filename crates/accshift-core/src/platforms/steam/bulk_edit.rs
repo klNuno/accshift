@@ -1,5 +1,6 @@
 pub mod configs;
 
+use super::switch_params::CloseGame;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -10,20 +11,23 @@ use super::accounts::{
 use super::vdf::vdf_set_nested_value;
 use crate::error::AppError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchOptionEdit {
     pub app_id: String,
     pub value: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkEditRequest {
     pub steam_ids: Vec<String>,
     pub news_popup: Option<bool>,
     pub do_not_disturb: Option<bool>,
     pub launch_options: Vec<LaunchOptionEdit>,
+    /// Close the running game with Steam instead of refusing the edit.
+    #[serde(default)]
+    pub close_game: CloseGame,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -169,6 +173,7 @@ mod tests {
             news_popup: Some(false),
             do_not_disturb: Some(true),
             launch_options: Vec::new(),
+            close_game: CloseGame::NO,
         };
 
         apply_for_account(&root, TEST_STEAM_ID, &request)
@@ -204,6 +209,7 @@ mod tests {
                     value: "-should-be-skipped".to_string(),
                 },
             ],
+            close_game: CloseGame::NO,
         };
 
         apply_for_account(&root, TEST_STEAM_ID, &request)
@@ -227,6 +233,7 @@ mod tests {
             news_popup: Some(true),
             do_not_disturb: None,
             launch_options: Vec::new(),
+            close_game: CloseGame::NO,
         };
 
         let err = apply_for_account(&root, TEST_STEAM_ID, &request)
@@ -246,6 +253,7 @@ mod tests {
             news_popup: Some(false),
             do_not_disturb: None,
             launch_options: Vec::new(),
+            close_game: CloseGame::NO,
         };
 
         let result = apply_bulk_edit(&root, &request);

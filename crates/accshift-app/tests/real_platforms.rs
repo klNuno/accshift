@@ -11,6 +11,7 @@ mod dispatch;
 use accshift_app::real::{RealBackend, LOCK_TIMEOUT};
 use accshift_app::Backend;
 use accshift_core::pin::{hash_pin_code, PIN_LOCKED_MESSAGE};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::storage::STORE_SETTINGS;
 use accshift_core::AppContext;
 use dispatch::dispatch;
@@ -130,14 +131,14 @@ fn hold_lock(scratch: &Arc<Scratch>) -> mpsc::Sender<()> {
     assert!(
         matches!(
             accshift_core::lock::acquire_exclusive(&**scratch, Duration::from_millis(100)),
-            Err(accshift_core::lock::LockError::Contended)
+            Err(accshift_core::lock::LockError::Busy)
         ),
         "the held lock must refuse a second handle in this process"
     );
     release
 }
 
-const CONTENDED: &str = "Another accshift instance is holding the lock";
+const CONTENDED: &str = "Another accshift operation is still running";
 
 // ---------------------------------------------------------------- registry
 
@@ -170,7 +171,8 @@ fn an_unknown_platform_is_refused_by_every_platform_command() {
         real.platform_get_current_account("nope").unwrap_err(),
         real.platform_switch_account("nope", "x", &json!({}))
             .unwrap_err(),
-        real.platform_forget_account("nope", "x").unwrap_err(),
+        real.platform_forget_account("nope", "x", &CloseGame::NO)
+            .unwrap_err(),
         real.platform_restore_previous_session("nope", "x")
             .unwrap_err(),
         real.platform_begin_setup("nope", &json!({})).unwrap_err(),
@@ -367,20 +369,20 @@ fn steam_commands_check_their_ids_before_touching_anything() {
         invalid
     );
     assert_eq!(
-        real.platform_forget_account("steam", "alpha")
+        real.platform_forget_account("steam", "alpha", &CloseGame::NO)
             .unwrap_err()
             .message,
         invalid
     );
     // The game launch checks its arguments under the lock, before Steam.
     assert_eq!(
-        real.steam_switch_account_and_launch_game("", "730", false, "", "")
+        real.steam_switch_account_and_launch_game("", "730", false, "", "", &CloseGame::NO)
             .unwrap_err()
             .message,
         "Invalid username"
     );
     assert_eq!(
-        real.steam_switch_account_and_launch_game("alpha", "7a0", false, "", "")
+        real.steam_switch_account_and_launch_game("alpha", "7a0", false, "", "", &CloseGame::NO)
             .unwrap_err()
             .message,
         "Invalid app id"
@@ -443,13 +445,14 @@ fn a_second_app_holding_the_lock_blocks_every_mutating_command() {
 
     #[allow(unused_mut)]
     let mut refused = vec![
-        real.platform_forget_account("steam", ALPHA).unwrap_err(),
+        real.platform_forget_account("steam", ALPHA, &CloseGame::NO)
+            .unwrap_err(),
         real.platform_begin_setup("steam", &json!({})).unwrap_err(),
-        real.steam_switch_account_and_launch_game("alpha", "730", false, "", "")
+        real.steam_switch_account_and_launch_game("alpha", "730", false, "", "", &CloseGame::NO)
             .unwrap_err(),
         real.steam_copy_game_settings(ALPHA, BRAVO, "730")
             .unwrap_err(),
-        real.steam_clear_browser_cache().unwrap_err(),
+        real.steam_clear_browser_cache(&json!({})).unwrap_err(),
         real.steam_bulk_edit(
             serde_json::from_value(json!({ "steamIds": [ALPHA], "launchOptions": [] })).unwrap(),
         )
@@ -533,7 +536,7 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
         .unwrap_err();
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     let error = real
-        .steam_switch_account_and_launch_game("alpha", "730", false, "", "")
+        .steam_switch_account_and_launch_game("alpha", "730", false, "", "", &CloseGame::NO)
         .unwrap_err();
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     #[cfg(windows)]
@@ -543,6 +546,11 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
             .unwrap_err();
         assert_eq!(error.message, PIN_LOCKED_MESSAGE);
         assert!(error.is_pin_locked());
+        // Both halves of a reconnect: the client opened, then the capture.
+        let error = real.riot_open_client("profile").unwrap_err();
+        assert_eq!(error.message, PIN_LOCKED_MESSAGE);
+        let error = real.riot_reconnect_profile("profile").unwrap_err();
+        assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     }
 }
 
@@ -619,6 +627,18 @@ fn riot_and_roblox_check_their_arguments_first() {
             .message,
         "Riot profile not found"
     );
+    // Opening the client to sign in names its profile before the client is
+    // looked for.
+    assert_eq!(
+        real.riot_open_client(" padded").unwrap_err().message,
+        "Invalid Riot profile id"
+    );
+    assert_eq!(
+        real.riot_open_client("unknown-profile")
+            .unwrap_err()
+            .message,
+        "Riot profile not found"
+    );
     // The game launch checks its id, its product and the profile before it
     // looks at the install or a process.
     assert_eq!(
@@ -667,6 +687,14 @@ fn riot_and_roblox_are_not_registered_off_windows() {
     assert_eq!(
         real.riot_capture_profile("p").unwrap_err().message,
         "Command riot_capture_profile not found"
+    );
+    assert_eq!(
+        real.riot_open_client("p").unwrap_err().message,
+        "Command riot_open_client not found"
+    );
+    assert_eq!(
+        real.riot_reconnect_profile("p").unwrap_err().message,
+        "Command riot_reconnect_profile not found"
     );
     assert_eq!(
         real.riot_get_installed_games().unwrap_err().message,

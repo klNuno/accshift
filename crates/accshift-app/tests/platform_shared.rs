@@ -22,6 +22,7 @@ use accshift_app::settings::sanitize_settings;
 use accshift_app::storage::ClientStorage;
 use accshift_app::stores::{ClientStores, StoreContext};
 use accshift_app::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::json;
 
 const GENERIC: &str = "Couldn't save the Steam path";
@@ -360,6 +361,21 @@ fn account_menu_rename_copy_and_appearance() {
     assert_ne!(entries[0].id(), Some("platform.rename.g1"));
 }
 
+#[test]
+fn a_roblox_switch_stopped_over_an_unsaved_session_says_nothing_changed() {
+    let adapter = PlatformAdapter::shipped("roblox").unwrap();
+    let toast = adapter
+        .switch_error_toast(accshift_core::platforms::ROBLOX_LIVE_SESSION_UNCHECKED)
+        .expect("a dedicated toast");
+    assert_eq!(toast, Text::key("roblox.liveSessionUnchecked"));
+    for locale in accshift_app::i18n::LOCALES {
+        let text = toast.resolve(locale);
+        assert_ne!(text, "roblox.liveSessionUnchecked", "{}", locale.code());
+        // A toast is one line.
+        assert!(text.chars().count() <= 50, "{}: {text}", locale.code());
+    }
+}
+
 // ------------------------------------------------ the session a switch replaced
 
 /// A Jagex account as the backend lists it: the launcher never says who is
@@ -430,7 +446,7 @@ fn restoring_the_previous_session_reloads_the_accounts() {
     let backend = support::scripted("dev");
 
     backend.push(command, Ok(json!(null)));
-    let outcome = jagex.run_task(&task, &backend, &settings);
+    let outcome = jagex.run_task(&task, &backend, &settings, &CloseGame::NO);
     assert_eq!(backend.calls(command), [r#"("jagex", "j1")"#]);
     assert_eq!(
         outcome.effects,
@@ -448,7 +464,7 @@ fn restoring_the_previous_session_reloads_the_accounts() {
         command,
         Err("Jagex Launcher is still running and could not be closed (JagexLauncher.exe). Close it, then try again."),
     );
-    let outcome = jagex.run_task(&task, &backend, &settings);
+    let outcome = jagex.run_task(&task, &backend, &settings, &CloseGame::NO);
     assert_eq!(outcome.effects.len(), 1);
     assert_eq!(
         outcome.toasts()[0].key_str(),
@@ -460,7 +476,7 @@ fn restoring_the_previous_session_reloads_the_accounts() {
         command,
         Err("The previous session is back, but its launcher did not start: Could not launch Jagex Launcher"),
     );
-    let outcome = jagex.run_task(&task, &backend, &settings);
+    let outcome = jagex.run_task(&task, &backend, &settings, &CloseGame::NO);
     assert_eq!(
         outcome.effects,
         [

@@ -8,6 +8,7 @@ use super::add_flow::to_add_flow_status;
 use super::AddFlowStatus;
 use crate::backend::Backend;
 use crate::error::BackendResult;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Map, Value};
 
 /// `REDACTED_KEYS` of the app logger, lowercase.
@@ -185,9 +186,10 @@ impl<'a> PlatformApi<'a> {
             .platform_cancel_setup(self.platform_id, setup_id)
     }
 
-    pub fn forget_account(&self, account_id: &str) -> BackendResult<()> {
+    /// `close_game`: the user agreed to quit the running Steam game.
+    pub fn forget_account(&self, account_id: &str, close_game: &CloseGame) -> BackendResult<()> {
         self.backend
-            .platform_forget_account(self.platform_id, account_id)
+            .platform_forget_account(self.platform_id, account_id, close_game)
     }
 
     pub fn restore_previous_session(&self, account_id: &str) -> BackendResult<()> {

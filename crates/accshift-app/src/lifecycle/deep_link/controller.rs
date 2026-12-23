@@ -70,6 +70,8 @@ pub enum DeepLinkAnswer {
     Confirmed(bool),
     TabChanged,
     Switched(bool),
+    /// The switch waited for its turn and will not run.
+    Dropped,
     Locked,
     SignInRequired,
 }
@@ -584,6 +586,18 @@ impl DeepLinkController {
             }
             (Phase::AwaitSwitch(_), DeepLinkAnswer::SignInRequired) => {
                 self.finish(now, &mut actions, DeckResult::Reconnect);
+            }
+            (Phase::AwaitSwitch(switch), DeepLinkAnswer::Dropped) => {
+                if self.deck.is_none() {
+                    actions.push(DeepLinkAction::Toast(Text::with(
+                        "toast.deepLinkDropped",
+                        [
+                            ("platform", switch.platform_name.clone()),
+                            ("account", switch.account_label()),
+                        ],
+                    )));
+                }
+                self.finish(now, &mut actions, DeckResult::Failed);
             }
             (Phase::AwaitSwitch(switch), DeepLinkAnswer::Switched(switched)) => {
                 if switched && self.deck.is_none() {

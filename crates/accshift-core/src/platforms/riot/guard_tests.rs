@@ -194,12 +194,19 @@ fn a_refused_setup_launch_does_not_relaunch_the_client() {
     // A failure after the kill still relaunches.
     let mut launched = 0;
     let result =
-        relaunch_unless_refused(Err(CloseError::AfterClose("clear failed".into())), || {
+        relaunch_unless_refused(Err(CloseError::AfterClose("still running".into())), || {
             launched += 1;
             Ok(())
         });
     assert_eq!(launched, 1);
-    assert_eq!(result, Err(CloseError::AfterClose("clear failed".into())));
+    assert_eq!(result, Err(CloseError::AfterClose("still running".into())));
+
+    // The session was cleared: the client that did not start again would
+    // open on its login screen, not on the previous account.
+    assert_eq!(
+        relaunch_unless_refused(Ok(()), || Err("launch failed".into())),
+        Err(CloseError::AfterClear("launch failed".into()))
+    );
 }
 
 #[test]
@@ -312,6 +319,7 @@ fn a_refused_setup_launch_keeps_the_signed_in_profile_current_after_a_cancel() {
         &previous_id,
         Duration::from_millis(500),
         || Err(CloseError::Refused(champ_select_refusal())),
+        None,
     );
     assert_eq!(
         setup_launch(&pending_id),
@@ -330,8 +338,8 @@ fn a_refused_setup_launch_keeps_the_signed_in_profile_current_after_a_cancel() {
 }
 
 #[test]
-fn a_setup_launch_that_failed_after_the_kill_keeps_the_pending_profile_current() {
-    let root = scratch("launch-failed-after-kill");
+fn a_setup_launch_that_failed_in_the_clear_keeps_the_pending_profile_current() {
+    let root = scratch("launch-failed-in-clear");
     let ctx = TempCtx { root: root.clone() };
     let previous_id = format!("riot-profile-{}", Uuid::new_v4());
     let pending_id = format!("riot-profile-{}", Uuid::new_v4());
@@ -350,13 +358,235 @@ fn a_setup_launch_that_failed_after_the_kill_keeps_the_pending_profile_current()
         &pending_id,
         &previous_id,
         Duration::from_millis(500),
-        || Err(CloseError::AfterClose("clear failed".into())),
+        || Err(CloseError::AfterClear("clear failed".into())),
+        None,
     );
     assert_eq!(
         config::load_config(&ctx).riot.current_profile_id,
         pending_id
     );
     forget_setup_launch(&pending_id);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A signed-in profile and the pending one a setup made current.
+fn pending_setup(root: &Path) -> (AppCtx, String, String) {
+    let ctx: AppCtx = Arc::new(TempCtx {
+        root: root.to_path_buf(),
+    });
+    let previous_id = format!("riot-profile-{}", Uuid::new_v4());
+    let pending_id = format!("riot-profile-{}", Uuid::new_v4());
+    let mut cfg = config::AppConfig::default();
+    cfg.riot.profiles = vec![
+        profile(&previous_id, "ready"),
+        profile(&pending_id, "setup_pending"),
+    ];
+    cfg.riot.current_profile_id = pending_id.clone();
+    config::save_config(&*ctx, &cfg).unwrap();
+    set_setup_launch(&pending_id, SetupLaunch::Running);
+    (ctx, previous_id, pending_id)
+}
+
+#[test]
+fn a_setup_launch_that_could_not_close_the_client_gives_the_profile_back() {
+    let root = scratch("launch-not-closed");
+    let (ctx, previous_id, pending_id) = pending_setup(&root);
+
+    // The client survived the kill: its session was not cleared.
+    run_riot_setup_launch(
+        &*ctx,
+        &pending_id,
+        &previous_id,
+        Duration::from_millis(500),
+        || Err(CloseError::AfterClose("still running".into())),
+        None,
+    );
+    cancel_profile_setup(ctx.clone(), pending_id.clone()).unwrap();
+
+    assert_eq!(
+        config::load_config(&*ctx).riot.current_profile_id,
+        previous_id,
+        "the still signed-in account lost its profile"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The client starts of one test, counted on its own thread.
+fn count_reopen(_client: &Path) -> Result<(), String> {
+    REOPENED.with(|count| count.set(count.get() + 1));
+    Ok(())
+}
+
+thread_local! {
+    static REOPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs a setup launch that waits for a lock another operation holds past its
+/// patience. `meanwhile` is what that operation does before it ends. Returns
+/// whether the client was started before the lock was free, then after.
+fn launch_past_the_lock(
+    ctx: &AppCtx,
+    previous_id: &str,
+    pending_id: &str,
+    meanwhile: impl FnOnce(),
+) -> (bool, bool) {
+    let (reopened, seen) = std::sync::mpsc::channel();
+    let held = crate::lock::acquire_exclusive(&**ctx, Duration::from_millis(500)).unwrap();
+    std::thread::scope(|s| {
+        let launch = s.spawn(move || {
+            run_riot_setup_launch(
+                &**ctx,
+                pending_id,
+                previous_id,
+                Duration::from_millis(700),
+                || panic!("the client was quit and cleared without the lock"),
+                Some(&|| {
+                    reopened.send(()).unwrap();
+                    Ok(())
+                }),
+            )
+        });
+        let during = seen.recv_timeout(Duration::from_millis(1_100)).is_ok();
+        meanwhile();
+        drop(held);
+        launch.join().unwrap();
+        (during, seen.try_recv().is_ok())
+    })
+}
+
+#[test]
+fn a_setup_launch_that_never_got_the_lock_reopens_the_client_once_it_is_free() {
+    let root = scratch("launch-no-lock");
+    let (ctx, previous_id, pending_id) = pending_setup(&root);
+
+    let (during, after) = launch_past_the_lock(&ctx, &previous_id, &pending_id, || {});
+    assert!(!during, "the client started in the middle of an operation");
+    assert!(after, "the closed client stayed closed");
+
+    assert!(matches!(
+        setup_launch(&pending_id),
+        Some(SetupLaunch::Failed(_))
+    ));
+    assert_eq!(
+        config::load_config(&*ctx).riot.current_profile_id,
+        previous_id,
+        "the still signed-in account lost its profile"
+    );
+    forget_setup_launch(&pending_id);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_setup_launch_without_the_lock_leaves_the_client_to_the_switch_that_took_over() {
+    let root = scratch("launch-taken-over");
+    let (ctx, previous_id, pending_id) = pending_setup(&root);
+    let make_current = |id: &str| {
+        config::update_config(&*ctx, |cfg| cfg.riot.current_profile_id = id.to_string()).unwrap()
+    };
+
+    let (during, after) = launch_past_the_lock(&ctx, &previous_id, &pending_id, || {
+        make_current("riot-profile-switched");
+    });
+    assert_eq!((during, after), (false, false), "the client started twice");
+    assert_eq!(
+        config::load_config(&*ctx).riot.current_profile_id,
+        "riot-profile-switched"
+    );
+    // The setup still ends: its launch never ran.
+    assert!(matches!(
+        setup_launch(&pending_id),
+        Some(SetupLaunch::Failed(_))
+    ));
+    forget_setup_launch(&pending_id);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_setup_cancelled_before_its_launch_gives_the_previous_profile_and_client_back() {
+    // The setup closed the client to save its session, then a cancel took
+    // the lock before the launch did.
+    for (tag, then_current, launched, expected) in [
+        ("cancelled", None, false, 1),
+        (
+            "cancelled-then-switched",
+            Some("riot-profile-other"),
+            false,
+            0,
+        ),
+        ("already-launched", None, true, 0),
+    ] {
+        let root = scratch(tag);
+        let (ctx, previous_id, pending_id) = pending_setup(&root);
+        if launched {
+            set_setup_launch(&pending_id, SetupLaunch::Launched);
+        } else {
+            cancel_profile_setup(ctx.clone(), pending_id.clone()).unwrap();
+        }
+        if let Some(id) = then_current {
+            config::update_config(&*ctx, |cfg| cfg.riot.current_profile_id = id.into()).unwrap();
+        }
+
+        let reopened = std::cell::Cell::new(0);
+        run_riot_setup_launch(
+            &*ctx,
+            &pending_id,
+            &previous_id,
+            Duration::from_millis(500),
+            || panic!("{tag}: the launch ran"),
+            Some(&|| {
+                reopened.set(reopened.get() + 1);
+                Ok(())
+            }),
+        );
+
+        assert_eq!(reopened.get(), expected, "{tag}: client starts");
+        let current = match (then_current, launched) {
+            (Some(id), _) => id.to_string(),
+            (None, true) => pending_id.clone(),
+            (None, false) => previous_id,
+        };
+        assert_eq!(
+            config::load_config(&*ctx).riot.current_profile_id,
+            current,
+            "{tag}"
+        );
+        forget_setup_launch(&pending_id);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_setup_whose_thread_cannot_start_gives_the_previous_profile_and_client_back() {
+    let root = scratch("launch-no-thread");
+    for (client_closed, expected) in [(true, 1), (false, 0)] {
+        let (ctx, previous_id, pending_id) = pending_setup(&root);
+        REOPENED.with(|count| count.set(0));
+        spawn_riot_setup_launch(
+            ctx.clone(),
+            pending_id.clone(),
+            previous_id.clone(),
+            PathBuf::from("unused"),
+            client_closed,
+            |_job| Err(std::io::Error::other("no thread")),
+            count_reopen,
+        );
+
+        assert_eq!(
+            REOPENED.with(|count| count.get()),
+            expected,
+            "client starts"
+        );
+        assert_eq!(
+            config::load_config(&*ctx).riot.current_profile_id,
+            previous_id,
+            "the still signed-in account lost its profile"
+        );
+        assert!(matches!(
+            setup_launch(&pending_id),
+            Some(SetupLaunch::Failed(error)) if error.contains("no thread")
+        ));
+        forget_setup_launch(&pending_id);
+    }
     let _ = fs::remove_dir_all(&root);
 }
 

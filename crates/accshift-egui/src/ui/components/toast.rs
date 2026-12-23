@@ -12,7 +12,8 @@
 //! cross axis (top aligned for errors), `gap: 8px`, `padding: 9px 12px`: a
 //! 14 px status icon in `--fg-subtle`, `--success` or `--danger`, the message
 //! (12 px on the body's line height, one line with an ellipsis, wrapping for
-//! errors), the optional action button and the 18 px dismiss button.
+//! errors), the optional action buttons and the 18 px dismiss button. Buttons
+//! that would leave the message less than half the toast go under it.
 //!
 //! The countdown lives in [`ToastQueue`]; this reports hovers, dismissals and
 //! actions as [`ToastEvent`]s.
@@ -79,6 +80,8 @@ pub enum ToastEvent {
     Hover(u64, bool),
     /// The dismiss button.
     Close(u64),
+    /// The logs button: opens their folder, the toast stays.
+    OpenLogs,
     /// The action button: run it, the toast goes.
     Action(u64),
 }
@@ -89,7 +92,8 @@ struct Item {
     id: u64,
     message: String,
     kind: ToastType,
-    action: Option<String>,
+    /// The buttons' labels and what each sends.
+    buttons: Vec<(String, ToastEvent)>,
     mounted: f64,
     /// When it left the queue: it flies out from `fixed`.
     leaving: Option<f64>,
@@ -126,7 +130,7 @@ struct Geometry {
     border: f32,
     icon: Rect,
     message: Rect,
-    action: Option<Rect>,
+    buttons: Vec<Rect>,
     close: Rect,
 }
 
@@ -162,7 +166,7 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
         text::measure(ctx, &item.message, &style).unwrap_or(0.0),
         ppp,
     );
-    let action = item.action.as_ref().map(|label| {
+    let button_size = |label: &str| {
         let style = action_style(v);
         let bw = snap::border_width(1.0, ppp);
         let line = style.line_box(ctx).map_or(15.0, |l| l.height);
@@ -171,11 +175,26 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
             w + 2.0 * (ACTION_PAD_X + bw),
             line + 2.0 * (ACTION_PAD_Y + bw),
         )
-    });
-    let fixed = ICON + GAP + GAP + CLOSE + action.map_or(0.0, |a| ACTION_MARGIN + a.x + GAP);
-    let natural = 2.0 * (border + PAD_X) + fixed + text_w;
-    let width = natural.min(max_w);
-    let message_w = (width - 2.0 * (border + PAD_X) - fixed).max(0.0);
+    };
+    let buttons: Vec<egui::Vec2> = item
+        .buttons
+        .iter()
+        .map(|(label, _)| button_size(label))
+        .collect();
+    let buttons_w: f32 = buttons.iter().map(|b| ACTION_MARGIN + b.x + GAP).sum();
+    let sides = 2.0 * (border + PAD_X);
+    let around = ICON + GAP + GAP + CLOSE;
+    // Beside the buttons, unless they leave a cut or wrapped message less
+    // than half the toast: they go under it then.
+    let room = max_w - sides - around - buttons_w;
+    let under = !buttons.is_empty() && text_w > room && room < (max_w - sides) / 2.0;
+    let fixed = around + if under { 0.0 } else { buttons_w };
+    let width = if under {
+        max_w
+    } else {
+        (sides + fixed + text_w).min(max_w)
+    };
+    let message_w = (width - sides - fixed).max(0.0);
     let message_h = if error {
         text::layout(
             ctx,
@@ -187,10 +206,11 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     } else {
         line
     };
+    let button_h = buttons.iter().map(|b| b.y).fold(0.0, f32::max);
     let content_h = [
         ICON + if error { ERROR_ICON_TOP } else { 0.0 },
         message_h,
-        action.map_or(0.0, |a| a.y),
+        if under { 0.0 } else { button_h },
         CLOSE,
     ]
     .into_iter()
@@ -208,19 +228,36 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     x += ICON + GAP;
     let message = Rect::from_min_size(pos2(x, place(message_h, 0.0)), vec2(message_w, message_h));
     x += message_w + GAP;
-    let action = action.map(|a| {
-        x += ACTION_MARGIN;
-        let r = Rect::from_min_size(pos2(x, place(a.y, 0.0)), a);
-        x += a.x + GAP;
-        r
-    });
+    let mut bottom = top + content_h;
+    let buttons = if under {
+        let end = width - border - PAD_X;
+        let mut at = pos2(message.left(), bottom + GAP);
+        let mut rects = Vec::new();
+        for b in buttons {
+            if at.x > message.left() && at.x + b.x > end {
+                at = pos2(message.left(), at.y + button_h + GAP);
+            }
+            rects.push(Rect::from_min_size(at, b));
+            at.x += b.x + GAP;
+        }
+        bottom = at.y + button_h;
+        rects
+    } else {
+        let beside = |b: egui::Vec2| {
+            x += ACTION_MARGIN;
+            let r = Rect::from_min_size(pos2(x, place(b.y, 0.0)), b);
+            x += b.x + GAP;
+            r
+        };
+        buttons.into_iter().map(beside).collect()
+    };
     let close = Rect::from_min_size(pos2(x, place(CLOSE, 0.0)), vec2(CLOSE, CLOSE));
     Geometry {
-        size: vec2(width, content_h + 2.0 * (border + PAD_Y)),
+        size: vec2(width, bottom + PAD_Y + border),
         border,
         icon,
         message,
-        action,
+        buttons,
         close,
     }
 }
@@ -237,7 +274,15 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
     let mut changed = false;
     for entry in props.toasts {
         let message = entry.text.resolve(props.locale);
-        let action = entry.action.as_ref().map(|a| a.label.resolve(props.locale));
+        let action = entry.action.as_ref().map(|a| {
+            let label = a.label.resolve(props.locale);
+            (label, ToastEvent::Action(entry.id))
+        });
+        let logs = entry.logs.then(|| {
+            let label = translate(props.locale, "toast.openLogs");
+            (label, ToastEvent::OpenLogs)
+        });
+        let buttons = action.into_iter().chain(logs).collect();
         match stack
             .items
             .iter_mut()
@@ -246,7 +291,7 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
             Some(item) => {
                 item.message = message;
                 item.kind = entry.kind;
-                item.action = action;
+                item.buttons = buttons;
             }
             None => {
                 changed = true;
@@ -254,7 +299,7 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
                     id: entry.id,
                     message,
                     kind: entry.kind,
-                    action,
+                    buttons,
                     mounted: now,
                     leaving: None,
                     fixed: None,
@@ -429,17 +474,17 @@ fn paint_toast(
         &message_style(v, item.kind),
     );
 
-    if let (Some(label), Some(r)) = (item.action.clone(), g.action) {
-        let r = at(r);
-        let aid = wid.with("action");
+    for (index, ((label, event), r)) in item.buttons.iter().zip(&g.buttons).enumerate() {
+        let r = at(*r);
+        let aid = wid.with(("action", index));
         let hovered = if leaving {
             false
         } else {
             let response = ui.interact(snap::rect(r, ppp), aid, Sense::click());
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
             if response.clicked() {
-                events.push(ToastEvent::Action(item.id));
+                events.push(*event);
             }
             response.hovered()
         };
@@ -460,7 +505,7 @@ fn paint_toast(
             pos2(r.left() + bw + ACTION_PAD_X, r.top() + bw + ACTION_PAD_Y),
             vec2(r.width() - 2.0 * (bw + ACTION_PAD_X), line),
         );
-        text::paint(&inner, text_rect, &label, &style.nowrap(true));
+        text::paint(&inner, text_rect, label, &style.nowrap(true));
     }
 
     let close = at(g.close);
@@ -507,6 +552,71 @@ fn paint_toast(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accshift_app::i18n::LOCALES;
+
+    #[test]
+    fn two_buttons_leave_the_message_half_of_the_narrowest_toast() {
+        // Regression: the buttons took the row first, and the message of a
+        // failed switch wrapped every word or two in what was left.
+        let vars = Vars::new(&accshift_theme::ResolvedTheme::new(
+            &accshift_theme::theme_application(
+                &accshift_theme::ThemeRegistry::new().theme(Some("glass-dark")),
+                100.0,
+                true,
+            ),
+        ));
+        let max_w = MAX_W.min(accshift_core::config::MIN_WINDOW_WIDTH as f32 - 2.0 * EDGE);
+        let mut cramped = Vec::new();
+        for locale in LOCALES {
+            let ctx = egui::Context::default();
+            text::install(&ctx, locale == Locale::Zh);
+            let item = Item {
+                id: 1,
+                message: accshift_app::text::Text::with(
+                    "toast.switchTargetFailed",
+                    [("account", "accountname"), ("platform", "Battle.net")],
+                )
+                .resolve(locale),
+                kind: ToastType::Error,
+                buttons: ["common.retry", "toast.openLogs"]
+                    .map(|key| (translate(locale, key), ToastEvent::OpenLogs))
+                    .to_vec(),
+                mounted: 0.0,
+                leaving: None,
+                fixed: None,
+                placed: None,
+                flip: None,
+                hovered: false,
+            };
+            let mut g = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+                g = Some(geometry(&ctx, &vars, &item, max_w));
+            });
+            out.textures_delta.clear();
+            let g = g.unwrap();
+            let inner = g.size.x - 2.0 * (g.border + PAD_X);
+            let share = g.message.width() / inner;
+            println!(
+                "{locale:?}: message {:.0} of {inner:.0} px ({:.0} %), toast {:.0} px high",
+                g.message.width(),
+                share * 100.0,
+                g.size.y
+            );
+            if share < 0.5 {
+                cramped.push((locale, (share * 100.0).round()));
+            }
+            let boxed = Rect::from_min_size(pos2(0.0, 0.0), g.size);
+            for (n, b) in g.buttons.iter().enumerate() {
+                assert!(
+                    boxed.contains_rect(*b),
+                    "{locale:?}: {b:?} leaves {boxed:?}"
+                );
+                let mut others = g.buttons[n + 1..].iter().chain([&g.message, &g.close]);
+                assert!(!others.any(|o| o.intersect(*b).is_positive()), "{locale:?}");
+            }
+        }
+        assert!(cramped.is_empty(), "CRAMPED_TOAST: {cramped:?}");
+    }
 
     #[test]
     fn cubic_out_eases_from_zero_to_one() {

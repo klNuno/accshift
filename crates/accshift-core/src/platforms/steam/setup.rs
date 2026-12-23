@@ -26,9 +26,13 @@ pub fn begin_account_setup(
     app_handle: AppCtx,
     run_as_admin: bool,
     launch_options: String,
-    force_kill: bool,
+    stop: accounts::StopOptions,
 ) -> Result<SetupStatus, PlatformError> {
     let steam_path = resolve_steam_path(&app_handle)?;
+    // Refused here as well as by the stop: a setup that does not start leaves
+    // the watch and the job list alone.
+    accounts::refuse_running_game(&steam_path, &stop.close_game)
+        .map_err(|e| log_platform_failure(&app_handle, "steam.begin_account_setup", e.into()))?;
     crate::platforms::session_marks::supersede_watch(&app_handle, "steam");
     let known_accounts = accounts::get_accounts(&steam_path)
         .map_err(|e| log_platform_failure(&app_handle, "steam.begin_account_setup", e.into()))?;
@@ -69,7 +73,7 @@ pub fn begin_account_setup(
             || {
                 let previous = os::get_auto_login_user().ok();
                 let result =
-                    accounts::add_account(&steam_path, run_as_admin, &launch_options, force_kill)
+                    accounts::add_account(&steam_path, run_as_admin, &launch_options, stop)
                         .map_err(|e| e.to_string());
                 (previous, result)
             },

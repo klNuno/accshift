@@ -232,6 +232,11 @@ impl AccountLoading {
             .map(|(ticket, _, _)| ticket.platform_name.as_str())
     }
 
+    /// An add still talks to its launcher, on any tab.
+    pub fn adding(&self) -> bool {
+        !self.adds.is_empty()
+    }
+
     /// Last completed operation, including results delivered on another tab.
     pub fn last_switch(&self) -> Option<&SwitchReport> {
         self.last_switch.as_ref()

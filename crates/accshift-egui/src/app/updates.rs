@@ -370,15 +370,21 @@ impl AppModel {
         }
     }
 
-    /// Installs the update: never while an account or persona switch runs,
-    /// a relaunch would cut it mid-step. Never while a backup holds the
+    /// Whether an account, menu or persona switch runs: a relaunch would cut
+    /// it mid-step.
+    pub(super) fn update_waits(&self) -> bool {
+        self.menu_switch.is_some()
+            || self.booted.as_ref().is_some_and(|b| {
+                b.accounts.loading.loader.switching_account_id().is_some() || b.personas.switching()
+            })
+    }
+
+    /// Installs the update: never while a switch runs
+    /// ([`Self::update_waits`]). Never while a backup holds the
     /// writes either: the install's flush settles the backup as on close,
     /// and the app may stay open when the install fails.
     pub(super) fn apply_update(&mut self, ctx: &Context) {
-        let switching = self.booted.as_ref().is_some_and(|b| {
-            b.accounts.loading.loader.switching_account_id().is_some() || b.personas.switching()
-        });
-        if switching {
+        if self.update_waits() {
             return;
         }
         if self.backup.holds_writes() {

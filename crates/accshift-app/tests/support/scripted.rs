@@ -8,6 +8,7 @@
 use accshift_app::mock::MockBackend;
 use accshift_app::types::*;
 use accshift_app::{Backend, BackendError, BackendResult};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -220,15 +221,21 @@ impl Backend for Scripted {
         self.inner
             .platform_switch_account(platform_id, account_id, params)
     }
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: &CloseGame,
+    ) -> BackendResult<()> {
         self.record(
             "platform_forget_account",
-            format!("{:?}", (&platform_id, &account_id)),
+            format!("{:?}", (&platform_id, &account_id, &close_game)),
         );
         if let Some(answer) = self.next("platform_forget_account") {
             return answer;
         }
-        self.inner.platform_forget_account(platform_id, account_id)
+        self.inner
+            .platform_forget_account(platform_id, account_id, close_game)
     }
     fn platform_restore_previous_session(
         &self,
@@ -463,6 +470,7 @@ impl Backend for Scripted {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         self.record(
             "steam_switch_account_and_launch_game",
@@ -473,7 +481,8 @@ impl Backend for Scripted {
                     &app_id,
                     &run_as_admin,
                     &launch_options,
-                    &shutdown_mode
+                    &shutdown_mode,
+                    &close_game
                 )
             ),
         );
@@ -486,6 +495,7 @@ impl Backend for Scripted {
             run_as_admin,
             launch_options,
             shutdown_mode,
+            close_game,
         )
     }
     fn steam_get_profile_info(&self, steam_id: &str) -> BackendResult<Option<ProfileInfo>> {
@@ -563,12 +573,19 @@ impl Backend for Scripted {
         }
         self.inner.steam_open_userdata(steam_id)
     }
-    fn steam_clear_browser_cache(&self) -> BackendResult<()> {
-        self.record("steam_clear_browser_cache", String::new());
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()> {
+        self.record("steam_clear_browser_cache", format!("{:?}", (&params,)));
         if let Some(answer) = self.next("steam_clear_browser_cache") {
             return answer;
         }
-        self.inner.steam_clear_browser_cache()
+        self.inner.steam_clear_browser_cache(params)
+    }
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        self.record("steam_is_running", String::new());
+        if let Some(answer) = self.next("steam_is_running") {
+            return answer;
+        }
+        self.inner.steam_is_running()
     }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         self.record("steam_bulk_edit", format!("{:?}", (&request,)));
@@ -635,9 +652,12 @@ impl Backend for Scripted {
         self.inner.riot_capture_profile(profile_id)
     }
 
-    fn riot_open_client(&self) -> BackendResult<()> {
-        self.record("riot_open_client", String::new());
-        self.inner.riot_open_client()
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()> {
+        self.record("riot_open_client", profile_id.to_string());
+        if let Some(answer) = self.next("riot_open_client") {
+            return answer;
+        }
+        self.inner.riot_open_client(profile_id)
     }
 
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {

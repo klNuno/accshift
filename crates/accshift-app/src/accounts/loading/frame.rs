@@ -418,6 +418,9 @@ impl AccountLoading {
                     status,
                 }),
                 AddOutcome::Reload(load) => self.spawn_load(ctx, adapter, load),
+                AddOutcome::GameRunning(game) => {
+                    events.push(LoadingEvent::AddGameRunning(game));
+                }
                 AddOutcome::Failed(toast) => events.push(LoadingEvent::AddFailed {
                     platform_id: ticket.platform_id,
                     roblox_reconnect_id: ticket.roblox_reconnect_id,

@@ -42,6 +42,11 @@ pub enum AppError {
     #[error("Steam is running as administrator")]
     SteamElevated,
 
+    /// A stop of Steam would close this game. The app reads the name back
+    /// with [`crate::platforms::steam::running_game_name`].
+    #[error("A Steam game is running: {0}")]
+    SteamGameRunning(String),
+
     #[error("Dialog cancelled")]
     Cancelled,
 
@@ -158,9 +163,9 @@ impl From<AppError> for PlatformError {
             // Steam refuses to die (timeout) or runs elevated: both mean the
             // client is still running and the operation can be retried once
             // the user deals with it.
-            AppError::KillSteamTimeout | AppError::SteamElevated => {
-                PlatformErrorKind::ClientRunning
-            }
+            AppError::KillSteamTimeout
+            | AppError::SteamElevated
+            | AppError::SteamGameRunning(_) => PlatformErrorKind::ClientRunning,
             AppError::RegistryRead(_)
             | AppError::RegistryWrite(_)
             | AppError::FileRead(_)
@@ -179,7 +184,9 @@ impl From<AppError> for PlatformError {
 impl From<crate::lock::LockError> for PlatformError {
     fn from(e: crate::lock::LockError) -> Self {
         let kind = match &e {
-            crate::lock::LockError::Contended => PlatformErrorKind::LockContended,
+            crate::lock::LockError::Contended | crate::lock::LockError::Busy => {
+                PlatformErrorKind::LockContended
+            }
             crate::lock::LockError::Io(_) => PlatformErrorKind::Io,
         };
         Self::new(kind, e.to_string())
@@ -296,6 +303,10 @@ mod tests {
             ),
             (AppError::KillSteamTimeout, PlatformErrorKind::ClientRunning),
             (AppError::SteamElevated, PlatformErrorKind::ClientRunning),
+            (
+                AppError::SteamGameRunning("Portal 2".into()),
+                PlatformErrorKind::ClientRunning,
+            ),
             (AppError::FileRead("denied".into()), PlatformErrorKind::Io),
             (AppError::InvalidSteamId, PlatformErrorKind::Other),
         ];

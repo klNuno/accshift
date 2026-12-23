@@ -188,6 +188,11 @@ impl PlatformAddFlow {
         self.flow.is_some()
     }
 
+    /// The cancel of a setup still holds its launcher.
+    pub fn is_cancelling(&self) -> bool {
+        self.cancel.is_some()
+    }
+
     /// Jobs in flight.
     pub fn is_busy(&self) -> bool {
         self.poll.is_some() || self.cancel.is_some() || !self.primes.is_empty()

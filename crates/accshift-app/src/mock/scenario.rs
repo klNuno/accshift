@@ -55,6 +55,7 @@ impl MockState {
             latency_ms: 0,
             failures: BTreeMap::new(),
             failures_once: Vec::new(),
+            steam_game: None,
             held: Default::default(),
             waiting: BTreeMap::new(),
             streaming: false,

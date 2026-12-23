@@ -568,6 +568,8 @@ pub const EMPTY_QUERY_ACCOUNT_LIMIT: usize = 6;
 /// [`CommandPalette::rows`]' flat order and in the command list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteRow {
+    /// Nothing known matches; the platforms still to read may follow.
+    NoResults,
     Header(PaletteSection),
     Command {
         index: usize,
@@ -575,6 +577,9 @@ pub enum PaletteRow {
         reason: Option<AccountField>,
     },
 }
+
+/// The score of a platform offered only because its accounts are not read yet.
+const UNREAD_PLATFORM: i64 = i64::MIN;
 
 /// Alphabetical tie-break: the folded titles, then the raw ones.
 fn collate(a: &str, b: &str) -> Ordering {
@@ -677,7 +682,7 @@ impl CommandPalette {
             let (exact, score) = match score {
                 Some((exact, score)) => (exact, score + bias),
                 None if matches!(command.action, PaletteAction::SearchPlatform(_)) => {
-                    (false, i64::MIN)
+                    (false, UNREAD_PLATFORM)
                 }
                 None => continue,
             };
@@ -712,6 +717,9 @@ impl CommandPalette {
     pub fn rows(&mut self, commands: &[PaletteCommand], locale: Locale) -> Vec<PaletteRow> {
         let hits = self.hits(commands, locale);
         let mut rows = Vec::new();
+        if hits.iter().all(|hit| hit.score == UNREAD_PLATFORM) {
+            rows.push(PaletteRow::NoResults);
+        }
         let mut index = 0;
         let mut previous = None;
         for exact in [true, false] {
@@ -742,7 +750,7 @@ impl CommandPalette {
             .into_iter()
             .filter_map(|row| match row {
                 PaletteRow::Command { command, .. } => Some(command),
-                PaletteRow::Header(_) => None,
+                PaletteRow::Header(_) | PaletteRow::NoResults => None,
             })
             .collect()
     }

@@ -92,8 +92,11 @@ pub(super) fn arm(ui: &Ui, response: &Response, st: &mut State, card: &Card) -> 
     // A drag, a press elsewhere or the focus leaving disarms the card: Tab
     // then Enter on another card arms that one, and only one card may wait
     // for its second press.
-    let has_focus = response.has_focus();
-    let focus_left = st.had_focus && !has_focus;
+    let has_focus = response.has_focus() || card.props.kb_focus;
+    // A pointer press takes the arrow keys' focus away, also from the card it
+    // lands on: that one is a second press.
+    let pressed = ctx.input(|i| i.pointer.any_pressed());
+    let focus_left = st.had_focus && !has_focus && !pressed;
     if st.confirm && (item.dragged || pressed_outside(ctx, card.rect()) || focus_left) {
         st.confirm = false;
     }
@@ -107,7 +110,7 @@ pub(super) fn arm(ui: &Ui, response: &Response, st: &mut State, card: &Card) -> 
     let key_menu = keys && menu_key_pressed(ctx);
 
     let mut events = Vec::new();
-    if !item.dragged && components::clicked(response) {
+    if !item.dragged && (components::clicked(response) || card.props.kb_press) {
         events.push(CardEvent::Activate);
         if press_switches(st, item) {
             events.push(CardEvent::Switch);
@@ -236,6 +239,7 @@ mod tests {
                         clickable_chips: &[],
                         glass: false,
                         kb_focus: false,
+                        kb_press: false,
                         grid_dragging: false,
                         ghost: false,
                     };

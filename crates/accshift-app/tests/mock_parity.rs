@@ -7,6 +7,7 @@ use accshift_app::mock::{cs2_settings_from_fixture, MockBackend, AVATAR_DIR, NOW
 use accshift_app::real::RealBackend;
 use accshift_app::types::DescriptorPreview;
 use accshift_app::{Backend, BackendError};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use dispatch::{dispatch, COMMANDS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -261,7 +262,7 @@ fn fail_and_latency_overrides() {
     // An override beats the guard too, like `mockInvoke`.
     assert!(mock.fail("platform_forget_account", Some("nope")));
     assert_eq!(
-        mock.platform_forget_account("steam", "x"),
+        mock.platform_forget_account("steam", "x", &CloseGame::NO),
         Err(BackendError::new("nope"))
     );
     assert!(mock.fail("get_runtime_os", None));
@@ -517,7 +518,7 @@ fn the_window_commands_are_not_dispatched() {
         }
     }
     let real = RealBackend::with_context(Arc::new(Scratch(std::env::temp_dir())));
-    assert_eq!(COMMANDS.len(), 85);
+    assert_eq!(COMMANDS.len(), 87);
     // The commands are not called here: some open a dialog, a URL or a
     // folder. tests/real_*.rs covers them on a scratch context.
     assert!(dispatch(&real, "minimize_window", &json!({})).is_none());

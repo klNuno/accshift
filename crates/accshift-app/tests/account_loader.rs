@@ -6,11 +6,13 @@ use accshift_app::accounts::loader::{
     AccountLoader, AddOutcome, LoadOptions, LoaderHooks, SwitchStatus,
 };
 use accshift_app::error::BackendError;
+use accshift_app::i18n::Locale;
 use accshift_app::platforms::warnings::WarningPresentation;
 use accshift_app::platforms::{
     AddAccountResult, AddFlowStatus, CachedPlatformProfile, PlatformAccount, StartupSnapshot,
 };
 use accshift_app::text::Text;
+use accshift_core::lock::LockError;
 use std::collections::BTreeMap;
 
 struct Hooks(&'static str);
@@ -420,7 +422,7 @@ fn switch_result_after_tab_change_does_not_apply_to_a_new_switch() {
         if !success {
             let message = feedback.text.resolve(Default::default());
             assert!(
-                message.contains("refused") && message.contains("Bob"),
+                !message.contains("refused") && message.contains("Bob"),
                 "{message}"
             );
         }
@@ -578,4 +580,33 @@ fn a_league_refusal_at_setup_start_gets_its_own_add_toast() {
         panic!("expected a failure toast");
     };
     assert_eq!(toast.text, Text::key("toast.addAccountFailed"));
+}
+
+/// A failed switch names its cause and what to do in the user's language: the
+/// raw message is English and stays out of the toast.
+#[test]
+fn switch_result_failure_names_a_known_cause() {
+    let cases = [
+        (
+            "Could not locate Epic Games Launcher executable".to_string(),
+            "toast.addAccountClientMissing",
+        ),
+        (LockError::Contended.to_string(), "toast.lockOtherInstance"),
+        (LockError::Busy.to_string(), "toast.lockBusy"),
+        ("os error 5".to_string(), "toast.switchTargetFailed"),
+    ];
+    for (message, key) in cases {
+        let hooks = Hooks("epic");
+        let mut loader = AccountLoader::new(Some("epic".into()));
+        let load = loader.begin_load(&hooks, LoadOptions::default());
+        loader.finish_load(&load, snapshot(vec![bob()], ""), &hooks, None, 0.0);
+        let ticket = loader.begin_switch(&bob()).unwrap();
+        let error = BackendError::new(message.clone());
+        let outcome = loader.finish_switch(&ticket, Err(error), &hooks);
+        let text = outcome.report.feedback.unwrap().text;
+        assert_eq!(text.key_str(), Some(key), "{message}");
+        for locale in [Locale::En, Locale::Fr] {
+            assert!(!text.resolve(locale).contains(&message), "{message}");
+        }
+    }
 }

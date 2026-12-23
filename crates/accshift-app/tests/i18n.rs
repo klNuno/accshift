@@ -228,3 +228,54 @@ fn no_locale_has_an_empty_string() {
         }
     }
 }
+
+/// The text between the quotes `open` and `close`, quotes included.
+fn quoted(text: &str) -> &str {
+    const PAIRS: [(char, char); 3] = [('\u{201c}', '\u{201d}'), ('«', '»'), ('\'', '\'')];
+    PAIRS
+        .iter()
+        .find_map(|&(open, close)| {
+            let start = text.find(open)?;
+            let end = text.rfind(close).filter(|end| *end > start)?;
+            Some(&text[start..end + close.len_utf8()])
+        })
+        .unwrap_or_else(|| panic!("no quoted label in: {text}"))
+}
+
+#[test]
+fn both_riot_sign_in_texts_name_the_checkbox_the_same_way() {
+    for locale in LOCALES {
+        let dict = dictionary(locale);
+        assert_eq!(
+            quoted(&dict["riot.captureSignInFirst"]),
+            quoted(&dict["session.reconnectRiot"]),
+            "{}",
+            locale.code()
+        );
+    }
+}
+
+#[test]
+fn a_riot_capture_with_nothing_to_save_starts_with_what_to_do() {
+    // Signed in already with the client closed: opening it is enough. A toast
+    // shows about 50 characters before it is cut.
+    for (locale, start) in [
+        (Locale::En, "Open Riot Client, and sign in if needed"),
+        (
+            Locale::Es,
+            "Abre el cliente de Riot e inicia sesión si hace",
+        ),
+        (Locale::Fr, "Ouvre Riot Client, et connecte-toi si besoin"),
+        (Locale::Pt, "Abre o cliente Riot e inicia sessão se for"),
+        (Locale::PtBr, "Abra o cliente da Riot e entre, se preciso"),
+        (
+            Locale::Ru,
+            "Откройте клиент Riot и при необходимости войдите",
+        ),
+        (Locale::Zh, "请打开 Riot 客户端，必要时登录"),
+    ] {
+        let text = &dictionary(locale)["riot.captureSignInFirst"];
+        assert!(text.starts_with(start), "{}: {text}", locale.code());
+        assert!(start.chars().count() <= 50, "{}", locale.code());
+    }
+}

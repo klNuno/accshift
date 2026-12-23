@@ -539,7 +539,8 @@ fn pending_switch_blocks_a_second_account_on_another_tab() {
     settle(&mut app, &ctx);
     let mut held = super::held::HeldCommands::new(&mock);
     held.hold("platform_switch_account");
-    assert!(app.switch_loaded_account(STEAM_OTHER));
+    let start = app.switch_loaded_account(&ctx, STEAM_OTHER);
+    assert_eq!(start, SwitchStart::Started);
     app.apply_one(&ctx, Action::TabChange("riot".into()));
     let account = accshift_app::platforms::PlatformAccount {
         id: "riot-2".into(),
@@ -552,6 +553,204 @@ fn pending_switch_blocks_a_second_account_on_another_tab() {
     held.release("platform_switch_account");
     settle(&mut app, &ctx);
     assert_eq!(mock.seen("platform_switch_account"), 1);
+}
+
+/// Marked expired by the dev scenario's Riot sessions.
+const RIOT_EXPIRED: &str = "riot-5";
+
+/// The dev scenario on the Riot tab, with a Steam account bound to a key.
+fn app_on_riot(ctx: &Context) -> (AppModel, Arc<MockBackend>) {
+    let (mut app, mock) = app_with(ctx, bound(json!({})), "");
+    settle(&mut app, ctx);
+    app.apply_one(ctx, Action::TabChange("riot".into()));
+    settle(&mut app, ctx);
+    (app, mock)
+}
+
+/// Clicks Reconnect in the menu of the expired Riot profile.
+fn click_reconnect(app: &mut AppModel, ctx: &Context) {
+    use accshift_app::actions::dialogs::{AppMenuCommand, DialogContext};
+    use accshift_app::menu::MenuActionBody;
+    use accshift_app::platforms::adapter::MenuContext;
+    let b = app.booted.as_mut().unwrap();
+    let adapter = b.accounts.registry.adapter("riot").unwrap();
+    let accounts = b.accounts.loading.loader.accounts();
+    let account = accounts.iter().find(|a| a.id == RIOT_EXPIRED).unwrap();
+    let menu = adapter.context_menu_actions(
+        account,
+        &MenuContext {
+            current_account_id: None,
+            stores: &b.stores,
+            input_dialog: true,
+        },
+    );
+    assert_eq!(menu[0].id, format!("session.reconnect.{RIOT_EXPIRED}"));
+    let MenuActionBody::Item {
+        command: Some(command),
+        ..
+    } = &menu[0].body
+    else {
+        panic!("Reconnect has no command")
+    };
+    let effects = app.dialogs.activate(
+        &AppMenuCommand::Platform(command.clone()),
+        &mut DialogContext {
+            stores: &mut b.stores,
+            active_tab: "riot",
+            current_folder_id: None,
+        },
+    );
+    app.apply_effects(ctx, effects);
+}
+
+/// The ids of the cards that show a switch in progress.
+fn busy_cards(app: &AppModel) -> Vec<String> {
+    let items = app.booted().unwrap().accounts.view.items();
+    items
+        .iter()
+        .filter_map(|item| match item {
+            accshift_app::display::DisplayItem::Account(card) if card.switching => {
+                Some(card.account.id.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn toast_keys(app: &AppModel) -> Vec<String> {
+    let toasts = app.toasts().toasts().iter();
+    toasts
+        .filter_map(|toast| toast.text.key_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn reconnecting_riot_asks_to_sign_in_once_the_client_is_open() {
+    // It closes the client and changes the profile in place, like a switch.
+    let ctx = Context::default();
+    let (mut app, mock) = app_on_riot(&ctx);
+    let mut held = super::held::HeldCommands::new(&mock);
+    held.hold("riot_open_client");
+    click_reconnect(&mut app, &ctx);
+    frame(&mut app, &ctx);
+    assert!(app.menu_switch.is_some(), "another switch could start");
+    assert!(
+        app.dialogs.confirm_dialog().is_none(),
+        "the dialog asks to sign in before the client is open"
+    );
+    assert_eq!(busy_cards(&app), [RIOT_EXPIRED]);
+
+    held.release("riot_open_client");
+    assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+    settle(&mut app, &ctx);
+    assert_eq!(
+        app.dialogs.confirm_dialog().map(|dialog| &dialog.title),
+        Some(&Text::key("session.reconnectAction"))
+    );
+    assert!(busy_cards(&app).is_empty());
+    assert!(toast_keys(&app).is_empty());
+    let b = app.booted().unwrap();
+    assert_eq!(
+        b.accounts.loading.loader.current_account_id(),
+        Some(RIOT_EXPIRED)
+    );
+}
+
+#[test]
+fn an_update_waits_for_a_riot_reconnect() {
+    let ctx = Context::default();
+    let (mut app, mock) = app_on_riot(&ctx);
+    app.updates = crate::app::updates::Updates::on_for_test("the updater is offline");
+    app.updates.ready_for_test();
+    let mut held = super::held::HeldCommands::new(&mock);
+    held.hold("riot_open_client");
+    click_reconnect(&mut app, &ctx);
+    app.apply(&ctx, vec![Action::ApplyUpdate]);
+    assert!(
+        app.updates.ready(),
+        "the update started in the middle of the reconnect"
+    );
+
+    held.release("riot_open_client");
+    assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+    settle(&mut app, &ctx);
+    app.dialogs.close_confirm_dialog();
+    app.apply(&ctx, vec![Action::ApplyUpdate]);
+    assert!(!app.updates.ready(), "the update never started");
+}
+
+#[test]
+fn a_refused_riot_reconnect_shows_its_toast_and_no_dialog() {
+    let ctx = Context::default();
+    for (error, toast) in [
+        (
+            "League of Legends is in champion select: finish or leave champion select before reconnecting a Riot account.",
+            Some("riot.leagueInChampSelect"),
+        ),
+        ("Could not close Riot Client", None),
+    ] {
+        let (mut app, mock) = app_on_riot(&ctx);
+        mock.fail("riot_open_client", Some(error));
+        click_reconnect(&mut app, &ctx);
+        assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+        settle(&mut app, &ctx);
+        assert!(app.dialogs.confirm_dialog().is_none(), "{error}");
+        match toast {
+            Some(key) => assert_eq!(toast_keys(&app), [key]),
+            None => assert_eq!(app.toasts().toasts().len(), 1, "{error}"),
+        }
+    }
+}
+
+#[test]
+fn a_riot_reconnect_during_another_switch_says_who_is_busy() {
+    let ctx = Context::default();
+    for owner in ["card", "menu", "persona"] {
+        let personas = json!({
+            "personas": [{"personaId": "persona-main", "keys": "Ctrl+Alt+2"}]
+        });
+        let (mut app, mock) = app_with(&ctx, bound(personas), "");
+        settle(&mut app, &ctx);
+        let mut held = super::held::HeldCommands::new(&mock);
+        held.hold("platform_switch_account");
+        if owner == "persona" {
+            let id = id_of(&app, "Ctrl+Alt+2");
+            app.hotkey(&ctx, id);
+            assert!(pump_until(&mut app, &ctx, |a| a
+                .dialogs
+                .pending_confirm()
+                .is_some()));
+            let ticket = app.dialogs.pending_confirm().unwrap();
+            app.settle_persona_confirm(ticket, true);
+            app.dialogs.close_confirm_dialog();
+            assert!(app.booted().unwrap().personas.switching());
+        } else if owner == "menu" {
+            use accshift_app::{actions::AppEffect, menu::PlatformTask};
+            let task = PlatformTask::SteamOpenClient {
+                username: "other".into(),
+                steam_id: STEAM_OTHER.into(),
+                force_restart: true,
+            };
+            app.apply_effects(&ctx, vec![AppEffect::RunPlatformTask(task)]);
+        } else {
+            let start = app.switch_loaded_account(&ctx, STEAM_OTHER);
+            assert_eq!(start, SwitchStart::Started);
+        }
+        app.apply_one(&ctx, Action::TabChange("riot".into()));
+        assert!(pump_until(&mut app, &ctx, |a| {
+            let loader = &a.booted().unwrap().accounts.loading.loader;
+            loader.accounts().iter().any(|a| a.id == RIOT_EXPIRED)
+        }));
+        click_reconnect(&mut app, &ctx);
+        frame(&mut app, &ctx);
+
+        let busy = Text::with("personas.switchBusy", [("platform", "Steam")]);
+        let toasts: Vec<_> = app.toasts().toasts().iter().map(|t| &t.text).collect();
+        assert_eq!(toasts, [&busy], "{owner}");
+        assert!(app.dialogs.confirm_dialog().is_none(), "{owner}");
+        assert_eq!(mock.seen("riot_open_client"), 0, "{owner}");
+        assert!(busy_cards(&app).is_empty(), "{owner}");
+    }
 }
 
 #[test]
@@ -584,8 +783,8 @@ fn restoring_the_live_session_counts_as_a_switch() {
     assert!(app.menu_switch.is_none());
     app.apply_effects(&ctx, restore(true));
     assert_eq!(
-        app.menu_switch.as_ref().map(|(name, _)| name.as_str()),
-        Some("Riot Games")
+        app.menu_switch.as_ref().map(|s| s.platform.as_str()),
+        Some("riot")
     );
     // A second one waits for nothing: it is refused while the first runs, and
     // so is one of another account.

@@ -1,6 +1,7 @@
 //! What the UI asks of the loading: loads, refresh, add, switch and priming.
 
 use super::*;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 
 impl AccountLoading {
     /// Loads the active tab's accounts. False when the tab is not usable or
@@ -48,6 +49,19 @@ impl AccountLoading {
         Some(jobs.run(move |backend| adapter.load_accounts(backend)))
     }
 
+    /// The same read when nobody asked for it: a failure leaves the support
+    /// diagnostic of the last one the user met.
+    pub fn load_platform_accounts_quietly(
+        jobs: &Jobs,
+        registry: &PlatformRegistry,
+        platform_id: &str,
+    ) -> Option<Pending<BackendResult<Vec<PlatformAccount>>>> {
+        let adapter = registry.adapter(platform_id)?;
+        Some(jobs.run(move |backend| {
+            crate::backend::without_diagnostic(|| adapter.load_accounts(backend))
+        }))
+    }
+
     /// The refresh button: a visible reload that checks bans.
     pub fn handle_refresh_click(&mut self, ctx: &mut LoadingContext<'_>) -> bool {
         self.load_accounts(
@@ -63,13 +77,15 @@ impl AccountLoading {
     }
 
     /// The add button. `add_flow_active` is whether an add flow is already
-    /// running.
+    /// running, `close_game` whether the user agreed to quit the running
+    /// Steam game.
     pub fn handle_add_account_click(
         &mut self,
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
+        close_game: CloseGame,
     ) -> bool {
-        self.start_setup(ctx, add_flow_active, None)
+        self.start_setup(ctx, add_flow_active, None, close_game)
     }
 
     pub fn start_setup(
@@ -77,6 +93,7 @@ impl AccountLoading {
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
         roblox_reconnect_id: Option<String>,
+        close_game: CloseGame,
     ) -> bool {
         if !is_platform_usable(ctx.registry, ctx.active_tab, ctx.runtime_os)
             || (roblox_reconnect_id.is_some() && ctx.active_tab != "roblox")
@@ -96,7 +113,7 @@ impl AccountLoading {
         ticket.roblox_reconnect_id = roblox_reconnect_id.clone();
         let pending = ctx.jobs.run(move |backend| match roblox_reconnect_id {
             Some(id) => adapter.reconnect_roblox(backend, &id),
-            None => adapter.add_account(backend, &settings),
+            None => adapter.add_account(backend, &settings, &close_game),
         });
         self.adds.push((ticket, pending));
         true
@@ -104,12 +121,14 @@ impl AccountLoading {
 
     /// Starts a switch: false when a persona switch runs, a switch is
     /// already running or there is no adapter. The result arrives as
-    /// [`LoadingEvent::SwitchFinished`].
+    /// [`LoadingEvent::SwitchFinished`]. `close_game`: the user agreed to
+    /// close the running Steam game.
     pub fn handle_account_switch(
         &mut self,
         ctx: &mut LoadingContext<'_>,
         account: &PlatformAccount,
         persona_switching: bool,
+        close_game: CloseGame,
     ) -> bool {
         if persona_switching || !self.switches.is_empty() {
             return false;
@@ -135,7 +154,7 @@ impl AccountLoading {
         let origin = Arc::clone(&adapter);
         let pending = ctx
             .jobs
-            .run(move |backend| adapter.switch_account(backend, &target, &settings));
+            .run(move |backend| adapter.switch_account(backend, &target, &settings, &close_game));
         self.switches.push((ticket, origin, pending));
         true
     }

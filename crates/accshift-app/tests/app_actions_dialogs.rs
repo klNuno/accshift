@@ -21,6 +21,7 @@ use accshift_app::storage;
 use accshift_app::stores::{ClientStores, StoreContext, MAX_NOTE_LENGTH};
 use accshift_app::text::Text;
 use accshift_app::BackendError;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::sync::Arc;
 
 const SMURFS: &str = "demo-folder-smurfs";
@@ -307,7 +308,7 @@ fn platform_input_dialog_runs_the_adapter_task_on_confirm() {
     };
     assert_eq!(effects, vec![AppEffect::RunPlatformTask(task.clone())]);
     let settings = demo.stores.settings().clone();
-    let outcome = gog.run_task(&task, &demo.backend, &settings);
+    let outcome = gog.run_task(&task, &demo.backend, &settings, &CloseGame::NO);
     assert!(!outcome.effects.is_empty());
 
     // Cancel runs nothing.

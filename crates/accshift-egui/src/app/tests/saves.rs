@@ -180,7 +180,7 @@ fn a_flush_that_cannot_wait_longer_names_the_stores_it_keeps() {
     app.wait_boot(&ctx).unwrap();
     app.flush_app_state().unwrap();
 
-    // Another process runs a switch.
+    // A switch runs.
     let (held, wait) = std::sync::mpsc::channel();
     let (done, end) = std::sync::mpsc::channel::<()>();
     let dir = scratch.clone();
@@ -193,8 +193,8 @@ fn a_flush_that_cannot_wait_longer_names_the_stores_it_keeps() {
     wait.recv().unwrap();
     edit(&mut app, "typed during a switch");
     let error = app.flush_stores(Duration::from_millis(50)).unwrap_err();
-    let contended = LockError::Contended;
-    assert_eq!(error, format!("client.account-card-notes: {contended}"));
+    let busy = LockError::Busy;
+    assert_eq!(error, format!("client.account-card-notes: {busy}"));
     assert!(unsaved(&app), "the write that failed was dropped");
 
     drop(done);

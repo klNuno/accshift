@@ -54,6 +54,9 @@ use stage::Stage;
 
 /// The obscured shell's filter and scale: 320 ms ease-out.
 const OBSCURE: Transition = Transition::new(0.32, Timing::EASE_OUT);
+/// The cover of a reopened window: easing in would show the names first,
+/// easing out would blur every reopening.
+const AT_ONCE: Transition = Transition::new(0.0, Timing::EASE_OUT);
 
 /// What every layer reads, taken from the model before anything draws.
 struct FrameView {
@@ -156,13 +159,11 @@ impl TitleBarView {
         let active_def = b.platforms.iter().find(|p| p.id == nav.active_tab);
         let loader = &b.accounts.loading.loader;
         let idle = fv.active_usable && !b.accounts.loading.adapter_loading();
-        // An update waits while an account or persona switch runs.
-        let switching = loader.switching_account_id().is_some() || b.personas.switching();
         let update_cta = app.updates.cta().map(|(label, title, disabled)| {
             (
                 label.resolve(b.locale),
                 title.resolve(b.locale),
-                disabled || switching,
+                disabled || app.update_waits(),
             )
         });
         TitleBarView {
@@ -386,7 +387,13 @@ pub(super) fn draw(app: &mut AppModel, ui: &mut Ui, now: f64) -> Vec<Action> {
     }
     // Under the lock and streamer mode the stage gets no input at all.
     app.overlay_captures = secure.pin.is_some() || streaming;
-    paint_obscured(ui, &ctx, window, secure.obscured || streaming);
+    paint_obscured(
+        ui,
+        &ctx,
+        window,
+        secure.obscured || streaming,
+        secure.checking,
+    );
     let want_overlay = tour_open
         || secure.pin.is_some()
         || streaming
@@ -502,13 +509,20 @@ fn covers_panel(app: &AppModel, tour_open: bool, bulk_step: Option<BarStep>) -> 
 }
 
 /// The obscured shell's blur, saturation and scale over the stage.
-fn paint_obscured(ui: &Ui, ctx: &Context, window: Rect, obscured: bool) {
-    let k = anim::transition_bool(
-        ctx,
-        egui::Id::unique("app-shell/obscured"),
-        obscured,
-        &OBSCURE,
-    );
+fn paint_obscured(ui: &Ui, ctx: &Context, window: Rect, obscured: bool, checking: bool) {
+    let id = egui::Id::unique("app-shell/obscured");
+    let checked = id.with("checked");
+    let was_checking = ctx.data_mut(|d| {
+        let was: bool = d.get_temp(checked).unwrap_or_default();
+        d.insert_temp(checked, checking);
+        was
+    });
+    let ease = if checking || was_checking {
+        &AT_ONCE
+    } else {
+        &OBSCURE
+    };
+    let k = anim::transition_bool(ctx, id, obscured || checking, ease);
     if k > 0.0 {
         Mark::Filter {
             sigma: 10.0 * k * ctx.pixels_per_point(),

@@ -39,6 +39,9 @@ pub(super) struct PinView {
 pub(super) struct SecureView {
     /// The shell is blurred under the secure screen.
     pub(super) obscured: bool,
+    /// The shell is blurred until a reopened window knows whether streaming
+    /// software runs.
+    pub(super) checking: bool,
     pub(super) afk: Option<AfkView>,
     pub(super) pin: Option<PinView>,
     pub(super) streamer: StreamerView,
@@ -66,6 +69,7 @@ impl SecureView {
         };
         SecureView {
             obscured: s.is_obscured(),
+            checking: b.streamer.checking(),
             afk,
             pin,
             streamer,

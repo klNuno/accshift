@@ -17,6 +17,7 @@ use accshift_app::settings::{sanitize_settings, AppSettings};
 use accshift_app::storage::{ClientStorage, CLIENT_STORE_STEAM_BAN_CHECK_STATE};
 use accshift_app::stores::{ClientStores, DefaultGame, StoreContext};
 use accshift_app::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 
 fn settings(ban_check_days: i64) -> AppSettings {
@@ -525,7 +526,7 @@ fn copying_settings_reports_what_landed() {
             "steam_copy_game_settings",
             Ok(json!({ "copied": copied, "total": total, "error": error })),
         );
-        let outcome = adapter.run_task(task, &backend, &settings(0));
+        let outcome = adapter.run_task(task, &backend, &settings(0), &CloseGame::NO);
         assert_eq!(outcome.toasts(), vec![&expected]);
     }
 
@@ -574,9 +575,12 @@ fn steam_menu_restarts_without_requesting_a_persona_change() {
     };
     let backend = support::scripted("demo");
     backend.push("platform_switch_account", Ok(Value::Null));
-    PlatformAdapter::shipped("steam")
-        .unwrap()
-        .run_task(task, &backend, &settings(0));
+    PlatformAdapter::shipped("steam").unwrap().run_task(
+        task,
+        &backend,
+        &settings(0),
+        &CloseGame::NO,
+    );
     let calls = backend.calls("platform_switch_account");
     assert_eq!(calls.len(), 1);
     assert!(
@@ -598,9 +602,12 @@ fn steam_menu_keeps_the_game_pending_on_switch_failure() {
     let Some(MenuCommand::Task(task)) = actions[2].command() else {
         panic!("game task");
     };
-    let outcome = PlatformAdapter::shipped("steam")
-        .unwrap()
-        .run_task(task, &backend, &settings(0));
+    let outcome = PlatformAdapter::shipped("steam").unwrap().run_task(
+        task,
+        &backend,
+        &settings(0),
+        &CloseGame::NO,
+    );
     assert_eq!(
         outcome.toasts(),
         vec![&Text::with(
@@ -614,13 +621,13 @@ fn steam_menu_keeps_the_game_pending_on_switch_failure() {
     );
     assert!(PlatformAdapter::shipped("steam")
         .unwrap()
-        .run_task(task, &backend, &settings(0))
+        .run_task(task, &backend, &settings(0), &CloseGame::NO)
         .toasts()
         .is_empty());
 }
 
 #[test]
-fn steam_forget_clears_default_game_first() {
+fn steam_forget_clears_the_default_game() {
     let backend = support::scripted("demo");
     let adapter = PlatformAdapter::shipped("steam").unwrap();
     backend.push("platform_forget_account", Ok(Value::Null));
@@ -632,6 +639,7 @@ fn steam_forget_clears_default_game_first() {
         },
         &backend,
         &settings(0),
+        &CloseGame::NO,
     );
     assert_eq!(
         outcome.effects,
@@ -648,6 +656,59 @@ fn steam_forget_clears_default_game_first() {
     );
 }
 
+// Regression: the default game was dropped before the forget, so a refused one
+// lost it with the account still there.
+#[test]
+fn a_forget_refused_over_a_game_keeps_the_default_game() {
+    let backend = support::scripted("demo");
+    let adapter = PlatformAdapter::shipped("steam").unwrap();
+    backend.push(
+        "platform_forget_account",
+        Err("A Steam game is running: Portal 2"),
+    );
+    let task = PlatformTask::Forget {
+        platform_id: "steam".to_string(),
+        account_id: "7656".to_string(),
+        toast: Text::key("steam.forgotAccount"),
+    };
+    let outcome = adapter.run_task(&task, &backend, &settings(0), &CloseGame::NO);
+    assert_eq!(
+        outcome.effects,
+        [TaskEffect::SteamGameRunning {
+            game: "Portal 2".to_string(),
+            task,
+        }]
+    );
+}
+
+// Regression: Steam came back without administrator rights nor launch options.
+#[test]
+fn a_cache_clear_opens_steam_again_as_a_switch_does() {
+    let backend = support::scripted("demo");
+    let adapter = PlatformAdapter::shipped("steam").unwrap();
+    let mut settings = settings(0);
+    let steam = &mut settings.platform_settings.steam;
+    steam.run_as_admin = true;
+    steam.launch_options = "-silent".to_string();
+    backend.push("steam_clear_browser_cache", Ok(Value::Null));
+    adapter.run_task(
+        &PlatformTask::SteamClearBrowserCache,
+        &backend,
+        &settings,
+        &CloseGame::Only("Portal 2".into()),
+    );
+    let [call] = &backend.calls("steam_clear_browser_cache")[..] else {
+        panic!("not cleared once");
+    };
+    for sent in [
+        r#""runAsAdmin": Bool(true)"#,
+        r#""launchOptions": String("-silent")"#,
+        r#""closeGame": String("Portal 2")"#,
+    ] {
+        assert!(call.contains(sent), "{sent} missing: {call}");
+    }
+}
+
 #[test]
 fn failed_task_toasts_the_error_but_not_a_pin_refusal() {
     let backend = support::scripted("demo");
@@ -656,14 +717,14 @@ fn failed_task_toasts_the_error_but_not_a_pin_refusal() {
         steam_id: "7656".to_string(),
     };
     backend.push("steam_open_userdata", Err("no folder"));
-    let outcome = adapter.run_task(&task, &backend, &settings(0));
+    let outcome = adapter.run_task(&task, &backend, &settings(0), &CloseGame::NO);
     assert_eq!(
         outcome.effects,
         vec![TaskEffect::Toast(Text::raw("no folder"))]
     );
     backend.push("steam_open_userdata", Err("pin_locked: locked"));
     assert!(adapter
-        .run_task(&task, &backend, &settings(0))
+        .run_task(&task, &backend, &settings(0), &CloseGame::NO)
         .effects
         .is_empty());
 }

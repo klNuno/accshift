@@ -246,6 +246,7 @@ pub(super) fn draw_cards(
         avatar_px: (f.v.grid_card_avatar_size() * f.ppp).round() as u32,
         layer,
         kb_focus: ws.kb_focus.clone(),
+        kb_press: std::mem::take(&mut ws.kb_press),
         dragged_section: ws
             .ghost
             .as_ref()
@@ -301,6 +302,7 @@ struct CardPass<'p> {
     avatar_px: u32,
     layer: LayerId,
     kb_focus: Option<String>,
+    kb_press: bool,
     /// The folder whose section is dragged: it fades and shrinks as one.
     dragged_section: Option<String>,
     open: Option<OpenSection>,
@@ -640,6 +642,7 @@ impl CardPass<'_> {
                 clickable_chips: &clickable,
                 glass: f.glass,
                 kb_focus: self.kb_focus.as_deref() == Some(account_id),
+                kb_press: self.kb_press && self.kb_focus.as_deref() == Some(account_id),
                 grid_dragging: f.drag.dragging,
                 ghost: false,
             },

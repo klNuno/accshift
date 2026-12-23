@@ -172,6 +172,7 @@ fn toast_action_runs_once_and_closes_the_toast() {
                 label: Text::key("update.restart"),
                 id: "restart".into(),
             }),
+            logs: false,
         },
         Instant::now(),
     );

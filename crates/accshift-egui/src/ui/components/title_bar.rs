@@ -24,6 +24,7 @@ use egui::{
     WidgetInfo,
 };
 
+use accshift_app::actions::keyboard::{shortcut_label, KeyCommand};
 use accshift_app::i18n::{translate, Locale};
 
 use super::icon;
@@ -159,28 +160,39 @@ pub fn title_bar(ui: &mut Ui, rect: Rect, props: &TitleBarProps) -> Vec<Action> 
             rect.left() + 10.0
         };
         let y = rect.top() + snap::centre(content_h, 26.0, ppp);
-        let buttons: [(&'static [u8], &str, bool, Action); 4] = [
+        let buttons: [(&'static [u8], &str, bool, Action, KeyCommand); 4] = [
             (
                 icons::REFRESH,
                 "titlebar.refresh",
                 props.can_refresh,
                 Action::Refresh,
+                KeyCommand::Refresh,
             ),
             (
                 icons::PLUS,
                 "titlebar.addAccount",
                 props.can_add_account,
                 Action::AddAccount,
+                KeyCommand::AddAccount,
             ),
             (
                 icons::SETTINGS,
                 "titlebar.settings",
                 true,
                 Action::OpenSettings,
+                KeyCommand::ToggleSettings,
             ),
-            (icons::BULK_EDIT, "bulkEdit.title", true, Action::BulkEdit),
+            (
+                icons::BULK_EDIT,
+                "bulkEdit.title",
+                true,
+                Action::BulkEdit,
+                KeyCommand::ToggleBulkEdit,
+            ),
         ];
-        for (index, (svg, key, enabled, action)) in buttons.into_iter().take(count).enumerate() {
+        for (index, (svg, key, enabled, action, command)) in
+            buttons.into_iter().take(count).enumerate()
+        {
             let r = Rect::from_min_size(pos2(x0 + index as f32 * 32.0, y), vec2(26.0, 26.0));
             let label = translate(props.locale, key);
             let active_mode = index == 3 && props.bulk_edit_active;
@@ -193,6 +205,9 @@ pub fn title_bar(ui: &mut Ui, rect: Rect, props: &TitleBarProps) -> Vec<Action> 
             if action_button(ui, r, svg, &label, enabled, active_mode, props) {
                 actions.push(action);
             }
+            let id = Id::unique(("titlebar::btn", label.as_str()));
+            let tip = with_shortcut(label, command, props);
+            tooltip(ui, r, &tip, tip_shown(ui, id, props), props);
         }
     }
 
@@ -303,6 +318,21 @@ fn track_focus(ui: &Ui, response: &Response, enabled: bool) -> bool {
 fn focus_ring(ui: &Ui, rect: Rect, radius: f32, props: &TitleBarProps, focused: bool) {
     if focused && props.focus_visible {
         super::controls::paint_ua_focus_ring(ui.painter(), rect, radius, 0.0, props.vars.dark);
+    }
+}
+
+/// A button's tooltip shows under the pointer or the keyboard focus, not
+/// after a click left the focus on it.
+fn tip_shown(ui: &Ui, id: Id, props: &TitleBarProps) -> bool {
+    ui.ctx().read_response(id).is_some_and(|r| r.hovered())
+        || (props.focus_visible && ui.memory(|m| m.has_focus(id)))
+}
+
+/// A button's name and the shortcut that does the same.
+fn with_shortcut(name: String, command: KeyCommand, props: &TitleBarProps) -> String {
+    match shortcut_label(command, props.runtime_os == RuntimeOs::Macos) {
+        Some(combo) => format!("{name} ({combo})"),
+        None => name,
     }
 }
 
@@ -533,23 +563,19 @@ fn tabs(ui: &mut Ui, bar: Rect, content_h: f32, props: &TitleBarProps, actions: 
         } else {
             tab.name.clone()
         };
-        // `.tab-wrap:hover` covers the disabled button too.
-        tooltip(
-            ui,
-            rect,
-            strip,
-            &label,
-            response.hovered() || has_focus,
-            props,
-        );
+        let command = match index.checked_sub(usize::from(props.personas_visible)) {
+            None => KeyCommand::OpenPersonas,
+            Some(platform) => KeyCommand::TabByIndex(platform),
+        };
+        // A disabled button too: it says why.
+        let tip = with_shortcut(label, command, props);
+        tooltip(ui, rect, &tip, tip_shown(ui, response.id, props), props);
     }
 }
 
-/// `.tab-tooltip`: under the tab, centred, fading in after 300 ms, clipped
-/// to `strip`, the `.tabs` box. Its `overflow-x: auto` makes `overflow-y`
-/// auto as well, so the tooltip below the tabs never shows: the reference
-/// draws none, and neither does this until the CSS changes.
-fn tooltip(ui: &Ui, tab: Rect, strip: Rect, label: &str, shown: bool, props: &TitleBarProps) {
+/// A button's tooltip: under it, centred, kept inside the window, fading in
+/// after 300 ms.
+fn tooltip(ui: &Ui, button: Rect, label: &str, shown: bool, props: &TitleBarProps) {
     let ctx = ui.ctx();
     let id = Id::unique(("titlebar::tooltip", label));
     let spec = if shown { TOOLTIP_IN } else { T120 };
@@ -568,17 +594,15 @@ fn tooltip(ui: &Ui, tab: Rect, strip: Rect, label: &str, shown: bool, props: &Ti
         galley.size().x + 16.0 + 2.0 * border,
         line + 8.0 + 2.0 * border,
     );
-    // `left: 50%; top: 100%; transform: translateX(-50%) translateY(4px)`.
-    let rect = Rect::from_min_size(
-        pos2(tab.center().x - size.x / 2.0, tab.bottom() + 4.0),
-        size,
-    );
-    let mut painter = ctx
-        .layer_painter(LayerId::new(
-            Order::Foreground,
-            Id::unique("titlebar::tips"),
-        ))
-        .with_clip_rect(strip);
+    let window = ui.clip_rect();
+    let left = (button.center().x - size.x / 2.0)
+        .min(window.right() - 4.0 - size.x)
+        .max(window.left() + 4.0);
+    let rect = Rect::from_min_size(pos2(left, button.bottom() + 4.0), size);
+    let mut painter = ctx.layer_painter(LayerId::new(
+        Order::Foreground,
+        Id::unique("titlebar::tips"),
+    ));
     painter.multiply_opacity(opacity);
     BoxStyle {
         background: v.bg_overlay,

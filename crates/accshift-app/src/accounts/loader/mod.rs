@@ -120,6 +120,9 @@ pub enum SwitchStatus {
     Switched,
     SignInRequired,
     Locked,
+    /// Nothing was done: this Steam game runs and the user has not agreed to
+    /// close it.
+    GameRunning(String),
     Failed(BackendError),
 }
 
@@ -163,6 +166,8 @@ pub enum AddOutcome {
     Reload(LoadTicket),
     /// Nothing more to do.
     Done,
+    /// Nothing was done: this Steam game runs.
+    GameRunning(String),
     /// The add failed with this toast.
     Failed(Toast),
 }
@@ -259,6 +264,27 @@ fn is_client_missing(message: &str) -> bool {
         .find("could not locate ")
         .is_some_and(|start| lower[start + "could not locate ".len()..].contains(" executable"))
 }
+
+/// The toast of a refused launcher operation whose cause is the same on every
+/// platform: what blocks it, then what to do.
+fn known_cause_toast(message: &str, platform_name: &str) -> Option<Text> {
+    use accshift_core::lock::LockError;
+    if is_client_missing(message) {
+        Some(Text::with(
+            CLIENT_MISSING_KEY,
+            [("platform", platform_name)],
+        ))
+    } else if message == LockError::Busy.to_string() {
+        Some(Text::key("toast.lockBusy"))
+    } else if message == LockError::Contended.to_string() {
+        Some(Text::key("toast.lockOtherInstance"))
+    } else {
+        None
+    }
+}
+
+/// The toast that leads to the platform's location in the settings.
+pub const CLIENT_MISSING_KEY: &str = "toast.addAccountClientMissing";
 
 impl AccountLoader {
     /// A loader for `adapter_id`, `loading` set until the first load lands.
