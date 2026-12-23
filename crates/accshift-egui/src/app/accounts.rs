@@ -16,6 +16,7 @@
 //! `AddFlowStarted`, polls its setup on the same frame tick and puts its
 //! pending card, forced open on the setup sections, in the lists.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -309,7 +310,7 @@ impl Accounts {
         tab: &str,
         account: &PlatformAccount,
         persona_switching: bool,
-        close_game: bool,
+        close_game: CloseGame,
     ) -> bool {
         self.with_loading(jobs, stores, tab, |loading, ctx| {
             loading.handle_account_switch(ctx, account, persona_switching, close_game)
@@ -325,7 +326,7 @@ impl Accounts {
         jobs: &Jobs,
         stores: &mut ClientStores,
         tab: &str,
-        close_game: bool,
+        close_game: CloseGame,
     ) -> bool {
         let active = self.add_flow.is_active();
         self.with_loading(jobs, stores, tab, |loading, ctx| {
@@ -336,7 +337,7 @@ impl Accounts {
     pub fn reconnect_roblox(&mut self, jobs: &Jobs, stores: &mut ClientStores, id: String) {
         let active = self.add_flow.is_active();
         if self.with_loading(jobs, stores, "roblox", |loading, ctx| {
-            loading.start_setup(ctx, active, Some(id), false)
+            loading.start_setup(ctx, active, Some(id), CloseGame::NO)
         }) {
             // Quick Login's code is shown at the root, never inside a search.
             self.navigate_to(stores, "roblox", None);

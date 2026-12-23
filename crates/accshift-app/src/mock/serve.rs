@@ -5,6 +5,7 @@ use super::scenario::{arg_str, arg_strings, cs2_settings_from_fixture};
 use super::MockBackend;
 use crate::error::{BackendError, BackendResult};
 use accshift_core::pin::{verify_pin_code, PinVerdict, PIN_LOCKED_MESSAGE};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
@@ -37,14 +38,15 @@ impl MockBackend {
                 &args["params"]
             }
             "platform_forget_account" if args["platformId"] == "steam" => args,
-            "steam_switch_account_and_launch_game" | "steam_clear_browser_cache" => args,
+            "steam_switch_account_and_launch_game" => args,
+            "steam_clear_browser_cache" => &args["params"],
             "steam_bulk_edit" => &args["request"],
             _ => return Ok(()),
         };
         let mut state = self.lock();
-        if options["closeGame"] == true {
-            state.steam_game = None;
-        }
+        let close_game: CloseGame =
+            serde_json::from_value(options["closeGame"].clone()).unwrap_or_default();
+        state.steam_game.take_if(|game| close_game.allows(game));
         match &state.steam_game {
             Some(game) => Err(accshift_core::error::PlatformError::from(
                 accshift_core::error::AppError::SteamGameRunning(game.clone()),

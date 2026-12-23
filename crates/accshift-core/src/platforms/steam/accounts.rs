@@ -1,3 +1,4 @@
+use super::switch_params::CloseGame;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -78,13 +79,12 @@ fn kill_client(process_name: &str) -> Result<(), AppError> {
 }
 
 /// What the user asked of a stop of Steam.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StopOptions {
     /// Kill the client at once instead of asking it to exit.
     pub force_kill: bool,
-    /// The user agreed to quit the running game. Without it, a running game
-    /// refuses the stop.
-    pub close_game: bool,
+    /// The running game the user agreed to quit. Any other refuses the stop.
+    pub close_game: CloseGame,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,7 +119,7 @@ pub(super) fn stop_steam(steam_path: &Path, options: StopOptions) -> Result<bool
         return Ok(false);
     }
     let io = StopIo {
-        settle_game: &|| settle_running_game(steam_path, options.close_game),
+        settle_game: &|| settle_running_game(steam_path, &options.close_game),
         client_running: &is_steam_running,
         request_shutdown: &|elevated| os::request_steam_shutdown(steam_path, elevated),
         wait_for_exit: &|| {
@@ -810,9 +810,11 @@ pub fn switch_account_mode(
 
 /// Delete Steam's web cache with Steam stopped the way a switch stops it
 /// (graceful first, so it is not killed mid-write of its VDFs), then start it
-/// again if it was running.
+/// again, as a switch does, if it was running.
 pub fn clear_integrated_browser_cache(
     steam_path: &Path,
+    run_as_admin: bool,
+    launch_options: &str,
     stop: StopOptions,
 ) -> Result<(), AppError> {
     let steam_was_running = is_steam_running();
@@ -821,7 +823,8 @@ pub fn clear_integrated_browser_cache(
         || stop_steam(steam_path, stop),
         || {
             if steam_was_running {
-                os::launch_steam(steam_path, false, &[])
+                let args = parse_launch_options(launch_options);
+                os::launch_steam(steam_path, run_as_admin, &args)
             } else {
                 Ok(())
             }

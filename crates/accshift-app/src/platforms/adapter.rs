@@ -37,6 +37,7 @@ use crate::platforms::api::PlatformApi;
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
 use crate::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
@@ -87,9 +88,9 @@ pub struct PlatformAdapter {
     state: Mutex<AdapterState>,
 }
 
-fn steam_config(settings: &AppSettings, close_game: bool) -> SteamLaunchConfig {
+fn steam_config(settings: &AppSettings, close_game: &CloseGame) -> SteamLaunchConfig {
     SteamLaunchConfig {
-        close_game,
+        close_game: close_game.clone(),
         ..SteamLaunchConfig::from_settings(&settings.platform_settings.steam)
     }
 }
@@ -288,7 +289,7 @@ impl PlatformAdapter {
         backend: &dyn Backend,
         account: &PlatformAccount,
         settings: &AppSettings,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         match &self.kind {
             AdapterKind::Steam => {
@@ -343,7 +344,7 @@ impl PlatformAdapter {
         &self,
         backend: &dyn Backend,
         settings: &AppSettings,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<AddAccountResult> {
         let status = match &self.kind {
             AdapterKind::Steam => {
@@ -581,33 +582,14 @@ impl PlatformAdapter {
     }
 
     /// Runs a menu task as a safe action: the effects to apply, in order, a
-    /// failure turned into a toast.
+    /// failure turned into a toast. `close_game`: the running Steam game the
+    /// user agreed to close.
     pub fn run_task(
         &self,
         task: &PlatformTask,
         backend: &dyn Backend,
         settings: &AppSettings,
-    ) -> TaskOutcome {
-        self.run(task, backend, settings, false)
-    }
-
-    /// [`Self::run_task`] once the user agreed to close the running Steam
-    /// game.
-    pub fn run_task_closing_game(
-        &self,
-        task: &PlatformTask,
-        backend: &dyn Backend,
-        settings: &AppSettings,
-    ) -> TaskOutcome {
-        self.run(task, backend, settings, true)
-    }
-
-    fn run(
-        &self,
-        task: &PlatformTask,
-        backend: &dyn Backend,
-        settings: &AppSettings,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> TaskOutcome {
         let mut outcome = TaskOutcome::default();
         run_safe(&mut outcome, |outcome| {
@@ -629,7 +611,7 @@ impl PlatformAdapter {
         task: &PlatformTask,
         backend: &dyn Backend,
         settings: &AppSettings,
-        close_game: bool,
+        close_game: &CloseGame,
         outcome: &mut TaskOutcome,
     ) -> BackendResult<()> {
         match task {
@@ -695,7 +677,7 @@ impl PlatformAdapter {
             }
             PlatformTask::SteamOpenUserdata { steam_id } => backend.steam_open_userdata(steam_id),
             PlatformTask::SteamClearBrowserCache => {
-                backend.steam_clear_browser_cache(close_game)?;
+                backend.steam_clear_browser_cache(&steam_config(settings, close_game).params())?;
                 outcome.push(TaskEffect::Toast(Text::key(
                     "steam.clearedIntegratedBrowserCache",
                 )));

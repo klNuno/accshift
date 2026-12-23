@@ -11,6 +11,7 @@ mod dispatch;
 use accshift_app::real::{RealBackend, LOCK_TIMEOUT};
 use accshift_app::Backend;
 use accshift_core::pin::{hash_pin_code, PIN_LOCKED_MESSAGE};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::storage::STORE_SETTINGS;
 use accshift_core::AppContext;
 use dispatch::dispatch;
@@ -170,7 +171,7 @@ fn an_unknown_platform_is_refused_by_every_platform_command() {
         real.platform_get_current_account("nope").unwrap_err(),
         real.platform_switch_account("nope", "x", &json!({}))
             .unwrap_err(),
-        real.platform_forget_account("nope", "x", false)
+        real.platform_forget_account("nope", "x", &CloseGame::NO)
             .unwrap_err(),
         real.platform_begin_setup("nope", &json!({})).unwrap_err(),
         real.platform_get_setup_status("nope", "s").unwrap_err(),
@@ -366,20 +367,20 @@ fn steam_commands_check_their_ids_before_touching_anything() {
         invalid
     );
     assert_eq!(
-        real.platform_forget_account("steam", "alpha", false)
+        real.platform_forget_account("steam", "alpha", &CloseGame::NO)
             .unwrap_err()
             .message,
         invalid
     );
     // The game launch checks its arguments under the lock, before Steam.
     assert_eq!(
-        real.steam_switch_account_and_launch_game("", "730", false, "", "", false)
+        real.steam_switch_account_and_launch_game("", "730", false, "", "", &CloseGame::NO)
             .unwrap_err()
             .message,
         "Invalid username"
     );
     assert_eq!(
-        real.steam_switch_account_and_launch_game("alpha", "7a0", false, "", "", false)
+        real.steam_switch_account_and_launch_game("alpha", "7a0", false, "", "", &CloseGame::NO)
             .unwrap_err()
             .message,
         "Invalid app id"
@@ -442,14 +443,14 @@ fn a_second_app_holding_the_lock_blocks_every_mutating_command() {
 
     #[allow(unused_mut)]
     let mut refused = vec![
-        real.platform_forget_account("steam", ALPHA, false)
+        real.platform_forget_account("steam", ALPHA, &CloseGame::NO)
             .unwrap_err(),
         real.platform_begin_setup("steam", &json!({})).unwrap_err(),
-        real.steam_switch_account_and_launch_game("alpha", "730", false, "", "", false)
+        real.steam_switch_account_and_launch_game("alpha", "730", false, "", "", &CloseGame::NO)
             .unwrap_err(),
         real.steam_copy_game_settings(ALPHA, BRAVO, "730")
             .unwrap_err(),
-        real.steam_clear_browser_cache(false).unwrap_err(),
+        real.steam_clear_browser_cache(&json!({})).unwrap_err(),
         real.steam_bulk_edit(
             serde_json::from_value(json!({ "steamIds": [ALPHA], "launchOptions": [] })).unwrap(),
         )
@@ -529,7 +530,7 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     assert!(error.is_pin_locked());
     let error = real
-        .steam_switch_account_and_launch_game("alpha", "730", false, "", "", false)
+        .steam_switch_account_and_launch_game("alpha", "730", false, "", "", &CloseGame::NO)
         .unwrap_err();
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     #[cfg(windows)]

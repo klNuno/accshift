@@ -6,6 +6,7 @@ use super::{RealBackend, LOCK_TIMEOUT};
 use crate::error::{BackendError, BackendResult};
 use crate::types::{DryRunPlan, SetupStatus};
 use accshift_core::error::PlatformError;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::platforms::{self, ids, require_service};
 use accshift_core::telemetry::{self, Event};
 use serde_json::Value;
@@ -106,13 +107,13 @@ pub(super) fn forget_account(
     backend: &RealBackend,
     platform_id: &str,
     account_id: &str,
-    close_game: bool,
+    close_game: &CloseGame,
 ) -> BackendResult<()> {
     let service = require_service(platform_id)?;
     let result = locked(&backend.ctx, |c| {
         if platform_id == ids::STEAM {
             // The only client a running game holds back.
-            return platforms::steam::forget_account(c, account_id, close_game);
+            return platforms::steam::forget_account(c, account_id, close_game.clone());
         }
         service.forget_account(c, account_id)
     });

@@ -65,9 +65,10 @@ pub fn quit_processes_and_wait(process_names: &[&str], timeout_ms: u32, settle: 
 }
 
 /// End the current user's processes whose executable `picks` accepts: asked to
-/// close, then killed after `timeout_ms`. One that stays is left alone.
-pub fn end_own_processes(picks: impl Fn(&Path) -> bool, timeout_ms: u32) {
-    common::end_own_processes(picks, timeout_ms)
+/// close, then killed after `close_ms`, then waited for `exit_ms`. One that
+/// stays is left alone.
+pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
+    common::end_own_processes(picks, close_ms, exit_ms)
 }
 
 pub fn is_streaming_software_running() -> bool {

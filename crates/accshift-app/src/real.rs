@@ -42,6 +42,7 @@ use crate::backend::Backend;
 use crate::error::{BackendError, BackendResult};
 use crate::types::*;
 use accshift_core::pin::PinSession;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::telemetry::Event;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -231,7 +232,7 @@ impl Backend for RealBackend {
         &self,
         platform_id: &str,
         account_id: &str,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         platform::forget_account(self, platform_id, account_id, close_game)
     }
@@ -349,7 +350,7 @@ impl Backend for RealBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         steam::switch_and_launch_game(
             self,
@@ -398,8 +399,8 @@ impl Backend for RealBackend {
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()> {
         steam::open_userdata(self, steam_id)
     }
-    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()> {
-        steam::clear_browser_cache(self, close_game)
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()> {
+        steam::clear_browser_cache(self, params)
     }
     fn steam_is_running(&self) -> BackendResult<bool> {
         Ok(accshift_core::platforms::steam::is_running())

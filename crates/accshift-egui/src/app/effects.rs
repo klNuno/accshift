@@ -2,6 +2,7 @@
 //! dialog or the onboarding, the outcomes of the account loader and the
 //! add flow, and the menu tasks and renames run on the job pool.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::time::Instant;
 
 use accshift_app::accounts::loader::LoadOptions;
@@ -60,7 +61,7 @@ impl AppModel {
                     }
                 }
                 AppEffect::RunPlatformTask(task) => {
-                    self.run_platform_task(task, false);
+                    self.run_platform_task(task, CloseGame::NO);
                 }
                 AppEffect::RobloxReconnect(id) => self.reconnect_roblox(id),
                 AppEffect::RenameAccount {
@@ -175,7 +176,7 @@ impl AppModel {
     /// A menu task on the job pool, with the active tab's adapter.
     /// `close_game`: the user agreed to close the running Steam game. False
     /// when it did not start.
-    pub(super) fn run_platform_task(&mut self, task: PlatformTask, close_game: bool) -> bool {
+    pub(super) fn run_platform_task(&mut self, task: PlatformTask, close_game: CloseGame) -> bool {
         let Some(b) = self.booted.as_ref() else {
             return false;
         };
@@ -197,13 +198,9 @@ impl AppModel {
             return false;
         }
         let settings = b.stores.settings().clone();
-        let job = self.jobs.run(move |backend| {
-            if close_game {
-                adapter.run_task_closing_game(&task, backend, &settings)
-            } else {
-                adapter.run_task(&task, backend, &settings)
-            }
-        });
+        let job = self
+            .jobs
+            .run(move |backend| adapter.run_task(&task, backend, &settings, &close_game));
         if let Some(platform) = platform {
             self.menu_switch = Some((platform, job));
         } else {
@@ -289,7 +286,7 @@ impl AppModel {
     /// switch runs; the outcome comes back from the loader. False when it
     /// did not start.
     pub(super) fn switch_account(&mut self, account: &PlatformAccount) -> bool {
-        self.start_account_switch(account, false)
+        self.start_account_switch(account, CloseGame::NO)
     }
 
     /// [`Self::switch_account`]. `close_game`: the user agreed to close the
@@ -297,7 +294,7 @@ impl AppModel {
     pub(super) fn start_account_switch(
         &mut self,
         account: &PlatformAccount,
-        close_game: bool,
+        close_game: CloseGame,
     ) -> bool {
         if self.menu_switch.is_some() {
             return false;

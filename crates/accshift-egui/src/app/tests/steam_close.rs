@@ -7,6 +7,7 @@ use crate::ui::components::dialog::DialogEvent;
 use accshift_app::backend::Backend;
 use accshift_app::bulk_edit::TriState;
 use accshift_app::menu::PlatformTask;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::json;
 
 const CURRENT: &str = "76561198000000001";
@@ -121,7 +122,7 @@ const SWITCHES: [Way; 6] = [
                 steam_id: OTHER.into(),
                 mode: "invisible".into(),
             },
-            false,
+            CloseGame::NO,
         ));
     }),
     ("menu game", |app| {
@@ -134,7 +135,7 @@ const SWITCHES: [Way; 6] = [
                 game_name: "Team Fortress 2".into(),
                 remember: None,
             },
-            false,
+            CloseGame::NO,
         ));
     }),
     ("persona", |app| {
@@ -243,6 +244,28 @@ fn a_running_game_is_named_before_any_switch_closes_it() {
     }
 }
 
+// Regression: the yes about the first game ended whichever ran by then.
+#[test]
+fn a_yes_about_one_game_asks_again_over_another() {
+    for (way, start) in SWITCHES {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        let before = signed_in(&mock);
+        mock.run_steam_game(GAME);
+        start(&mut app);
+        wait(&mut app, &ctx, idle);
+        mock.run_steam_game("Hades");
+        answer(&mut app, &ctx, DialogEvent::Confirm);
+        wait(&mut app, &ctx, idle);
+        assert_eq!(signed_in(&mock), before, "{way}: closed the other game");
+        let dialog = app.dialogs.confirm_dialog();
+        let message = &dialog
+            .unwrap_or_else(|| panic!("{way}: no question"))
+            .message;
+        assert_eq!(message.param("game"), Some(&"Hades".into()), "{way}");
+    }
+}
+
 #[test]
 fn a_no_leaves_the_game_and_the_account_alone() {
     let ctx = Context::default();
@@ -336,10 +359,10 @@ const CLOSES: [Way; 3] = [
             account_id: OTHER.into(),
             toast: accshift_app::text::Text::key("steam.forgotAccount"),
         };
-        assert!(app.run_platform_task(task, false));
+        assert!(app.run_platform_task(task, CloseGame::NO));
     }),
     ("steam_clear_browser_cache", |app| {
-        assert!(app.run_platform_task(PlatformTask::SteamClearBrowserCache, false));
+        assert!(app.run_platform_task(PlatformTask::SteamClearBrowserCache, CloseGame::NO));
     }),
     ("platform_begin_setup", |app| {
         app.apply_one(&Context::default(), Action::AddAccount);

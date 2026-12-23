@@ -8,6 +8,7 @@
 use accshift_app::mock::MockBackend;
 use accshift_app::types::*;
 use accshift_app::{Backend, BackendError, BackendResult};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -224,7 +225,7 @@ impl Backend for Scripted {
         &self,
         platform_id: &str,
         account_id: &str,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         self.record(
             "platform_forget_account",
@@ -454,7 +455,7 @@ impl Backend for Scripted {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         self.record(
             "steam_switch_account_and_launch_game",
@@ -557,12 +558,12 @@ impl Backend for Scripted {
         }
         self.inner.steam_open_userdata(steam_id)
     }
-    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()> {
-        self.record("steam_clear_browser_cache", format!("{:?}", (&close_game,)));
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()> {
+        self.record("steam_clear_browser_cache", format!("{:?}", (&params,)));
         if let Some(answer) = self.next("steam_clear_browser_cache") {
             return answer;
         }
-        self.inner.steam_clear_browser_cache(close_game)
+        self.inner.steam_clear_browser_cache(params)
     }
     fn steam_is_running(&self) -> BackendResult<bool> {
         self.record("steam_is_running", String::new());

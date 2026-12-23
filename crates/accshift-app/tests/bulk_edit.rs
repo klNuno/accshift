@@ -12,6 +12,7 @@ use accshift_app::jobs::Jobs;
 use accshift_app::platforms::PlatformRegistry;
 use accshift_app::text::Text;
 use accshift_app::types::BulkEditResult;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -520,12 +521,17 @@ fn a_yes_sends_the_refused_edit_and_no_other() {
         "steam_bulk_edit",
         Ok(json!({ "succeeded": 1, "failed": [] })),
     );
-    assert!(bulk.apply_closing_game(&jobs, refused.unwrap(), Some("signed-in")));
+    assert!(bulk.apply_closing_game(
+        &jobs,
+        refused.unwrap(),
+        CloseGame::Any(true),
+        Some("signed-in")
+    ));
     assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
     let sent = backend.calls("steam_bulk_edit");
     assert_eq!(
         sent[1],
-        sent[0].replace("close_game: false", "close_game: true")
+        sent[0].replace("close_game: Any(false)", "close_game: Any(true)")
     );
     assert_ne!(sent[1], sent[0]);
 }

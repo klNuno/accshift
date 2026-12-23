@@ -7,6 +7,7 @@
 //! blocks a switch.
 
 #[cfg(any(windows, test))]
+use crate::platforms::steam::switch_params::CloseGame;
 use std::path::Component;
 use std::path::Path;
 
@@ -18,47 +19,69 @@ use crate::os;
 #[cfg(any(windows, test))]
 use crate::platforms::steam::vdf::vdf_tokenize_line;
 
-/// How long a game has to close by itself, then to be gone once it is killed.
+/// How long a game has to save and close by itself.
+#[cfg(windows)]
+const GAME_CLOSE_WAIT_MS: u32 = 15_000;
+/// How long a killed game has to be gone.
 #[cfg(windows)]
 const GAME_EXIT_WAIT_MS: u32 = 5_000;
 
-/// Refuses with the game's name while one runs, unless the user agreed to
-/// quit it. Ends nothing.
+/// Refuses with the game's name while one runs that `close_game` does not
+/// allow to end. Ends nothing.
+#[cfg(windows)]
 pub(in crate::platforms::steam) fn refuse_running_game(
     steam_path: &Path,
-    close_game: bool,
+    close_game: &CloseGame,
 ) -> Result<(), AppError> {
-    if close_game {
-        return Ok(());
-    }
-    settle_running_game(steam_path, false)
+    refuse(running_game(steam_path).as_ref(), close_game)
 }
 
 /// The first step of a Steam stop: refuses like [`refuse_running_game`], or
 /// ends the game when the user agreed to it.
 #[cfg(windows)]
-pub(super) fn settle_running_game(steam_path: &Path, close_game: bool) -> Result<(), AppError> {
+pub(super) fn settle_running_game(
+    steam_path: &Path,
+    close_game: &CloseGame,
+) -> Result<(), AppError> {
     settle(running_game(steam_path), close_game)
 }
 
 // `registry.vdf` has the same key on Linux and macOS, but nothing shows that
 // Steam keeps it current there.
 #[cfg(not(windows))]
-pub(super) fn settle_running_game(_steam_path: &Path, _close_game: bool) -> Result<(), AppError> {
+pub(in crate::platforms::steam) fn refuse_running_game(
+    _steam_path: &Path,
+    _close_game: &CloseGame,
+) -> Result<(), AppError> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn settle(game: Option<LiveGame>, close_game: bool) -> Result<(), AppError> {
+#[cfg(not(windows))]
+pub(super) fn settle_running_game(
+    _steam_path: &Path,
+    _close_game: &CloseGame,
+) -> Result<(), AppError> {
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn refuse(game: Option<&LiveGame>, close_game: &CloseGame) -> Result<(), AppError> {
     match game {
-        None => Ok(()),
-        Some(game) if !close_game => Err(AppError::SteamGameRunning(game.name)),
-        Some(game) => {
-            // One that survives does not block: Steam is stopped over it.
-            os::end_own_processes(|exe| game.owns(exe), GAME_EXIT_WAIT_MS);
-            Ok(())
+        Some(game) if !close_game.allows(&game.name) => {
+            Err(AppError::SteamGameRunning(game.name.clone()))
         }
+        _ => Ok(()),
     }
+}
+
+#[cfg(windows)]
+fn settle(game: Option<LiveGame>, close_game: &CloseGame) -> Result<(), AppError> {
+    refuse(game.as_ref(), close_game)?;
+    if let Some(game) = game {
+        // One that survives does not block: Steam is stopped over it.
+        os::end_own_processes(|exe| game.owns(exe), GAME_CLOSE_WAIT_MS, GAME_EXIT_WAIT_MS);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -223,9 +246,22 @@ mod tests {
         );
     }
 
+    // Regression: a yes about one game ended another started since.
     #[test]
-    fn a_caller_told_to_close_the_game_is_not_asked_again() {
-        assert!(refuse_running_game(Path::new("/nowhere"), true).is_ok());
+    fn a_yes_holds_for_the_game_it_was_about() {
+        let game = |name: &str| LiveGame {
+            name: name.into(),
+            roots: Vec::new(),
+        };
+        let yes = CloseGame::Only("Portal 2".into());
+        assert!(refuse(Some(&game("Portal 2")), &yes).is_ok());
+        assert!(matches!(
+            refuse(Some(&game("Hades")), &yes),
+            Err(AppError::SteamGameRunning(name)) if name == "Hades"
+        ));
+        assert!(refuse(Some(&game("Hades")), &CloseGame::Any(true)).is_ok());
+        assert!(refuse(Some(&game("Hades")), &CloseGame::NO).is_err());
+        assert!(refuse(None, &CloseGame::NO).is_ok());
     }
 
     // What runs in the game's folder is ended after a yes, so nothing else may
@@ -264,6 +300,7 @@ mod tests {
     }
 
     const STAY: &str = "accshift-stay-up";
+    #[cfg(windows)]
     const WITH_A_WINDOW: &str = "accshift-with-a-window";
     #[cfg(windows)]
     const SAVED: i32 = 42;
@@ -275,6 +312,7 @@ mod tests {
         #[cfg(windows)]
         if std::env::args().any(|arg| arg == WITH_A_WINDOW) {
             wait_for_the_cross();
+            std::thread::sleep(std::time::Duration::from_millis(500));
             std::process::exit(SAVED);
         }
         if std::env::args().any(|arg| arg == STAY) {
@@ -359,12 +397,12 @@ mod tests {
         let live = || live_game(&root, 730, &[&folder.join("bin/game.exe")]);
 
         assert!(matches!(
-            settle(live(), false),
+            settle(live(), &CloseGame::NO),
             Err(AppError::SteamGameRunning(name)) if name == "Counter-Strike 2"
         ));
         assert!(game.is_up(), "ended without a yes");
 
-        settle(live(), true).unwrap();
+        settle(live(), &CloseGame::Any(true)).unwrap();
         assert!(!game.is_up(), "the game is still up");
         assert!(neighbour.is_up(), "another program was ended");
 
@@ -384,7 +422,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
-        settle(live_game(&root, 730, &[&folder.join("game.exe")]), true).unwrap();
+        let live = live_game(&root, 730, &[&folder.join("game.exe")]).unwrap();
+        // Its save outlasts the wait for a killed one.
+        os::end_own_processes(|exe| live.owns(exe), GAME_CLOSE_WAIT_MS, 100);
         assert_eq!(game.0.wait().unwrap().code(), Some(SAVED));
         std::fs::remove_dir_all(root).unwrap();
     }

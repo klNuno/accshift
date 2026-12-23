@@ -31,7 +31,7 @@ pub fn begin_account_setup(
     let steam_path = resolve_steam_path(&app_handle)?;
     // Refused here as well as by the stop: a setup that does not start leaves
     // the watch and the job list alone.
-    accounts::refuse_running_game(&steam_path, stop.close_game)
+    accounts::refuse_running_game(&steam_path, &stop.close_game)
         .map_err(|e| log_platform_failure(&app_handle, "steam.begin_account_setup", e.into()))?;
     crate::platforms::session_marks::supersede_watch(&app_handle, "steam");
     let known_accounts = accounts::get_accounts(&steam_path)

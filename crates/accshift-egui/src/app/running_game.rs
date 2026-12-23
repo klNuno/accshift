@@ -1,6 +1,7 @@
 //! The question a running Steam game asks before anything closes it. The
 //! first try stopped nothing: a yes starts the same thing again.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::time::Instant;
 
 use accshift_app::accounts::{Toast, ToastKind};
@@ -117,13 +118,15 @@ impl AppModel {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
+        // Another game may have started since the question.
+        let close_game = CloseGame::Only(game.clone());
         let started = held.in_place(b)
             && match held {
-                Held::Account(account) => self.start_account_switch(&account, true),
-                Held::Task(task) => self.run_platform_task(task, true),
+                Held::Account(account) => self.start_account_switch(&account, close_game),
+                Held::Task(task) => self.run_platform_task(task, close_game),
                 Held::AddAccount => {
                     b.accounts
-                        .add_account(&self.jobs, &mut b.stores, "steam", true)
+                        .add_account(&self.jobs, &mut b.stores, "steam", close_game)
                 }
                 Held::Persona(persona) => {
                     self.menu_switch.is_none()
@@ -134,11 +137,13 @@ impl AppModel {
                             b.accounts.runtime_os,
                             b.stores.settings(),
                             persona,
+                            close_game,
                         )
                 }
                 Held::BulkEdit(edit) => {
                     let current = b.accounts.loading.loader.current_account_id();
-                    b.bulk.apply_closing_game(&self.jobs, edit, current)
+                    b.bulk
+                        .apply_closing_game(&self.jobs, edit, close_game, current)
                 }
             };
         if !started {

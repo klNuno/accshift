@@ -41,7 +41,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use switch_params::SteamSwitchParams;
+use switch_params::{CloseGame, SteamSwitchParams};
 use uuid::Uuid;
 
 fn validate_steam_id(id: &str) -> Result<(), String> {
@@ -271,7 +271,7 @@ pub fn switch_account_and_launch_game(
     run_as_admin: bool,
     launch_options: String,
     shutdown_mode: String,
-    close_game: bool,
+    close_game: CloseGame,
 ) -> Result<(), PlatformError> {
     validate_username(&username)?;
     if app_id.is_empty() || !app_id.chars().all(|c| c.is_ascii_digit()) {
@@ -353,6 +353,13 @@ fn log_switch_outcome(
             &format!("{} launch requested; sign-in not verified", request.action),
             &post_state,
         ),
+        // The question the app asks next, not a failure.
+        Err(error) if running_game_name(&error.message).is_some() => log_platform_info(
+            app_handle,
+            request.source,
+            &format!("{} held back", request.action),
+            format!("{error}; state={post_state}"),
+        ),
         Err(error) => log_platform_error(
             app_handle,
             request.source,
@@ -375,15 +382,15 @@ pub fn open_userdata(app_handle: AppCtx, steam_id: String) -> Result<(), Platfor
 pub fn forget_account(
     app_handle: AppCtx,
     account_id: &str,
-    close_game: bool,
+    close_game: CloseGame,
 ) -> Result<(), PlatformError> {
     validate_steam_id(account_id)?;
     let steam_path = resolve_steam_path(&app_handle)?;
+    let refused = accounts::refuse_running_game(&steam_path, &close_game);
     let stop = accounts::StopOptions {
         close_game,
         ..Default::default()
     };
-    let refused = accounts::refuse_running_game(&steam_path, close_game);
     refused
         .and_then(|()| {
             crate::platforms::session_marks::supersede_watch(&app_handle, "steam");
@@ -392,16 +399,20 @@ pub fn forget_account(
         .map_err(|e| log_platform_failure(&app_handle, "steam.forget_account", e.into()))
 }
 
+/// `params` as a switch takes them: how Steam closes and opens again.
 pub fn clear_integrated_browser_cache(
     app_handle: AppCtx,
-    close_game: bool,
+    params: Value,
 ) -> Result<(), PlatformError> {
+    let params = SteamSwitchParams::from_value(params)?;
     let steam_path = resolve_steam_path(&app_handle)?;
-    let stop = accounts::StopOptions {
-        close_game,
-        ..Default::default()
-    };
-    accounts::clear_integrated_browser_cache(&steam_path, stop).map_err(|e| {
+    accounts::clear_integrated_browser_cache(
+        &steam_path,
+        params.run_as_admin,
+        &params.launch_options,
+        params.stop_options(),
+    )
+    .map_err(|e| {
         log_platform_failure(
             &app_handle,
             "steam.clear_integrated_browser_cache",
@@ -471,7 +482,7 @@ pub fn bulk_edit(
     accounts::stop_steam(
         &steam_path,
         accounts::StopOptions {
-            close_game: request.close_game,
+            close_game: request.close_game.clone(),
             ..Default::default()
         },
     )?;
@@ -634,7 +645,7 @@ impl PlatformService for SteamService {
         };
         // Refused here as well as by the stop: the watch below must outlive a
         // switch that does not start.
-        if let Err(e) = accounts::refuse_running_game(&steam_path, params.close_game) {
+        if let Err(e) = accounts::refuse_running_game(&steam_path, &params.close_game) {
             return log_switch_outcome(&app, &steam_path, &request, Err(e.into()));
         }
         // Read before the switch: the post-switch check compares against it.
@@ -684,7 +695,7 @@ impl PlatformService for SteamService {
     }
 
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {
-        forget_account(app, account_id, false)
+        forget_account(app, account_id, CloseGame::NO)
     }
 
     fn begin_setup(&self, app: AppCtx, params: Value) -> Result<SetupStatus, PlatformError> {

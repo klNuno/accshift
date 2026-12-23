@@ -1,6 +1,7 @@
 //! What the UI asks of the loading: loads, refresh, add, switch and priming.
 
 use super::*;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 
 impl AccountLoading {
     /// Loads the active tab's accounts. False when the tab is not usable or
@@ -69,7 +70,7 @@ impl AccountLoading {
         &mut self,
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
-        close_game: bool,
+        close_game: CloseGame,
     ) -> bool {
         self.start_setup(ctx, add_flow_active, None, close_game)
     }
@@ -79,7 +80,7 @@ impl AccountLoading {
         ctx: &mut LoadingContext<'_>,
         add_flow_active: bool,
         roblox_reconnect_id: Option<String>,
-        close_game: bool,
+        close_game: CloseGame,
     ) -> bool {
         if !is_platform_usable(ctx.registry, ctx.active_tab, ctx.runtime_os)
             || (roblox_reconnect_id.is_some() && ctx.active_tab != "roblox")
@@ -99,7 +100,7 @@ impl AccountLoading {
         ticket.roblox_reconnect_id = roblox_reconnect_id.clone();
         let pending = ctx.jobs.run(move |backend| match roblox_reconnect_id {
             Some(id) => adapter.reconnect_roblox(backend, &id),
-            None => adapter.add_account(backend, &settings, close_game),
+            None => adapter.add_account(backend, &settings, &close_game),
         });
         self.adds.push((ticket, pending));
         true
@@ -114,7 +115,7 @@ impl AccountLoading {
         ctx: &mut LoadingContext<'_>,
         account: &PlatformAccount,
         persona_switching: bool,
-        close_game: bool,
+        close_game: CloseGame,
     ) -> bool {
         if persona_switching || !self.switches.is_empty() {
             return false;
@@ -140,7 +141,7 @@ impl AccountLoading {
         let origin = Arc::clone(&adapter);
         let pending = ctx
             .jobs
-            .run(move |backend| adapter.switch_account(backend, &target, &settings, close_game));
+            .run(move |backend| adapter.switch_account(backend, &target, &settings, &close_game));
         self.switches.push((ticket, origin, pending));
         true
     }

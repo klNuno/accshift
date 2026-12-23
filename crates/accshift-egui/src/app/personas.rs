@@ -370,7 +370,7 @@ impl AppModel {
                 }
             }
         }
-        if let Some((persona, result)) = b.personas.poll_switch() {
+        if let Some((persona, mut result)) = b.personas.poll_switch() {
             if persona
                 .assignments
                 .iter()
@@ -379,21 +379,19 @@ impl AppModel {
                 b.secure.handle_backend_locked();
             }
             let platforms = persona_platforms(b);
+            // The game's own message stands in for "Steam failed".
+            let game = result.as_mut().and_then(|r| r.take_running_game());
             let mut effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
-            let held = result.as_ref().and_then(|r| {
-                let game = r.running_game()?.to_string();
-                Some((game, r.failed.len() == 1))
-            });
-            if let Some((game, only_failure)) = held {
+            if let Some(game) = game {
+                if result.is_some_and(|r| r.failed.is_empty()) {
+                    effects.retain(|effect| {
+                        !matches!(effect, accshift_app::actions::AppEffect::Toast(_))
+                    });
+                }
                 let mut steam = persona.clone();
                 steam.assignments.retain(|a| a.platform_id == "steam");
                 if !self.ask_to_quit_game(ctx, &game, Held::Persona(steam)) {
                     self.report_running_game(&game);
-                } else if only_failure {
-                    // The question stands in for "Steam failed".
-                    effects.retain(|effect| {
-                        !matches!(effect, accshift_app::actions::AppEffect::Toast(_))
-                    });
                 }
             }
             self.apply_effects(ctx, effects);

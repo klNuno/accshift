@@ -13,7 +13,8 @@ use accshift_core::error::PlatformErrorKind;
 use accshift_core::lock::{acquire_exclusive, LockError};
 use accshift_core::platforms::descriptor::plan::DryRunPlan;
 use accshift_core::platforms::steam::switch_params::{
-    steam_switch_params, PersonaMode, ShutdownMode, SteamSwitchDefaults, SteamSwitchOverrides,
+    steam_switch_params, CloseGame, PersonaMode, ShutdownMode, SteamSwitchDefaults,
+    SteamSwitchOverrides,
 };
 use accshift_core::platforms::{get_service, PlatformService};
 use clap::{Parser, Subcommand};
@@ -463,7 +464,7 @@ impl SwitchOverrides {
                 }
             }),
             launch_options: self.launch_options,
-            close_game: self.close_game,
+            close_game: CloseGame::Any(self.close_game),
         }
     }
 }

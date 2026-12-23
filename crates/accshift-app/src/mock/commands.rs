@@ -5,6 +5,7 @@ use super::MockBackend;
 use crate::backend::Backend;
 use crate::error::BackendResult;
 use crate::types::*;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -110,7 +111,7 @@ impl Backend for MockBackend {
         &self,
         platform_id: &str,
         account_id: &str,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         self.call(
             "platform_forget_account",
@@ -270,7 +271,7 @@ impl Backend for MockBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
-        close_game: bool,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         self.call(
             "steam_switch_account_and_launch_game",
@@ -330,11 +331,8 @@ impl Backend for MockBackend {
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()> {
         self.call("steam_open_userdata", json!({ "steamId": steam_id }))
     }
-    fn steam_clear_browser_cache(&self, close_game: bool) -> BackendResult<()> {
-        self.call(
-            "steam_clear_browser_cache",
-            json!({ "closeGame": close_game }),
-        )
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()> {
+        self.call("steam_clear_browser_cache", json!({ "params": params }))
     }
     /// Steam runs while the scenario has an account signed in.
     fn steam_is_running(&self) -> BackendResult<bool> {

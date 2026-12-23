@@ -7,6 +7,7 @@ use accshift_app::mock::{cs2_settings_from_fixture, MockBackend, AVATAR_DIR, NOW
 use accshift_app::real::RealBackend;
 use accshift_app::types::DescriptorPreview;
 use accshift_app::{Backend, BackendError};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use dispatch::{dispatch, COMMANDS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -261,7 +262,7 @@ fn fail_and_latency_overrides() {
     // An override beats the guard too, like `mockInvoke`.
     assert!(mock.fail("platform_forget_account", Some("nope")));
     assert_eq!(
-        mock.platform_forget_account("steam", "x", false),
+        mock.platform_forget_account("steam", "x", &CloseGame::NO),
         Err(BackendError::new("nope"))
     );
     assert!(mock.fail("get_runtime_os", None));

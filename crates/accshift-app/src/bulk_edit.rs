@@ -18,6 +18,7 @@ use crate::text::Text;
 use crate::types::{
     BulkEditFailure, BulkEditRequest, BulkEditResult, CopyableGame, LaunchOptionEdit,
 };
+use accshift_core::platforms::steam::switch_params::CloseGame;
 
 /// Manhattan pixels before a press becomes a paint drag.
 pub const PAINT_THRESHOLD: f32 = 5.0;
@@ -347,10 +348,11 @@ impl BulkEdit {
         &mut self,
         jobs: &Jobs,
         refused: BulkEditRequest,
+        close_game: CloseGame,
         current_account: Option<&str>,
     ) -> bool {
         let request = BulkEditRequest {
-            close_game: true,
+            close_game,
             ..refused
         };
         self.bar
@@ -710,7 +712,7 @@ impl BulkEditBar {
                     value: edit.value.clone(),
                 })
                 .collect(),
-            close_game: false,
+            close_game: CloseGame::NO,
         }
     }
 

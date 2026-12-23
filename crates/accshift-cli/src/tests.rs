@@ -38,7 +38,7 @@ fn each_switch_flag_maps_to_its_override() {
     assert_eq!(steam.persona, Some(PersonaMode::Invisible));
     assert_eq!(steam.shutdown_mode, Some(ShutdownMode::Force));
     assert_eq!(steam.run_as_admin, Some(false));
-    assert!(steam.close_game);
+    assert_eq!(steam.close_game, CloseGame::Any(true));
     assert_eq!(steam.launch_options.as_deref(), Some(" -x "));
 
     let steam = SwitchOverrides {

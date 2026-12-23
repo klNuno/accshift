@@ -60,7 +60,7 @@ pub fn dispatch(
         "platform_forget_account" => json(b.platform_forget_account(
             &a.str("platformId"),
             &a.str("accountId"),
-            a.bool("closeGame"),
+            &a.decode("closeGame").unwrap_or_default(),
         )),
         "platform_begin_setup" => {
             json(b.platform_begin_setup(&a.str("platformId"), &a.value("params")))
@@ -111,7 +111,7 @@ pub fn dispatch(
             a.bool("runAsAdmin"),
             &a.str("launchOptions"),
             &a.str("shutdownMode"),
-            a.bool("closeGame"),
+            &a.decode("closeGame").unwrap_or_default(),
         )),
         // Scenario files record the id as `steamId` or as `accountId`.
         "steam_get_profile_info" => {
@@ -134,7 +134,7 @@ pub fn dispatch(
         )),
         "steam_get_copyable_games" => json(b.steam_get_copyable_games(&a.str("fromSteamId"))),
         "steam_open_userdata" => json(b.steam_open_userdata(&a.str("steamId"))),
-        "steam_clear_browser_cache" => json(b.steam_clear_browser_cache(a.bool("closeGame"))),
+        "steam_clear_browser_cache" => json(b.steam_clear_browser_cache(&a.value("params"))),
         "steam_is_running" => json(b.steam_is_running()),
         "steam_bulk_edit" => match a.decode::<BulkEditRequest>("request") {
             Ok(request) => json(b.steam_bulk_edit(request)),

@@ -363,16 +363,16 @@ fn system_with_owners() -> System {
 
 /// End the current user's processes whose executable `picks` accepts. Their
 /// windows are asked to close first, as their cross does, so a game can save.
-/// What is still up after `timeout_ms` is killed, and gets as long to go. One
+/// What is still up after `close_ms` is killed, and gets `exit_ms` to go. One
 /// that stays is left alone.
-pub fn end_own_processes(picks: impl Fn(&Path) -> bool, timeout_ms: u32) {
+pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
     let asked: Vec<Pid> = own_processes(&system_with_owners(), &picks)
         .into_iter()
         .map(sysinfo::Process::pid)
         .filter(|pid| ask_to_close(*pid))
         .collect();
     if !asked.is_empty() {
-        wait_for_pids(&asked, timeout_ms);
+        wait_for_pids(&asked, close_ms);
     }
     let killed: Vec<Pid> = own_processes(&system_with_owners(), &picks)
         .into_iter()
@@ -381,7 +381,7 @@ pub fn end_own_processes(picks: impl Fn(&Path) -> bool, timeout_ms: u32) {
             process.pid()
         })
         .collect();
-    wait_for_pids(&killed, timeout_ms);
+    wait_for_pids(&killed, exit_ms);
 }
 
 /// False when `pid` has no window to ask.
