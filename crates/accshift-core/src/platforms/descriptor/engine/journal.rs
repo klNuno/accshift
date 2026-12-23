@@ -185,8 +185,14 @@ impl DescriptorService {
     ) -> Result<(), String> {
         let bytes = serde_json::to_vec(journal)
             .map_err(|e| format!("Could not write the restore journal: {e}"))?;
-        // Never half written: whole or as it was.
-        crate::storage::write_bytes_replacing(&self.journal_path(app)?, &bytes)
+        let path = self.journal_path(app)?;
+        if journal.done {
+            // Half written, it is dropped, and nothing was left to undo.
+            crate::storage::write_bytes_atomic(&path, &bytes)
+        } else {
+            // Half written, the undo it asks for would be lost.
+            crate::storage::write_bytes_replacing(&path, &bytes)
+        }
     }
 
     /// Marks the journal done, once the disk says so too: an older one still

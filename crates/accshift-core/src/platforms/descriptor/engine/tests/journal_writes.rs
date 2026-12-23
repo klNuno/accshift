@@ -89,3 +89,29 @@ fn a_restore_whose_end_cannot_be_written_is_undone() {
     assert!(!journal.exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+// Regression: a journal cut halfway through a copy is dropped, and with it the
+// undo it asked for. A finished one asks for nothing.
+#[test]
+fn only_a_finished_journal_is_copied_over() {
+    let root = scratch("journal-copied");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service(&root.join("live"));
+    let mut journal =
+        journal::RestoreJournal::new("gog", "bbbb2222", None, false, Vec::new(), Vec::new());
+    service.write_journal(&ctx, &journal).unwrap();
+    let path = service.journal_path(&ctx).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    crate::storage::force_rename_failures(true);
+    let asking = service.write_journal(&ctx, &journal);
+    let kept = fs::read(&path).unwrap();
+    let finished = service.mark_done(&ctx, &mut journal);
+    crate::storage::force_rename_failures(false);
+
+    assert!(asking.is_err());
+    assert_eq!(kept, before);
+    assert!(finished.is_ok());
+    assert_ne!(fs::read(&path).unwrap(), before);
+    let _ = fs::remove_dir_all(&root);
+}
