@@ -39,6 +39,8 @@ impl Runner {
         let Some(live) = &mut self.live else { return };
 
         egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
+        // In the tray: egui knows no hidden window, only a covered one.
+        live.info.occluded = Some(live.hidden());
         let mut raw = live.state.take_egui_input(&live.window);
         raw.viewports.insert(ViewportId::ROOT, live.info.clone());
         live.info.events.clear();
