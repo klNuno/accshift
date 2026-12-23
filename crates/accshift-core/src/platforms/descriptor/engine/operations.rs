@@ -87,6 +87,7 @@ impl DescriptorService {
 
         self.restore_snapshot(app, account_id)?;
         self.clear_caches(app);
+        self.clear_cache_leftovers(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())?;
         if uses_config_marker {
             config_bridge::set_current_account(app, &self.descriptor.id, account_id)?;

@@ -54,3 +54,77 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
     assert_eq!(read_decrypted_bytes(&stored).unwrap(), b"account-one");
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The fixture with one cache that is a file and one that is a folder.
+fn service_with_caches(live: &Path) -> DescriptorService {
+    let base = live.display().to_string().replace('\\', "/");
+    let mut json: Value = serde_json::from_str(&fixture(live)).unwrap();
+    for os in json["os"].as_object_mut().unwrap().values_mut() {
+        os["state"]["caches"] =
+            serde_json::json!([format!("{base}/avatar.cache"), format!("{base}/webcache"),]);
+    }
+    DescriptorService::new(
+        Descriptor::parse("test", &json.to_string()).unwrap(),
+        DescriptorOrigin::Embedded,
+    )
+}
+
+fn seed_caches(live: &Path) {
+    fs::create_dir_all(live.join("webcache")).unwrap();
+    fs::write(live.join("webcache").join("page.bin"), b"cached").unwrap();
+    fs::write(live.join("avatar.cache"), b"cached").unwrap();
+}
+
+#[test]
+fn a_cache_that_is_a_file_goes_like_one_that_is_a_folder() {
+    let _config = config_guard();
+    let root = scratch("file-cache");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let service = service_with_caches(&live);
+    seed_live_session(&live, b"account-one");
+    service.save_snapshot(&*ctx, "aaaa1111").unwrap();
+    config_bridge::touch_account(&*ctx, "gog", "aaaa1111", 1).unwrap();
+
+    seed_caches(&live);
+    service.switch_steps(&*ctx, "aaaa1111", &mut false).unwrap();
+    let left = |name: &str| live.join(name).exists();
+    assert!(!left("webcache"));
+    assert!(!left("avatar.cache"), "the switch left the cache file");
+
+    seed_caches(&live);
+    service.begin_steps(&*ctx, &mut false).unwrap();
+    assert!(!left("webcache"));
+    assert!(!left("avatar.cache"), "adding left the cache file");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_plans_say_whether_a_cache_is_a_file_or_a_folder() {
+    let _config = config_guard();
+    let root = scratch("file-cache-plan");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service_with_caches(&live);
+    seed_live_session(&live, b"account-one");
+    seed_caches(&live);
+
+    let mut setup = DryRunPlan::new("gog", "setup", "sample");
+    service.plan_setup_clear(&ctx, &mut setup);
+    let switch = service.plan_switch(&ctx, "aaaa1111").unwrap();
+    for plan in [setup, switch] {
+        for (name, kind) in [
+            ("avatar.cache", PlanTargetKind::File),
+            ("webcache", PlanTargetKind::Directory),
+        ] {
+            let step = plan
+                .steps
+                .iter()
+                .find(|step| step.target.ends_with(name))
+                .unwrap();
+            assert_eq!(step.kind, kind, "{} of {name}", plan.operation);
+            assert_ne!(step.note, "not present", "{} of {name}", plan.operation);
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}

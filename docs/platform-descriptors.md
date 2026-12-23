@@ -167,7 +167,7 @@ be read, the earlier snapshot stays as it was. A restore is undone when one of i
 steps fails, and at the next start or the next operation when accshift itself was
 stopped halfway.
 
-`caches` are wiped after the incoming session is in place and never captured, and
+`caches`, files or folders, are wiped after the incoming session is in place and never captured, and
 `captureWhen` guards the capture itself: a session the user signed out of by hand
 would otherwise overwrite a good snapshot with an empty one.
 
