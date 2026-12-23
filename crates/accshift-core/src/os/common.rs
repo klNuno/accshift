@@ -37,11 +37,15 @@ fn with_refreshed_system<R>(f: impl FnOnce(&System) -> R) -> R {
     // with the bare process enumeration. The default refresh kind would also
     // collect cpu / memory / disk usage / exe for every process on the box,
     // pure waste on a path polled every 100ms during switches and every few
-    // seconds by the streamer-mode watcher. The uid `is_own` compares is read
-    // once per process.
+    // seconds by the streamer-mode watcher.
     let mut kind = ProcessRefreshKind::nothing();
     if cfg!(unix) {
-        kind = kind.with_user(UpdateKind::OnlyIfNotSet);
+        // sysinfo names a process once per pid and start time, and an `exec`
+        // keeps both: a launcher seen first as the script that starts it would
+        // keep the name of the shell. A new table reads every name again.
+        *system = System::new();
+        // The uid `is_own` compares.
+        kind = kind.with_user(UpdateKind::Always);
     }
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     f(&system)
@@ -502,21 +506,36 @@ mod tests {
     }
 
     // Regression: the kernel cuts a name at 15 bytes, and the caller compares
-    // what comes back with its own.
+    // what comes back with its own. A process first seen before its `exec`
+    // also kept the name it had there.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_long_name_is_reported_as_it_was_asked_for() {
-        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
 
         let name = format!("accshift-long-name-{}", std::process::id());
         let exe = std::env::temp_dir().join(&name);
-        std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
-        let mut child = std::process::Command::new(&exe)
-            .arg0("sleep")
-            .arg("60")
+        // A script waits, then becomes a program of that name.
+        std::fs::copy(std::fs::canonicalize("/bin/sh").unwrap(), &exe).unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "read _; exec \"$0\" -c 'read _'"])
+            .arg(&exe)
+            .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let found = super::own_live_matches(&[super::NameMatcher::new(&name)]);
+        let matchers = [super::NameMatcher::new(&name)];
+        assert!(super::own_live_matches(&matchers).is_empty());
+
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, b"\n").unwrap();
+        let comm = format!("/proc/{}/comm", child.id());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&comm).unwrap().trim() != &name[..15] {
+            assert!(Instant::now() < deadline, "the script never ran it");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let found = super::own_live_matches(&matchers);
         child.kill().unwrap();
         child.wait().unwrap();
         std::fs::remove_file(&exe).unwrap();

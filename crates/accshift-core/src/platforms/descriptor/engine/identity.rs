@@ -264,10 +264,8 @@ impl DescriptorService {
                 }
             }
         }
-        if identity.blocklist_on_forget {
-            let blocked = self.blocked_ids(cfg);
-            ids.retain(|id| !blocked.contains(id));
-        }
+        let blocked = self.blocked_ids(cfg);
+        ids.retain(|id| !blocked.contains(id));
         ids
     }
 

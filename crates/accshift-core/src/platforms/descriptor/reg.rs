@@ -5,9 +5,9 @@
 //! may describe a Linux profile with no registry at all. On a non-Windows
 //! build these become the honest answer, "there is no registry here".
 //!
-//! No sandbox check happens at run time: registry keys are literal strings in
-//! the descriptor, never derived from the environment, so the roots check at
-//! load time already covers every key that can ever be touched.
+//! No sandbox check happens here: registry keys are literal strings in the
+//! descriptor, never derived from the environment, so the roots check at load
+//! time covers them. Those of a restore journal are checked when it is read.
 
 use super::schema::RegistryHive;
 
