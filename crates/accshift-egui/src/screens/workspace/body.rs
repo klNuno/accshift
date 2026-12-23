@@ -15,6 +15,7 @@ use super::{Frame, Workspace, PAD_BOTTOM, PAD_TOP};
 use crate::app::avatars::AvatarTextures;
 use crate::app::Action;
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::components::account_card::{self, AvatarContent};
 use crate::ui::components::breadcrumb::{self, BreadcrumbProps};
 use crate::ui::components::controls::{button, FocusCtx};
@@ -233,7 +234,8 @@ pub(super) fn center_message(ui: &mut Ui, f: &Frame, top: f32, message: &Message
             .align(TextAlign::Center)
             .color(color.to_color32());
         let r = f.to_screen(Rect::from_min_size(pos2(0.0, y), vec2(width, line_h)));
-        let laid = text::paint(ui.painter(), r, line, &style);
+        let id = Id::unique(("ws-message", f.panel_key, i));
+        let laid = a11y::label(ui, r, id, line, &style);
         y += laid.map_or(line_h, |l| l.height.max(line_h));
     }
     y + 48.0 - top
@@ -367,7 +369,8 @@ pub(super) fn error_banner(
         ..BoxStyle::default()
     }
     .paint(ui.painter(), r);
-    text::paint(ui.painter(), f.to_screen(inner), message, &style);
+    let id = Id::unique(("ws-error", f.panel_key));
+    a11y::alert(ui, f.to_screen(inner), id, message, &style);
     let label = translate(f.locale, "common.retry");
     let style = button::theme_action_style(f.v);
     let rect = Rect::from_min_size(

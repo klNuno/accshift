@@ -44,6 +44,7 @@ use super::controls::text_input::{self, InputKind, TextInputProps};
 use super::controls::{take_focus, WHITE};
 use crate::app::vars::{rgba, Vars};
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{self, Animation, Keyframes, Timing, Transition};
 use crate::ui::backdrop_filter::Mark;
 use crate::ui::css;
@@ -348,14 +349,17 @@ fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> f32 
     .map_or(one, |l| l.height)
 }
 
-/// `BaseDialog`: the overlay and the dialog box with its title; `body`
+/// `BaseDialog`: the overlay and the dialog box with its title, `message`
+/// describing it to a screen reader; `body`
 /// draws the rest inside the box's transform and opacity. Returns whether a
 /// click landed on the overlay outside the box, and what the body returned.
+#[allow(clippy::too_many_arguments)]
 fn base<R>(
     ui: &mut Ui,
     props: &DialogProps,
     id: Id,
     title: &str,
+    message: Option<&str>,
     width: f32,
     children: &[(f32, f32)],
     body: impl FnOnce(&mut Ui, &Column) -> R,
@@ -400,7 +404,7 @@ fn base<R>(
         * TSTransform::from_translation(-centre);
     let out = ui
         .with_visual_transform(transform, |ui| {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(props.viewport));
+            let mut child = a11y::dialog(ui, props.viewport, title, message);
             child.multiply_opacity(slide);
             let boxed = snap::rect(column.boxed, ppp);
             child.interact(boxed, id.with("box"), Sense::click());
@@ -419,7 +423,7 @@ fn base<R>(
                 ..BoxStyle::default()
             }
             .paint(child.painter(), boxed);
-            text::paint(child.painter(), column.title, title, &title_style);
+            a11y::label(&child, column.title, id.with("title"), title, &title_style);
             body(&mut child, &column)
         })
         .inner;
@@ -525,6 +529,7 @@ pub fn confirm_dialog(
         props,
         id,
         &title,
+        Some(&message),
         width,
         &[(message_h, 0.0), (actions_h, 0.0)],
         |ui, column| {
@@ -538,7 +543,8 @@ pub fn confirm_dialog(
                 ctx.memory_mut(|m| m.request_focus(first));
                 ctx.data_mut(|d| d.insert_temp(id.with("focused"), true));
             }
-            text::paint(ui.painter(), column.children[0], &message, &message_style);
+            let at = column.children[0];
+            a11y::label(ui, at, id.with("message"), &message, &message_style);
             let rects = button_rects(&ctx, column.children[1], &[&cancel, &confirm]);
             let c = button(ui, rects[0], &cancel, props, cancel_look(v), false);
             let k = button(
@@ -635,39 +641,55 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
     trap_focus(&ctx, &[ok.id], focused);
     // Escape closes nothing here; no widget under the modal takes it.
     ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    let (_, pressed) = base(ui, props, id, title, width, &children, |ui, column| {
-        if focused != Some(ok.id) {
-            ctx.memory_mut(|m| m.request_focus(ok.id));
-        }
-        text::paint(ui.painter(), column.children[0], message, &message_style);
-        if let Some(error) = error {
-            text::paint(ui.painter(), column.children[1], error, &error_style);
-        }
-        let row = column.children[column.children.len() - 1];
-        let rects = button_rects(&ctx, row, &[&ok]);
-        button(
-            ui,
-            rects[0],
-            &ok,
-            props,
-            |hovered| ButtonLook {
-                // `:hover { filter: brightness(0.85) }`.
-                background: if hovered {
-                    button_bg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_bg.a))
-                } else {
-                    button_bg
+    let (_, pressed) = base(
+        ui,
+        props,
+        id,
+        title,
+        Some(message),
+        width,
+        &children,
+        |ui, column| {
+            if focused != Some(ok.id) {
+                ctx.memory_mut(|m| m.request_focus(ok.id));
+            }
+            let at = column.children[0];
+            a11y::label(ui, at, id.with("message"), message, &message_style);
+            if let Some(error) = error {
+                a11y::alert(
+                    ui,
+                    column.children[1],
+                    id.with("error"),
+                    error,
+                    &error_style,
+                );
+            }
+            let row = column.children[column.children.len() - 1];
+            let rects = button_rects(&ctx, row, &[&ok]);
+            button(
+                ui,
+                rects[0],
+                &ok,
+                props,
+                |hovered| ButtonLook {
+                    // `:hover { filter: brightness(0.85) }`.
+                    background: if hovered {
+                        button_bg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_bg.a))
+                    } else {
+                        button_bg
+                    },
+                    color: if hovered {
+                        button_fg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_fg.a))
+                    } else {
+                        button_fg
+                    },
+                    border_color: Rgba::TRANSPARENT,
+                    opacity: 1.0,
                 },
-                color: if hovered {
-                    button_fg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_fg.a))
-                } else {
-                    button_fg
-                },
-                border_color: Rgba::TRANSPARENT,
-                opacity: 1.0,
-            },
-            true,
-        )
-    });
+                true,
+            )
+        },
+    );
     let enter = ctx.input(|i| i.key_pressed(Key::Enter));
     pressed.clicked || (enter && pressed.focused)
 }
@@ -720,8 +742,15 @@ pub fn input_dialog(
     let focused = ctx.memory(|m| m.focused());
     trap_focus(&ctx, &order, focused);
     let mut value = state.value().to_string();
-    let (overlay_clicked, (edited, cancel_hit, ok_hit)) =
-        base(ui, props, id, &title, 280.0, &children, |ui, column| {
+    let (overlay_clicked, (edited, cancel_hit, ok_hit)) = base(
+        ui,
+        props,
+        id,
+        &title,
+        None,
+        280.0,
+        &children,
+        |ui, column| {
             if ctx.data(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
                 ctx.memory_mut(|m| m.request_focus(input_id));
                 ctx.data_mut(|d| d.insert_temp(id.with("focused"), true));
@@ -767,7 +796,8 @@ pub fn input_dialog(
                 true,
             );
             (events.changed, c, o)
-        });
+        },
+    );
     let mut events = Vec::new();
     if edited {
         events.push(DialogEvent::Input(value.clone()));

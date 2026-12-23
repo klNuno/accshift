@@ -24,6 +24,7 @@ use crate::app::avatars::{AvatarTexture, AvatarTextures};
 use crate::app::vars::{rgba, Vars};
 use crate::app::{Action, MenuTarget};
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{Timing, Transition};
 use crate::ui::backdrop_filter::Mark;
 use crate::ui::components::account_card::{
@@ -38,7 +39,7 @@ use crate::ui::components::onboarding;
 use crate::ui::components::section_header::{self, SectionHeaderEvent, SectionHeaderProps};
 use crate::ui::components::shared;
 use crate::ui::components::TransformScope;
-use crate::ui::text::{self, LineHeight, TextStyle};
+use crate::ui::text::{LineHeight, TextStyle};
 
 /// How a dragged folder section fades and shrinks (140 ms ease out).
 const SECTION_DRAG: Transition = Transition::new(0.14, Timing::EASE_OUT);
@@ -677,12 +678,8 @@ fn draw_empty_folder(ui: &Ui, screen: Rect, id: Id, f: &Frame) {
         .line_height(LineHeight::Number(1.5))
         .color(v.fg_muted.alpha(v.fg_muted.a * o).to_color32());
     let r = screen.translate(vec2(2.0, 2.0));
-    text::paint(
-        ui.painter(),
-        r,
-        &translate(f.locale, "app.folderEmpty"),
-        &style,
-    );
+    let message = translate(f.locale, "app.folderEmpty");
+    a11y::label(ui, r, id, &message, &style);
 }
 
 /// Senses a card that is not painted, so Tab still walks it.

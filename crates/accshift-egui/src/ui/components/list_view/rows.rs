@@ -15,6 +15,7 @@ use super::row::{account_info, account_look, avatar_rings, icon_box, list_row, p
 use super::{dragged, item_id, item_ref, key_of, ListEvent, ListHost, ListProps, ListState};
 use super::{ICON, PAD};
 use crate::icons;
+use crate::ui::a11y;
 use crate::ui::components::account_card::AvatarContent;
 use crate::ui::components::section_header::{self, SectionHeaderEvent, SectionHeaderProps};
 use crate::ui::components::{avatar_fade_in, folder_card};
@@ -303,6 +304,7 @@ fn draw_account(
         ..account_look(a, d.selected, d.kb_focus, host)
     };
     let r = list_row(ui, d.rect, d.id, &a.name, look, props, visible);
+    a11y::account(ui.ctx(), d.id, a, look.selected, props.locale);
     let px = (ICON * ppp).round() as u32;
     let mut content = host.avatar(d.key, a, px, visible);
     if let AvatarContent::Picture(picture) = &mut content {

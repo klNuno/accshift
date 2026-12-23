@@ -46,6 +46,7 @@ use super::shared::{ceil_unit, linear_gradient};
 use crate::app::vars::Vars;
 use crate::icons;
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{self, Timing, Transition};
 use crate::ui::paint::{Border, BoxShadow, BoxStyle, Corners};
 use crate::ui::snap;
@@ -726,8 +727,10 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
         TSTransform::from_translation(card.center().to_vec2() + vec2(0.0, 8.0 * leaving))
             * TSTransform::from_scaling(1.0 - 0.02 * leaving)
             * TSTransform::from_translation(-card.center().to_vec2());
+    let title_text = translate(props.locale, "pin.lockedTitle");
+    let prompt_text = translate(props.locale, "pin.lockedPrompt");
     layer.with_visual_transform(transform, |ui| {
-        let mut card_ui = ui.new_child(UiBuilder::new().max_rect(card));
+        let mut card_ui = a11y::dialog(ui, card, &title_text, None);
         card_ui.multiply_opacity(1.0 - leaving);
         BoxStyle {
             background: v.bg_card,
@@ -751,15 +754,11 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
             y += h + CARD_GAP;
             r
         };
-        let title = line(22.5);
-        text::paint(
-            card_ui.painter(),
-            title,
-            &translate(props.locale, "pin.lockedTitle"),
-            &title_style,
-        );
-        let prompt_text = translate(props.locale, "pin.lockedPrompt");
-        text::paint(card_ui.painter(), line(18.0), &prompt_text, &prompt_style);
+        let title_id = id.with("title");
+        a11y::label(&card_ui, line(22.5), title_id, &title_text, &title_style);
+        let prompt_id = id.with("prompt");
+        let at = line(18.0);
+        a11y::label(&card_ui, at, prompt_id, &prompt_text, &prompt_style);
         let input = line(field_h);
         if props.focus && props.input_enabled {
             ctx.memory_mut(|m| m.request_focus(pin_input_id()));
@@ -786,7 +785,7 @@ pub fn pin_overlay(ui: &mut Ui, window: Rect, props: &PinProps) -> Vec<PinEvent>
             events.push(PinEvent::Attempt(value));
         }
         if let Some(error) = props.error {
-            text::paint(card_ui.painter(), line(16.5), error, &error_style);
+            a11y::alert(&card_ui, line(16.5), id.with("error"), error, &error_style);
         }
     });
     events
@@ -806,6 +805,9 @@ mod tests {
         time: f64,
         attempt: String,
         unlocking: bool,
+        error: Option<String>,
+        /// The last frame's AccessKit nodes.
+        nodes: Vec<egui::accesskit::Node>,
     }
 
     impl Bench {
@@ -823,6 +825,8 @@ mod tests {
                 time: 0.0,
                 attempt: String::new(),
                 unlocking: false,
+                error: None,
+                nodes: Vec::new(),
             }
         }
 
@@ -838,7 +842,7 @@ mod tests {
                 vars: &self.vars,
                 locale: Locale::En,
                 attempt: &self.attempt,
-                error: None,
+                error: self.error.as_deref(),
                 input_enabled: !self.unlocking,
                 unlocking: self.unlocking,
                 focus,
@@ -850,6 +854,8 @@ mod tests {
                 out = pin_overlay(ui, WINDOW, &props);
             });
             output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update;
+            self.nodes = tree.map_or(Vec::new(), |t| t.nodes.into_iter().map(|n| n.1).collect());
             // The screen stores what the field reported.
             for event in &out {
                 if let PinEvent::Attempt(value) = event {
@@ -897,6 +903,30 @@ mod tests {
         );
         // A full code takes nothing more.
         assert!(bench.frame(text("6"), false).is_empty());
+    }
+
+    #[test]
+    fn a_screen_reader_gets_the_lock_and_its_error() {
+        use egui::accesskit::Live;
+        let mut bench = Bench::new();
+        bench.ctx.enable_accesskit();
+        bench.error = Some("Wrong code".into());
+        bench.frame(Vec::new(), true);
+        let title = translate(Locale::En, "pin.lockedTitle");
+        let prompt = translate(Locale::En, "pin.lockedPrompt");
+        let has = |role, name: &str| {
+            let named = |n: &&egui::accesskit::Node| {
+                n.role() == role && (n.label() == Some(name) || n.value() == Some(name))
+            };
+            let node = bench.nodes.iter().find(named);
+            node.unwrap_or_else(|| panic!("no {role:?} {name:?} in {:?}", bench.nodes))
+        };
+        assert!(has(Role::Dialog, &title).is_modal());
+        has(Role::Label, &title);
+        has(Role::Label, &prompt);
+        has(Role::PasswordInput, &prompt);
+        let error = has(Role::Alert, "Wrong code");
+        assert_eq!(error.live(), Some(Live::Assertive));
     }
 
     #[test]
