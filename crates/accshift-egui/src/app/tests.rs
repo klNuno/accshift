@@ -18,6 +18,7 @@ mod native_regressions;
 mod palette;
 mod pump;
 mod real_unreadable;
+mod saves;
 mod shortcuts;
 mod updates;
 mod zoom;
