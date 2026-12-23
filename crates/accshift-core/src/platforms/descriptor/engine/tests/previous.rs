@@ -315,7 +315,8 @@ fn a_launcher_that_does_not_start_is_told_from_a_failed_restore() {
     config_bridge::set_path_override(&ctx, "gog", &program.display().to_string()).unwrap();
 
     let error = service.restore_previous(&ctx, ANNA).unwrap_err();
-    assert!(restored_without_launcher(&error), "{error}");
+    // No value in these messages: they may name an account.
+    assert!(restored_without_launcher(&error));
     assert_eq!(live_session(&live), "anna");
     assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
@@ -511,7 +512,7 @@ fn an_account_captured_by_an_earlier_version_has_no_previous_session() {
     config_bridge::set_current_account(&ctx, "gog", ANNA).unwrap();
     assert!(!offers_previous(&service, &ctx, ANNA));
     let error = service.restore_previous(&ctx, ANNA).unwrap_err();
-    assert!(error.starts_with("No previous session"), "{error}");
+    assert!(error.starts_with("No previous session"));
     assert_eq!(count(&service.probes.launches), 0);
 
     seed_live_session(&live, b"anna");
