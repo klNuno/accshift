@@ -3,6 +3,15 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// The keys [`save_window_geometry`] writes in the config file.
+pub(crate) const WINDOW_KEYS: [&str; 5] = [
+    "window_width",
+    "window_height",
+    "window_x",
+    "window_y",
+    "window_scale",
+];
+
 /// Turn a physical-pixel measurement into the logical pixels this config
 /// stores. Same arithmetic as `dpi::PhysicalSize::to_logical`, kept here so the
 /// save-then-restore round trip is testable without a live window.

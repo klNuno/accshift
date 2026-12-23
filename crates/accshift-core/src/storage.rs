@@ -70,7 +70,7 @@ pub struct ClientStorageSnapshot {
 }
 
 enum ManifestTarget {
-    File(PathBuf),
+    Config(PathBuf),
     Dir(PathBuf, usize),
 }
 

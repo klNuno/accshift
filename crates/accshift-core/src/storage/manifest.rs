@@ -25,7 +25,7 @@ pub(super) fn build_storage_manifest_with_store_paths(
     }
     for (target_id, target) in non_store_manifest_targets(app_handle)? {
         let fingerprint = match target {
-            ManifestTarget::File(path) => fingerprint_file(&path)?,
+            ManifestTarget::Config(path) => fingerprint_config(&path)?,
             ManifestTarget::Dir(path, depth) => fingerprint_dir(&path, depth)?,
         };
         stores.insert(target_id, fingerprint);
@@ -61,11 +61,11 @@ pub(super) fn non_store_manifest_targets(
     let targets = vec![
         (
             TARGET_APP_CONFIG_PORTABLE.to_string(),
-            ManifestTarget::File(portable_config_path(app_handle)?),
+            ManifestTarget::Config(portable_config_path(app_handle)?),
         ),
         (
             TARGET_APP_CONFIG_LOCAL.to_string(),
-            ManifestTarget::File(local_config_path(app_handle)?),
+            ManifestTarget::Config(local_config_path(app_handle)?),
         ),
         (
             TARGET_CUSTOM_THEMES.to_string(),
@@ -111,6 +111,29 @@ pub(super) fn fingerprint_file(path: &Path) -> Result<String, String> {
         "file:{}:{}",
         metadata.len(),
         modified_ms(&metadata)
+    ))
+}
+
+/// What a config file says beside the window geometry, which this app saves
+/// on every move and nobody has to reload for. One that does not parse falls
+/// back to its size and time.
+pub(super) fn fingerprint_config(path: &Path) -> Result<String, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(_) => return fingerprint_file(path),
+    };
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return fingerprint_file(path);
+    };
+    if let Some(fields) = value.as_object_mut() {
+        for key in crate::config::WINDOW_KEYS {
+            fields.remove(key);
+        }
+    }
+    Ok(format!(
+        "config:{:016x}",
+        fnv1a64(value.to_string().as_bytes())
     ))
 }
 
