@@ -20,16 +20,8 @@ impl AppContext for TempCtx {
     }
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-session-test-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-riot-session-test-{tag}"))
 }
 
 fn profile(id: &str, state: &str, puuid: &str) -> RiotProfileConfig {
@@ -363,7 +355,7 @@ fn setup_backs_up_an_awaiting_capture_session_before_clearing_it() {
 // -- B4: staged snapshot write -----------------------------------------
 
 struct SnapshotFixture {
-    root: PathBuf,
+    root: crate::test_fs::TempDir,
     live: PathBuf,
     snapshot: PathBuf,
 }
@@ -409,12 +401,6 @@ impl SnapshotFixture {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect()
-    }
-}
-
-impl Drop for SnapshotFixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -583,7 +569,6 @@ fn the_setup_launch_does_not_touch_the_client_without_the_lock() {
         "the lock failure was dropped"
     );
     forget_setup_launch(&profile_id);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -620,7 +605,6 @@ fn the_setup_launch_records_success_and_failure() {
         Some(SetupLaunch::Failed("Could not remove file".into()))
     );
     forget_setup_launch(&failed_id);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -646,7 +630,6 @@ fn a_setup_cancelled_before_its_launch_ran_is_left_alone() {
 
     assert!(!ran);
     assert_eq!(setup_launch(&profile_id), None);
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -- A client that outlives the quit fails the operation ------------------
@@ -727,7 +710,6 @@ fn a_failed_setup_capture_reopens_the_client_and_leaves_the_setup_cancellable() 
         find_profile(&saved, &profile_id).map(|p| p.snapshot_state.as_str()),
         Some("setup_pending")
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -- Performance: the setup poll logs on change only -------------------
@@ -781,7 +763,7 @@ impl Drop for LiveRoot {
 }
 
 struct SwitchFixture {
-    root: PathBuf,
+    root: crate::test_fs::TempDir,
     ctx: TempCtx,
     install: PathBuf,
     settings: PathBuf,
@@ -835,12 +817,6 @@ impl SwitchFixture {
         )
         .unwrap();
         fs::read_to_string(&out).unwrap()
-    }
-}
-
-impl Drop for SwitchFixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

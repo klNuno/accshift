@@ -9,18 +9,11 @@ fn epic_checks() -> Vec<IniCheck> {
     profile.session.as_ref().unwrap().not_remembered.clone()
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "accshift-descriptor-session-{tag}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-descriptor-session-{tag}"))
 }
 
-fn with_ini(tag: &str, body: &[u8]) -> PathBuf {
+fn with_ini(tag: &str, body: &[u8]) -> crate::test_fs::TempDir {
     let dir = scratch(tag);
     fs::write(dir.join("GameUserSettings.ini"), body).unwrap();
     dir
@@ -30,14 +23,12 @@ fn with_ini(tag: &str, body: &[u8]) -> PathBuf {
 fn epic_remember_me_disabled_reads_as_not_remembered() {
     let dir = with_ini("disabled", b"[RememberMe]\r\nEnable=False\r\nData=abc\r\n");
     assert!(not_remembered_in(&dir, &epic_checks()));
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn epic_remember_me_with_empty_data_reads_as_not_remembered() {
     let dir = with_ini("empty-data", b"[RememberMe]\nEnable=True\nData=\n");
     assert!(not_remembered_in(&dir, &epic_checks()));
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -47,7 +38,6 @@ fn epic_remembered_session_reads_as_remembered() {
         b"\xEF\xBB\xBF[Launcher]\nEnable=False\n[RememberMe]\nEnable=True\nData=QUJD\n",
     );
     assert!(!not_remembered_in(&dir, &epic_checks()));
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -66,7 +56,6 @@ fn missing_or_unreadable_snapshots_mark_nothing() {
     assert!(!not_remembered_in(&dir, &checks));
     let dir = with_ini("empty", b"");
     assert!(!not_remembered_in(&dir, &checks));
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -98,7 +87,6 @@ Enable=False
         check.key = format!("	{} ", check.key);
     }
     assert!(not_remembered_in(&dir, &checks));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

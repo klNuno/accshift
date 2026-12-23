@@ -10,12 +10,8 @@ use std::path::{Path, PathBuf};
 const FROM_ID: &str = "76561197960265729";
 const TO_ID: &str = "76561197960265730";
 
-fn copy_test_root(tag: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("accshift-copygames-{}-{}", tag, std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn copy_test_root(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-copygames-{tag}"))
 }
 
 #[test]
@@ -60,7 +56,7 @@ fn check_recovery(first_write: bool) {
     assert_eq!(calls, [Vec::<String>::new()]);
 }
 
-fn login_users(tag: &str, entries: &[(&str, &str)]) -> PathBuf {
+fn login_users(tag: &str, entries: &[(&str, &str)]) -> crate::test_fs::TempDir {
     let root = copy_test_root(tag);
     fs::create_dir_all(root.join("config")).unwrap();
     let mut users = String::from("\"users\"\n{\n");
@@ -458,7 +454,6 @@ fn copy_game_settings_creates_target_when_absent() {
     assert_eq!(read_game_file(&target, "local/cfg/config.cfg"), "from-data");
     // The game folder is all the copy leaves in the account.
     assert_eq!(fs::read_dir(root.join("userdata/2")).unwrap().count(), 1);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -489,7 +484,6 @@ fn copy_game_settings_keeps_the_saves_of_the_target() {
     {
         assert_eq!(read_game_file(&target, file), "target", "{file}");
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -508,7 +502,6 @@ fn copy_game_settings_refuses_a_linked_target() {
         assert!(result.is_err(), "{} was followed", link.display());
         assert_eq!(read_game_file(&elsewhere, "config.cfg"), "elsewhere");
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
-        let _ = fs::remove_dir_all(&root);
     }
 }
 
@@ -529,7 +522,6 @@ fn copy_game_settings_works_with_a_userdata_moved_to_another_disk() {
     assert_eq!((result.copied, result.total, result.error), (1, 1, None));
     let landed = fs::read_to_string(moved.join("2/730/local/cfg/config.cfg")).unwrap();
     assert_eq!(landed, "source");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -560,7 +552,6 @@ fn copy_game_settings_replaces_a_file_the_player_made_read_only() {
     drop(blocked);
     assert!(fs::metadata(&file).unwrap().permissions().readonly());
     fs::set_permissions(&file, writable).unwrap();
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -592,7 +583,6 @@ fn copy_game_settings_tells_how_many_files_landed() {
     assert_eq!((result.copied, result.total, result.error), (3, 3, None));
     assert_eq!(read_game_file(&target, "cfg/c.cfg"), "source");
     assert_eq!(fs::read_dir(target.join("cfg")).unwrap().count(), 3);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -617,7 +607,6 @@ fn a_game_with_only_saves_has_no_settings_to_copy() {
     write_game_file(&source, "remote/cfg/hero_grid_config.json", "grid");
     assert_eq!(offered().len(), 1);
     assert_eq!(offered()[0].app_id, "730");
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -----------------------------------------------------------------------
@@ -683,7 +672,6 @@ fn forget_account_keeps_what_steam_flushed_on_exit() {
         out.contains("\"second\"\n\t\t\"MostRecent\"\t\"1\""),
         "the flushed MostRecent was reverted: {out}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -702,7 +690,6 @@ fn forget_account_does_not_stop_steam_for_an_unknown_account() {
 
     assert!(!stopped);
     assert_eq!(fs::read_to_string(&path).unwrap(), FORGET_BEFORE_EXIT);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -716,14 +703,12 @@ fn forget_account_refuses_an_elevated_steam_without_writing() {
 
     assert!(matches!(result, Err(crate::error::AppError::SteamElevated)));
     assert_eq!(fs::read_to_string(&path).unwrap(), FORGET_BEFORE_EXIT);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn copy_game_settings_rejects_non_numeric_app_id() {
     let root = copy_test_root("badid");
     assert!(copy_game_settings(&root, FROM_ID, TO_ID, "../evil").is_err());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(target_os = "linux")]
@@ -783,7 +768,6 @@ fn copy_game_settings_works_while_steam_runs() {
     result.unwrap();
     assert_eq!(fs::read(target.join("new.cfg")).unwrap(), b"new");
     assert_eq!(fs::read(target.join("old.cfg")).unwrap(), b"old");
-    let _ = fs::remove_dir_all(&root);
 }
 
 // -----------------------------------------------------------------------
@@ -813,7 +797,6 @@ fn clearing_the_browser_cache_stops_steam_first_and_relaunches_it() {
 
     assert!(!cache.exists());
     assert!(relaunched);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -830,7 +813,6 @@ fn clearing_the_browser_cache_refuses_an_elevated_steam() {
 
     assert!(matches!(result, Err(crate::error::AppError::SteamElevated)));
     assert!(cache.exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -862,7 +844,6 @@ fn library_paths_keep_an_escaped_quote_and_unescape_backslashes() {
     assert!(paths.contains(&PathBuf::from(r"E:\Steam")), "{paths:?}");
     assert!(paths.contains(&root));
     assert_eq!(paths.len(), 3, "{paths:?}");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

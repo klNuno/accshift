@@ -79,38 +79,19 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod test_support {
     use crate::context::{AppContext, AppCtx};
-    use std::collections::HashSet;
+    use crate::test_fs::TempDir;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::Arc;
 
     /// An [`AppContext`] rooted in a throwaway directory, one per test.
     ///
-    /// Tests share a process, and the log sink is process-global and keyed by
-    /// path, so two tests must never share a tag.
     pub struct TestCtx {
-        root: PathBuf,
-    }
-
-    fn created() -> &'static Mutex<HashSet<PathBuf>> {
-        static CREATED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-        CREATED.get_or_init(|| Mutex::new(HashSet::new()))
+        root: TempDir,
     }
 
     impl TestCtx {
         pub fn new(tag: &str) -> Self {
-            let root = std::env::temp_dir()
-                .join("accshift-diagnostics-tests")
-                .join(format!("{tag}-{}", std::process::id()));
-
-            // Wipe once per process: a test that builds its context twice must
-            // not lose what it already logged, but a rerun must not inherit
-            // the previous run's file either.
-            let mut created = created().lock().unwrap_or_else(|e| e.into_inner());
-            if created.insert(root.clone()) {
-                let _ = std::fs::remove_dir_all(&root);
-            }
-            let _ = std::fs::create_dir_all(&root);
-
+            let root = TempDir::new(format!("accshift-diagnostics-{tag}"));
             TestCtx { root }
         }
 
@@ -162,10 +143,7 @@ mod tests {
 
     #[test]
     fn write_atomic_replaces_an_existing_file() {
-        let dir = std::env::temp_dir()
-            .join("accshift-diagnostics-tests")
-            .join(format!("atomic-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_fs::TempDir::new("accshift-diagnostics-atomic");
         let path = dir.join("state.json");
         write_atomic(&path, b"first").expect("first write");
         write_atomic(&path, b"second").expect("second write");
@@ -183,10 +161,7 @@ mod tests {
 
     #[test]
     fn write_atomic_never_leaves_a_mixed_payload() {
-        let dir = std::env::temp_dir()
-            .join("accshift-diagnostics-tests")
-            .join(format!("atomic-race-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_fs::TempDir::new("accshift-diagnostics-atomic-race");
         let path = dir.join("state.json");
         let payloads: Vec<Vec<u8>> = (0..8)
             .map(|index| format!("payload-{index:02}-{}", "x".repeat(512)).into_bytes())

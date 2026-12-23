@@ -28,16 +28,8 @@ fn fnv1a64_known_vector() {
     assert_eq!(fnv1a64(b"a"), 0xaf63dc4c8601ec8c);
 }
 
-fn unique_test_root(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-storage-test-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn unique_test_root(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-storage-test-{tag}"))
 }
 
 #[test]
@@ -48,7 +40,6 @@ fn write_bytes_atomic_round_trip() {
     write_bytes_atomic(&path, b"hello").unwrap();
 
     assert_eq!(fs::read(&path).unwrap(), b"hello");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -74,8 +65,6 @@ fn finalize_copy_over_ignores_bak_removal_failure() {
         "a failed .bak cleanup must not fail an already-durable write: {result:?}"
     );
     assert_eq!(fs::read(&path).unwrap(), b"new content");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -92,8 +81,6 @@ fn a_successful_write_drops_a_stale_bak() {
         read_json_if_exists::<String>(&path).is_err(),
         "with the stale .bak gone, a corrupt primary must surface, not roll back"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -118,8 +105,6 @@ fn a_launcher_file_write_leaves_the_users_own_bak_alone() {
         backup_path(&root.join("store.json")),
         root.join("store.bak")
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -133,8 +118,6 @@ fn a_corrupt_primary_is_served_from_bak_without_touching_it() {
 
     assert_eq!(value.as_deref(), Some("saved"));
     assert_eq!(fs::read(&path).unwrap(), b"{ truncated");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -147,8 +130,6 @@ fn an_unreadable_primary_does_not_fall_back_to_bak() {
     fs::write(root.join("store.bak"), b"\"older\"").unwrap();
 
     assert!(read_json_if_exists::<String>(&path).is_err());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -162,8 +143,6 @@ fn migrate_file_if_missing_moves_content_and_removes_source() {
 
     assert!(!from.exists(), "legacy file should be gone after migration");
     assert_eq!(fs::read(&to).unwrap(), b"legacy data");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -178,26 +157,25 @@ fn migrate_dir_if_missing_moves_tree_and_removes_source() {
 
     assert!(!from.exists(), "legacy dir should be gone after migration");
     assert_eq!(fs::read(to.join("theme.json")).unwrap(), b"theme data");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
-struct TestCtx {
-    root: PathBuf,
+/// Over a folder a test keeps, or its own.
+struct TestCtx<R = PathBuf> {
+    root: R,
 }
 
-impl AppContext for TestCtx {
+impl<R: AsRef<Path> + Send + Sync> AppContext for TestCtx<R> {
     fn app_config_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_data_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_local_data_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_cache_dir(&self) -> Result<PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
 }
 
@@ -231,8 +209,6 @@ fn backup_and_migrate_file_does_not_cache_a_failed_migration() {
         second.is_err(),
         "a failed migration must not be cached as done: retrying must still surface the error, not silently succeed"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -268,8 +244,6 @@ fn purge_migrated_snapshot_backups_removes_only_migrated_session_copies() {
         "a platform whose live snapshots do not exist yet keeps its backup"
     );
     assert!(backups.join("x_state_config.json").exists());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -302,8 +276,6 @@ fn one_corrupt_store_is_set_aside_and_the_others_still_load() {
     // The next boot is clean.
     let (_, recovered) = load_client_storage_snapshot_reporting(&ctx).unwrap();
     assert!(recovered.is_empty());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -337,8 +309,6 @@ fn a_reset_settings_store_keeps_its_pin_lock() {
     let (_, recovered) = load_client_storage_snapshot_reporting(&ctx).unwrap();
     assert!(recovered.is_empty());
     assert_eq!(read_pin_lock(&ctx), PinLock::On(hash));
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -369,8 +339,6 @@ fn a_pin_lock_that_cannot_be_written_back_fails_the_boot() {
     let (_, recovered) = load_client_storage_snapshot_reporting(&ctx).unwrap();
     assert_eq!(recovered, [STORE_SETTINGS]);
     assert_eq!(read_pin_lock(&ctx), PinLock::On(hash));
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -390,8 +358,6 @@ fn a_reset_settings_store_without_a_pin_loads_empty() {
     assert_eq!(recovered, [STORE_SETTINGS]);
     assert!(snapshot.stores[STORE_SETTINGS].is_null());
     assert!(!settings.exists());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -408,8 +374,6 @@ fn a_corrupt_store_with_a_valid_bak_is_served_not_reset() {
     assert_eq!(snapshot.stores[STORE_FOLDERS]["saved"], true);
     assert!(recovered.is_empty());
     assert!(folders.exists(), "a read never moves a recoverable store");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -465,8 +429,6 @@ fn a_debug_build_leaves_the_release_build_data_in_place() {
     }
     assert!(snapshot.stores[STORE_SETTINGS].is_null());
     assert!(!themes.exists() && !riot.exists());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -484,17 +446,15 @@ fn a_moved_cache_store_migrates_inside_its_own_scope() {
 
     assert_eq!(fs::read(&current).unwrap(), b"{\"a\":1}");
     assert!(!old.exists());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// The two config files of a manifest.
-fn config_fingerprints(ctx: &TestCtx) -> [String; 2] {
+fn config_fingerprints(ctx: &TestCtx<crate::test_fs::TempDir>) -> [String; 2] {
     let stores = build_storage_manifest(ctx).unwrap().stores;
     [TARGET_APP_CONFIG_PORTABLE, TARGET_APP_CONFIG_LOCAL].map(|id| stores[id].clone())
 }
 
-fn move_window(ctx: &TestCtx, x: f64) {
+fn move_window(ctx: &TestCtx<crate::test_fs::TempDir>, x: f64) {
     crate::config::save_window_geometry(ctx, 1000.0 + x, 700.0, Some((x, 60.0)), Some(1.25))
         .unwrap();
 }
@@ -516,7 +476,6 @@ fn a_window_move_is_no_outside_change() {
     let saved = crate::config::load_window(&ctx).position;
     assert_eq!(saved, Some((90.0, 60.0)));
     assert_eq!(config_fingerprints(&ctx), before);
-    let _ = fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -571,5 +530,4 @@ fn an_outside_change_between_two_window_moves_still_shows() {
     // A file nobody can parse is a change too.
     fs::write(&path, "{ not json").unwrap();
     assert_ne!(config_fingerprints(&ctx)[1], after[1]);
-    let _ = fs::remove_dir_all(&ctx.root);
 }

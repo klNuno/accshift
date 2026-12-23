@@ -1,15 +1,7 @@
 use super::*;
 
-fn scratch_dir(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-snapshot-crypto-test-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch_dir(tag: &str) -> crate::test_fs::TempDir {
+    crate::test_fs::TempDir::new(format!("accshift-snapshot-crypto-test-{tag}"))
 }
 
 /// What `path` decrypts to, or `None` when it is missing or its secret is gone.
@@ -49,7 +41,6 @@ fn a_duplicated_snapshot_outlives_the_one_it_was_copied_from() {
     );
     assert!(second.join("empty").is_dir());
     assert!(!second.join("missing").exists());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -82,7 +73,6 @@ fn a_failed_directory_capture_keeps_the_previous_capture_whole() {
     // The half capture is gone, with the secrets it created.
     assert!(!capture_sibling(&dest, CAPTURE_TMP_SUFFIX).exists());
     assert_eq!(crate::secrets::backend::entry_count(), entries);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -113,7 +103,6 @@ fn a_directory_recapture_replaces_the_tree_and_frees_the_old_secrets() {
     replace_encrypted_dir(&live, &dest, DirCopyOptions::default()).unwrap();
     assert!(!dest.exists());
     assert_eq!(crate::secrets::backend::entry_count(), before);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -134,7 +123,6 @@ fn a_swap_interrupted_between_its_renames_is_recovered() {
         decrypted(&dest.join("a.dat")).as_deref(),
         Some(&b"alpha"[..])
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 // Regression: the capture went on without the one set aside, then dropped it.
@@ -166,7 +154,6 @@ fn a_capture_waits_until_the_one_set_aside_is_back() {
         decrypted(&dest.join("a.dat")).as_deref(),
         Some(&b"alpha"[..])
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -187,7 +174,6 @@ fn decrypted_copy_passes_legacy_plaintext_through() {
     decrypted_copy_file(&source, &dest).unwrap();
 
     assert_eq!(fs::read(&dest).unwrap().as_slice(), body);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -206,7 +192,6 @@ fn a_failed_restore_write_leaves_the_live_file_whole() {
     assert!(decrypted_copy_file(&source, &live).is_err());
 
     assert_eq!(fs::read(&live).unwrap(), b"current session");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -221,7 +206,6 @@ fn a_failed_snapshot_write_keeps_the_previous_one_and_frees_its_secret() {
 
     assert_eq!(decrypted(&dest).as_deref(), Some(&b"first session"[..]));
     assert_eq!(crate::secrets::backend::entry_count(), entries);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -230,7 +214,6 @@ fn read_decrypted_bytes_passes_legacy_plaintext_through() {
     let source = dir.join("value.txt");
     fs::write(&source, b"plain-value").unwrap();
     assert_eq!(read_decrypted_bytes(&source).unwrap(), b"plain-value");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -263,7 +246,6 @@ fn dir_copy_recurses_and_skips_ignored_names_case_insensitively() {
     );
     assert!(!dest.join("LockFile").exists());
     assert!(!dest.join("nested").join("lockfile").exists());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -278,7 +260,6 @@ fn upgrade_skips_files_that_already_carry_the_header() {
 
     assert!(!upgrade_legacy_plaintext_file(&path).unwrap());
     assert_eq!(fs::read(&path).unwrap(), body);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -299,7 +280,6 @@ fn upgrade_dir_reports_nothing_on_a_clean_store() {
     assert_eq!(stats, LegacyUpgradeStats::default());
     assert!(!stats.touched_anything());
     assert!(failures.is_empty(), "{failures:?}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -313,7 +293,6 @@ fn upgrade_dir_missing_directory_is_silent() {
     });
     assert_eq!(stats, LegacyUpgradeStats::default());
     assert!(reports.is_empty(), "{reports:?}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -330,7 +309,6 @@ fn upgrade_dir_skips_its_own_leftover_temp_files() {
     assert_eq!(stats, LegacyUpgradeStats::default());
     assert!(reports.is_empty(), "{reports:?}");
     assert_eq!(fs::read(&staged).unwrap(), b"plaintext-looking leftover");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -362,5 +340,4 @@ fn dir_copy_missing_source_is_noop() {
     let dest = dir.join("dst");
     decrypted_copy_dir(&dir.join("nope"), &dest, DirCopyOptions::default()).unwrap();
     assert!(!dest.exists());
-    let _ = fs::remove_dir_all(&dir);
 }

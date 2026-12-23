@@ -488,16 +488,8 @@ mod tests {
         }
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "accshift-secrets-{}-{}-{:?}",
-            tag,
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
+    fn scratch(tag: &str) -> crate::test_fs::TempDir {
+        crate::test_fs::TempDir::new(format!("accshift-secrets-{tag}"))
     }
 
     /// Captures one file into the platform's snapshot directory the way the
@@ -524,7 +516,6 @@ mod tests {
 
         let index = read_index(&storage::secrets_index_path(&ctx).unwrap());
         assert_eq!(index, vec![id]);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -565,7 +556,6 @@ mod tests {
             read_index(&storage::secrets_index_path(&ctx).unwrap()),
             vec![kept]
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -582,7 +572,6 @@ mod tests {
 
         assert_eq!(stats, GcStats::default());
         assert_eq!(backend::entry_count(), 2);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -615,7 +604,6 @@ mod tests {
         assert!(still_readable, "GC deleted a capture still being written");
         // Skipping a busy store must preserve candidates for a later attempt.
         assert_eq!(gc(&ctx, &mut |_, _| {}).freed, 1);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -639,7 +627,6 @@ mod tests {
             decrypt_bytes(data.strip_prefix(ENCRYPTED_HEADER).unwrap()).unwrap(),
             b"custom platform session"
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -667,7 +654,6 @@ mod tests {
             messages,
             vec!["Could not read the snapshot store, skipped the keyring sweep"]
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -683,6 +669,5 @@ mod tests {
             read_index(&path),
             vec!["0f9d4a2b-1c3e-4d5f-8a7b-6c5d4e3f2a1b"]
         );
-        let _ = fs::remove_dir_all(&root);
     }
 }

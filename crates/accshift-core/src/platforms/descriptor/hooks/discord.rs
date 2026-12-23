@@ -344,11 +344,8 @@ mod tests {
 
     const UID: &str = "123456789012345678";
 
-    fn scratch_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("accshift-discord-hook-{tag}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch_dir(tag: &str) -> crate::test_fs::TempDir {
+        crate::test_fs::TempDir::new(format!("accshift-discord-hook-{tag}"))
     }
 
     #[test]
@@ -443,7 +440,6 @@ mod tests {
         let identity = scan_identity_in_dir(&dir).unwrap();
         assert_eq!(identity.id, UID);
         assert_eq!(identity.display_name.as_deref(), Some("cooluser"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -452,7 +448,6 @@ mod tests {
         assert_eq!(scan_identity_in_dir(&dir), None);
         fs::write(dir.join("MANIFEST-000001"), b"not scanned").unwrap();
         assert_eq!(scan_identity_in_dir(&dir), None);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -461,13 +456,18 @@ mod tests {
         let log = dir.join("000003.log");
         fs::write(&log, b"no identity here").unwrap();
         assert_eq!(scan_identity_in_dir(&dir), None);
-        assert!(fruitless_scans().lock().unwrap().contains_key(&dir));
+        assert!(fruitless_scans()
+            .lock()
+            .unwrap()
+            .contains_key(dir.as_path()));
 
         fs::write(&log, fake_log_bytes(UID, Some("later"))).unwrap();
         let identity = scan_identity_in_dir(&dir).unwrap();
         assert_eq!(identity.id, UID);
-        assert!(!fruitless_scans().lock().unwrap().contains_key(&dir));
-        let _ = fs::remove_dir_all(&dir);
+        assert!(!fruitless_scans()
+            .lock()
+            .unwrap()
+            .contains_key(dir.as_path()));
     }
 
     #[test]
@@ -482,7 +482,6 @@ mod tests {
         let identity = scan_identity_in_dir(&dir).unwrap();
         assert_eq!(identity.id, UID);
         assert_eq!(identity.display_name.as_deref(), Some("fresh"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -493,7 +492,6 @@ mod tests {
         let identity = LEVELDB.identity(&ctx).unwrap();
         assert_eq!(identity.id, UID);
         assert_eq!(identity.display_name.as_deref(), Some("named"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

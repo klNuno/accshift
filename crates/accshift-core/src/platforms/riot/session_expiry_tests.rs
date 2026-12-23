@@ -127,10 +127,7 @@ fn profile(id: &str, state: &str) -> RiotProfileConfig {
 
 #[test]
 fn snapshots_on_disk_mark_only_ready_expired_profiles() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-expiry-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let root = crate::test_fs::TempDir::new("accshift-riot-expiry");
     let write = |id: &str, body: &str| {
         let dir = root.join(id);
         fs::create_dir_all(&dir).unwrap();
@@ -178,7 +175,6 @@ fn snapshots_on_disk_mark_only_ready_expired_profiles() {
         expired_profile_ids_in(&profiles, &root, now),
         vec!["old".to_string()]
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 // ------------------------------------------------------------ after the fact
@@ -288,13 +284,7 @@ fn only_the_target_account_signing_in_lifts_its_mark() {
     use crate::platforms::session_marks::{
         mark_after_switch, supersede_watch, SessionState, WatchStep, WatchVerdict,
     };
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-watch-identity-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-riot-watch-identity");
     let app = MarksCtx(root.clone());
     let mut target = profile("r1", "ready");
     target.account_puuid = "PUUID-A".into();
@@ -344,5 +334,4 @@ fn only_the_target_account_signing_in_lifts_its_mark() {
     // A itself signs in: the mark is lifted.
     assert_eq!(run(&app, Some(live("puuid-a"))), WatchVerdict::SignedIn);
     assert!(!marked(&app));
-    let _ = fs::remove_dir_all(&root);
 }

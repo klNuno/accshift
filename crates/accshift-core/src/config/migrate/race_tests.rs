@@ -28,7 +28,7 @@ fn a_write_racing_the_migration_is_kept() {
     let _guard = config_io_test_mutex()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let root = std::env::temp_dir().join(format!("accshift-migrate-race-{}", std::process::id()));
+    let root = crate::test_fs::TempDir::new("accshift-migrate-race");
     for round in 0..60u64 {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -63,5 +63,4 @@ fn a_write_racing_the_migration_is_kept() {
         assert_eq!(cfg.riot.profiles.len(), 1, "round {round}");
         assert_eq!(cfg.window_width, Some(1180.0), "round {round}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }

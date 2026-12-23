@@ -183,8 +183,8 @@ mod tests {
     use std::path::PathBuf;
 
     /// A Steam folder with one game in a second library.
-    fn steam(tag: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("accshift-{tag}-{}", std::process::id()));
+    fn steam(tag: &str) -> (crate::test_fs::TempDir, PathBuf) {
+        let root = crate::test_fs::TempDir::new(format!("accshift-{tag}"));
         let library = root.join("Games");
         let steamapps = library.join("steamapps");
         std::fs::create_dir_all(root.join("steamapps")).unwrap();
@@ -222,7 +222,6 @@ mod tests {
                 Some("Counter-Strike 2"),
             );
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -234,7 +233,6 @@ mod tests {
         assert_eq!(name(live_game(&root, 730, &[])), None);
         // An app with no manifest: nothing can tell whether it still runs.
         assert_eq!(name(live_game(&root, 570, &[&game.join("cs2.exe")])), None);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -296,7 +294,6 @@ mod tests {
                 "installdir {folder}"
             );
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     const STAY: &str = "accshift-stay-up";
@@ -407,7 +404,6 @@ mod tests {
         assert!(neighbour.is_up(), "another program was ended");
 
         drop((game, neighbour));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     // A game killed at once loses what it saves on the way out.
@@ -426,6 +422,5 @@ mod tests {
         // Its save outlasts the wait for a killed one.
         os::end_own_processes(|exe| live.owns(exe), GAME_CLOSE_WAIT_MS, 100);
         assert_eq!(game.0.wait().unwrap().code(), Some(SAVED));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

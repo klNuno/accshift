@@ -222,13 +222,7 @@ fn small_token_file_is_ready_despite_being_under_old_size_threshold() {
 
 #[test]
 fn riot_path_override_must_name_riot_client_services() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-path-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-riot-path");
     let client = root.join("RiotClientServices.exe");
     let other = root.join("LeagueClient.exe");
     std::fs::write(&client, b"stub").unwrap();
@@ -239,7 +233,6 @@ fn riot_path_override_must_name_riot_client_services() {
     assert!(validate_riot_client_path(&other).is_err());
     assert!(validate_riot_client_path(&root.join("missing.exe")).is_err());
     assert!(validate_riot_client_path(&client).is_ok());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // -- PSL settings file (Riot Client 137+) ------------------------------
@@ -331,13 +324,7 @@ fn device_block_is_the_rso_authenticator_section_only() {
 
 #[test]
 fn setup_reset_keeps_the_device_cookie_and_drops_the_login() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-reset-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new("accshift-riot-reset");
     let file = root.join("RiotGamesPrivateSettings.yaml");
 
     std::fs::write(&file, PSL_SETTINGS).unwrap();
@@ -351,7 +338,6 @@ fn setup_reset_keeps_the_device_cookie_and_drops_the_login() {
 
     // Already gone is fine.
     reset_riot_settings_file(&file).unwrap();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -452,12 +438,7 @@ fn macos_riot_data_metadata_and_snapshot_paths_match_expected_layout() {
 
 #[test]
 fn macos_riot_install_detection_and_override_validation() {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-riot-macos-paths-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::test_fs::TempDir::new("accshift-riot-macos-paths");
     let shared = root.join("Shared");
     let bundle = shared.join("Riot Games").join("Riot Client.app");
     let macos_bin_dir = bundle.join("Contents").join("MacOS");
@@ -512,6 +493,4 @@ fn macos_riot_install_detection_and_override_validation() {
     assert!(super::validate_macos_riot_client_path(&empty_bundle).is_err());
     assert!(super::validate_macos_riot_client_path(&root).is_err());
     assert!(super::validate_macos_riot_client_path(&other_file).is_err());
-
-    let _ = std::fs::remove_dir_all(&root);
 }

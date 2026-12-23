@@ -142,12 +142,8 @@ mod tests {
 
     const BASE_CONFIG: &str = "\"UserLocalConfigStore\"\n{\n\t\"news\"\n\t{\n\t\t\"NotifyAvailableGames\"\t\t\"1\"\n\t}\n\t\"friends\"\n\t{\n\t\t\"DoNotDisturb\"\t\t\"0\"\n\t}\n\t\"Software\"\n\t{\n\t}\n}\n";
 
-    fn bulk_edit_test_root(tag: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("accshift-bulkedit-{}-{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
+    fn bulk_edit_test_root(tag: &str) -> crate::test_fs::TempDir {
+        crate::test_fs::TempDir::new(format!("accshift-bulkedit-{tag}"))
     }
 
     fn write_localconfig(steam_path: &Path, steam_id: &str, content: &str) -> PathBuf {
@@ -182,8 +178,6 @@ mod tests {
         let updated = fs::read_to_string(&config_path).unwrap();
         assert!(updated.contains("\"NotifyAvailableGames\"\t\t\"0\""));
         assert!(updated.contains("\"DoNotDisturb\"\t\t\"1\""));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -220,8 +214,6 @@ mod tests {
         assert!(updated.contains("\"LaunchOptions\"\t\t\"-console\""));
         assert!(!updated.contains("not_numeric"));
         assert!(!updated.contains("-should-be-skipped"));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -239,8 +231,6 @@ mod tests {
         let err = apply_for_account(&root, TEST_STEAM_ID, &request)
             .expect_err("missing localconfig.vdf must be an error");
         assert!(matches!(err, AppError::FileRead(_)));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -260,7 +250,5 @@ mod tests {
         assert_eq!(result.succeeded, 1);
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].steam_id, MISSING_STEAM_ID);
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

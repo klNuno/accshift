@@ -1,34 +1,28 @@
 use super::*;
 use std::sync::Arc;
 
-struct TempCtx {
-    root: std::path::PathBuf,
+/// Over a folder of its own, or another context's.
+struct TempCtx<R = crate::test_fs::TempDir> {
+    root: R,
 }
 
-impl AppContext for TempCtx {
+impl<R: AsRef<std::path::Path> + Send + Sync> AppContext for TempCtx<R> {
     fn app_config_dir(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_data_dir(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_local_data_dir(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
     fn app_cache_dir(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.root.clone())
+        Ok(self.root.as_ref().to_path_buf())
     }
 }
 
 fn tmp_ctx(tag: &str) -> Arc<TempCtx> {
-    let root = std::env::temp_dir().join(format!(
-        "accshift-session-marks-{}-{}-{:?}",
-        tag,
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_fs::TempDir::new(format!("accshift-session-marks-{tag}"));
     Arc::new(TempCtx { root })
 }
 
@@ -84,7 +78,6 @@ fn a_1_0_5_config_loads_unchanged_with_no_marks() {
     assert!(!portable_text.contains("session_marks"));
     assert!(!local_text.contains("session_marks"));
     assert!(platform_marks_from(&config::load_config(ctx.as_ref()), "riot").is_empty());
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 fn platform_marks_from(cfg: &AppConfig, platform: &str) -> Vec<SessionMarkInfo> {
@@ -126,7 +119,6 @@ fn a_mark_lives_in_the_local_file_and_survives_a_reload() {
 
     clear_mark(ctx.as_ref(), "riot", "r1").unwrap();
     assert!(config::load_config(ctx.as_ref()).session_marks.is_empty());
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -147,7 +139,6 @@ fn a_damaged_marks_block_reads_as_no_marks_and_keeps_the_config() {
     assert!(cfg.session_marks.is_empty());
     assert_eq!(cfg.window_width, Some(900.0));
     assert_eq!(cfg.riot.profiles.len(), 1);
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
@@ -243,7 +234,6 @@ fn a_verdict_marks_clears_or_leaves_the_store() {
     assert!(!config::load_config(ctx.as_ref()).session_marks.is_empty());
     apply_verdict(ctx.as_ref(), "steam", "7656", WatchVerdict::SignedIn).unwrap();
     assert!(config::load_config(ctx.as_ref()).session_marks.is_empty());
-    let _ = std::fs::remove_dir_all(&ctx.root);
 }
 
 #[test]
