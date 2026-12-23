@@ -398,6 +398,8 @@ fn an_add_that_cannot_clear_the_session_keeps_the_doubt() {
     assert!(added.is_err());
     assert!(machine.service.live_in_doubt(&machine.ctx));
 
+    // Started again, the launcher names the account over what is left of it.
+    machine.sign_in(incoming, "next", Some(machine.launcher.files.len()));
     machine.service.switch(&machine.ctx, outgoing).unwrap();
     assert!(machine.capture_is(incoming, "good"));
 }

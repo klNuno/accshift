@@ -58,6 +58,119 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The log platform, with every file cleared by an add.
+fn clearing_log_service(live: &Path) -> DescriptorService {
+    let mut json: Value = serde_json::from_str(&log_fixture(live)).unwrap();
+    for os in json["os"].as_object_mut().unwrap().values_mut() {
+        for file in os["state"]["files"].as_array_mut().unwrap() {
+            file["clearOnSetup"] = true.into();
+        }
+    }
+    DescriptorService::new(
+        Descriptor::parse("test", &json.to_string()).unwrap(),
+        DescriptorOrigin::Embedded,
+    )
+}
+
+/// Writes one of the two files its settings may be.
+fn write_settings(live: &Path, folder: &str) -> PathBuf {
+    let path = live.join("Config").join(folder).join("settings.ini");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, folder).unwrap();
+    path
+}
+
+// Regression: the list was read again once its first file was gone, and the
+// next one, which no capture holds, was deleted too.
+#[test]
+fn an_add_leaves_the_next_file_of_a_list() {
+    let _config = config_guard();
+    let root = scratch("next-of-a-list");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = clearing_log_service(&live);
+    let captured = write_settings(&live, "Windows");
+    let next = write_settings(&live, "WindowsEditor");
+    fs::write(live.join("user.dat"), b"account-one").unwrap();
+
+    service.begin_steps(&ctx, &mut false).unwrap();
+    assert!(!live.join("user.dat").exists());
+    assert!(!captured.exists());
+    assert_eq!(fs::read(&next).unwrap(), b"WindowsEditor");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The first account signed in and named by the log, the second captured.
+/// `add` clears the session, then the launcher writes its own signed out one.
+fn switch_after_an_add(tag: &str, add: impl FnOnce(&DescriptorService, &TempCtx, &Path)) {
+    let _config = config_guard();
+    let root = scratch(tag);
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = clearing_log_service(&live);
+    let user = live.join("user.dat");
+    write_settings(&live, "Windows");
+    fs::write(&user, b"account-two").unwrap();
+    service.save_snapshot(&ctx, UUID_TWO).unwrap();
+    fs::write(&user, b"account-one").unwrap();
+    write_log(&live, UUID_ONE, Duration::ZERO);
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_ONE));
+
+    add(&service, &ctx, &live);
+    assert!(!user.exists());
+    fs::write(&user, b"signed-out!").unwrap();
+    append_log(&live, "UbisoftConnect.cpp - launcher starting");
+    assert_eq!(service.current_account_id(&ctx), None);
+
+    service.switch(&ctx, UUID_TWO).unwrap();
+    let stored = service.snapshot_root(&ctx, UUID_ONE).unwrap();
+    assert_eq!(
+        read_decrypted_bytes(&stored.join("user.dat")).unwrap(),
+        b"account-one"
+    );
+    assert_eq!(fs::read(&user).unwrap(), b"account-two");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// Regression: the log went on naming the account, and the next switch stored
+// the signed out session over its good capture.
+#[test]
+fn an_add_nobody_finished_replaces_no_good_capture() {
+    switch_after_an_add("log-abandoned-add", |service, ctx, _| {
+        service.begin_steps(ctx, &mut false).unwrap();
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn an_add_that_failed_replaces_no_good_capture() {
+    switch_after_an_add("log-failed-add", |service, ctx, live| {
+        let held = hold(&live.join("Config").join("Windows").join("settings.ini"));
+        let added = service.begin_steps(ctx, &mut false);
+        drop(held);
+        assert!(added.is_err());
+        assert!(service.jobs.is_empty());
+    });
+}
+
+#[test]
+fn an_add_that_cannot_record_who_is_in_clears_nothing_and_leaves_no_job() {
+    let _config = config_guard();
+    let root = scratch("unrecorded-add");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = service(&live);
+    seed_live_session(&live, b"account-one");
+    let config = crate::storage::portable_config_path(&ctx).unwrap();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, b"{ half a file").unwrap();
+
+    assert!(service.begin_steps(&ctx, &mut false).is_err());
+    assert!(service.jobs.is_empty(), "a pending add was left behind");
+    assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-one");
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// The fixture with one cache that is a file and one that is a folder.
 fn service_with_caches(live: &Path) -> DescriptorService {
     let base = live.display().to_string().replace('\\', "/");
