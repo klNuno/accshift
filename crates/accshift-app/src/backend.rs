@@ -244,7 +244,9 @@ pub trait Backend: Send + Sync {
     // ---------------------------------------------------------------- Riot, Roblox
 
     fn riot_capture_profile(&self, profile_id: &str) -> BackendResult<()>;
-    fn riot_open_client(&self) -> BackendResult<()>;
+    /// Opens the client to sign in to the profile. Another account in place
+    /// is saved and signed out first, and the profile becomes current.
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()>;
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()>;
     /// Riot profile ids whose saved session is past its restore window,
     /// read offline from the snapshots. Unreadable ones are left out.

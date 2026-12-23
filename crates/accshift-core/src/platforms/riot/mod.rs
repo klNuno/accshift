@@ -58,9 +58,9 @@ pub use self::rollback::{sweep_rollback_dirs, RollbackSweepStats};
 pub use self::session::{expired_profile_ids, session_health, SessionHealth};
 pub use self::setup::{
     begin_profile_setup, cancel_profile_setup, capture_profile, get_profile_setup_status,
-    open_client_for_reconnect, reconnect_profile,
+    reconnect_profile,
 };
-pub use self::switch::switch_profile;
+pub use self::switch::{open_client_for_reconnect, switch_profile};
 
 const RIOT_CLIENT_PROCESS_NAMES: &[&str] = &[
     "RiotClientServices.exe",

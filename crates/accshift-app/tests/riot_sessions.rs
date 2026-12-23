@@ -127,7 +127,7 @@ fn reconnect_targets_only_the_expired_profile() {
     use accshift_app::actions::dialogs::{AppDialogs, AppMenuCommand, DialogContext};
     use accshift_app::actions::AppEffect;
     use accshift_app::folders::ItemRef;
-    use accshift_app::menu::{MenuActionBody, PlatformTask, TaskEffect};
+    use accshift_app::menu::{MenuActionBody, MenuCommand, PlatformTask, TaskEffect};
     use accshift_app::personas::{PersonaAssignment, PersonaInput};
     use accshift_app::shortcuts::AccountShortcut;
 
@@ -195,13 +195,29 @@ fn reconnect_targets_only_the_expired_profile() {
         current_folder_id: Some(&folder.id),
     };
     let open = dialogs.activate(&AppMenuCommand::Platform(command.clone()), &mut ctx);
-    assert_eq!(
-        open,
-        vec![AppEffect::RunPlatformTask(PlatformTask::RiotOpenClient)]
+    let MenuCommand::Task(open_client) = command else {
+        panic!("Reconnect opens the client first")
+    };
+    let PlatformTask::RiotOpenClient { confirm, .. } = open_client else {
+        panic!("Reconnect opens the client first")
+    };
+    assert!(
+        dialogs.confirm_dialog().is_none(),
+        "the dialog asks to sign in before the client is open"
     );
-    let launched = adapter.run_task(&PlatformTask::RiotOpenClient, backend.as_ref(), &settings);
-    assert!(launched.effects.is_empty());
-    assert_eq!(backend.calls("riot_open_client").len(), 1);
+    assert_eq!(open, vec![AppEffect::RunPlatformTask(open_client.clone())]);
+    let launched = adapter.run_task(open_client, backend.as_ref(), &settings);
+    // The profile is current now: the list says so, then the dialog asks to
+    // sign in.
+    assert_eq!(
+        launched.effects,
+        vec![
+            TaskEffect::RefreshAccounts,
+            TaskEffect::OpenConfirm(confirm.clone())
+        ]
+    );
+    assert!(dialogs.open_task_confirm(confirm).is_empty());
+    assert_eq!(backend.calls("riot_open_client"), [EXPIRED]);
     assert!(backend.calls("riot_reconnect_profile").is_empty());
     let confirmed = dialogs.confirm_current(&mut ctx);
     let [AppEffect::RunPlatformTask(task)] = confirmed.as_slice() else {

@@ -84,6 +84,9 @@ pub const NO_ACCOUNTS_HINT_KEY: &str = "roblox.noAccountsHint";
 
 /// The dedicated toast for a failed switch, `None` for the generic one.
 pub fn switch_error_toast(message: &str) -> Option<Text> {
+    if message == accshift_core::platforms::ROBLOX_LIVE_SESSION_UNCHECKED {
+        return Some(Text::key("roblox.liveSessionUnchecked"));
+    }
     is_session_expired_error(message).then(|| Text::key("roblox.sessionExpiredSwitchError"))
 }
 
