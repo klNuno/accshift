@@ -85,6 +85,7 @@ pub struct WorkspaceInput<'a> {
     /// bottom for its bar.
     pub bulk_edit: bool,
     pub is_mac: bool,
+    /// The frame's clock, in seconds.
     pub now: f64,
 }
 

@@ -28,8 +28,8 @@ impl BackendError {
         self.message.starts_with("pin_locked:")
     }
 
-    /// True when an operation (a switch, here or in the CLI) kept the
-    /// cross-process lock longer than the call could wait.
+    /// True when another operation (a switch, here or in the CLI) holds the
+    /// lock: the call gave up at once or after its wait.
     pub fn is_lock_contended(&self) -> bool {
         use accshift_core::lock::LockError::{Busy, Contended};
         [Busy, Contended]
