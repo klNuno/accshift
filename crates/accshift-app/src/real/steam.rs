@@ -9,7 +9,9 @@ use crate::types::{
 };
 use accshift_core::error::PlatformError;
 use accshift_core::platforms::ids;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::platforms::steam::{self, cs2_bridge};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Backs `Backend::steam_set_api_key`. Encrypts the key into the
@@ -86,6 +88,7 @@ pub(super) fn switch_and_launch_game(
     run_as_admin: bool,
     launch_options: &str,
     shutdown_mode: &str,
+    close_game: &CloseGame,
 ) -> BackendResult<()> {
     Ok(locked(&backend.ctx, |c| {
         backend.pin.ensure_unlocked(&*c)?;
@@ -96,6 +99,7 @@ pub(super) fn switch_and_launch_game(
             run_as_admin,
             launch_options.to_string(),
             shutdown_mode.to_string(),
+            close_game.clone(),
         )
     })
     .inspect_err(|error| backend.note_failure("steam", "switch", error))?)
@@ -205,8 +209,10 @@ pub(super) fn open_userdata(backend: &RealBackend, steam_id: &str) -> BackendRes
 
 /// Backs `Backend::steam_clear_browser_cache`: stops Steam, then
 /// deletes its browser cache, under the operation lock.
-pub(super) fn clear_browser_cache(backend: &RealBackend) -> BackendResult<()> {
-    Ok(locked(&backend.ctx, steam::clear_integrated_browser_cache)?)
+pub(super) fn clear_browser_cache(backend: &RealBackend, params: &Value) -> BackendResult<()> {
+    Ok(locked(&backend.ctx, |c| {
+        steam::clear_integrated_browser_cache(c, params.clone())
+    })?)
 }
 
 /// Backs `Backend::steam_bulk_edit`, failures recorded as

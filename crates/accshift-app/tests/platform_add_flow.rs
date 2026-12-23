@@ -20,6 +20,7 @@ use accshift_app::storage::ClientStorage;
 use accshift_app::stores::{ClientStores, StoreContext};
 use accshift_app::text::Text;
 use accshift_app::time::Clock;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -109,7 +110,7 @@ impl Rig {
         let settings = sanitize_settings(&json!({}), &StoreContext::shipped());
         let adapter = self.registry.adapter(platform_id).expect("adapter");
         let started = adapter
-            .add_account(self.backend.as_ref(), &settings)
+            .add_account(self.backend.as_ref(), &settings, &CloseGame::NO)
             .expect("setup begins")
             .setup_status
             .expect("a setup status");

@@ -11,6 +11,7 @@ use crate::platforms::{PlatformAdapter, PlatformRegistry, RuntimeOs};
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
 use crate::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -40,12 +41,26 @@ pub struct PersonaSwitchResult {
     pub failed: Vec<PersonaSwitchFailure>,
 }
 
+impl PersonaSwitchResult {
+    /// The game that held Steam back, taken out of the failures.
+    pub fn take_running_game(&mut self) -> Option<String> {
+        let name = |failure: &PersonaSwitchFailure| {
+            let name = accshift_core::platforms::steam::running_game_name(&failure.error);
+            name.map(str::to_string)
+        };
+        let index = self.failed.iter().position(|f| name(f).is_some())?;
+        name(&self.failed.remove(index))
+    }
+}
+
 /// One assignment with its adapter, resolved on the UI thread.
 #[derive(Clone)]
 pub struct SwitchStep {
     pub platform_id: String,
     pub account_id: String,
     pub adapter: Option<Arc<PlatformAdapter>>,
+    /// The user agreed to close the running Steam game.
+    pub close_game: CloseGame,
 }
 
 /// The steps of a persona, in assignment order. A platform this launch did
@@ -59,6 +74,7 @@ pub fn switch_steps(registry: &PlatformRegistry, persona: &Persona) -> Vec<Switc
             platform_id: assignment.platform_id.clone(),
             account_id: assignment.account_id.clone(),
             adapter: registry.adapter(&assignment.platform_id),
+            close_game: CloseGame::NO,
         })
         .collect()
 }
@@ -139,7 +155,7 @@ fn switch_one(
             )
         })?;
     adapter
-        .switch_account(backend, account, settings)
+        .switch_account(backend, account, settings, &step.close_game)
         .map_err(failure)
 }
 
@@ -229,11 +245,40 @@ impl PersonaController {
         persona: Persona,
         account_switching: bool,
     ) -> bool {
-        if self.switching.is_some() || account_switching {
+        !account_switching && self.start(jobs, registry, os, settings, persona, CloseGame::NO)
+    }
+
+    /// [`Self::start_switch`] for the Steam step of a persona, once the user
+    /// agreed to close the running game.
+    pub fn start_closing_game(
+        &mut self,
+        jobs: &Jobs,
+        registry: &PlatformRegistry,
+        os: RuntimeOs,
+        settings: &AppSettings,
+        persona: Persona,
+        close_game: CloseGame,
+    ) -> bool {
+        self.start(jobs, registry, os, settings, persona, close_game)
+    }
+
+    fn start(
+        &mut self,
+        jobs: &Jobs,
+        registry: &PlatformRegistry,
+        os: RuntimeOs,
+        settings: &AppSettings,
+        persona: Persona,
+        close_game: CloseGame,
+    ) -> bool {
+        if self.switching.is_some() {
             return false;
         }
         let persona = PersonaPlan::new(registry, os, settings, persona).persona;
-        let steps = switch_steps(registry, &persona);
+        let mut steps = switch_steps(registry, &persona);
+        for step in &mut steps {
+            step.close_game.clone_from(&close_game);
+        }
         if steps.is_empty() {
             return false;
         }

@@ -5,6 +5,7 @@ use super::scenario::{arg_str, arg_strings, cs2_settings_from_fixture};
 use super::MockBackend;
 use crate::error::{BackendError, BackendResult};
 use accshift_core::pin::{verify_pin_code, PinVerdict, PIN_LOCKED_MESSAGE};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
@@ -29,6 +30,38 @@ fn holds(args: &Value, want: &Value) -> bool {
 }
 
 impl MockBackend {
+    /// The running game refuses what closes Steam, until a call says to close
+    /// it. A locked switch never gets that far.
+    fn refuse_running_game(&self, command: &str, args: &Value) -> BackendResult<()> {
+        if matches!(
+            command,
+            "platform_switch_account" | "steam_switch_account_and_launch_game"
+        ) {
+            self.pin_gate()?;
+        }
+        let options = match command {
+            "platform_switch_account" | "platform_begin_setup" if args["platformId"] == "steam" => {
+                &args["params"]
+            }
+            "platform_forget_account" if args["platformId"] == "steam" => args,
+            "steam_switch_account_and_launch_game" => args,
+            "steam_clear_browser_cache" => &args["params"],
+            "steam_bulk_edit" => &args["request"],
+            _ => return Ok(()),
+        };
+        let mut state = self.lock();
+        let close_game: CloseGame =
+            serde_json::from_value(options["closeGame"].clone()).unwrap_or_default();
+        state.steam_game.take_if(|game| close_game.allows(game));
+        match &state.steam_game {
+            Some(game) => Err(accshift_core::error::PlatformError::from(
+                accshift_core::error::AppError::SteamGameRunning(game.clone()),
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
     /// Runs `command`: a scripted failure wins, then the latency and the
     /// handler of a mocked command; an unmocked guarded command is refused.
     pub(super) fn call<T: DeserializeOwned>(&self, command: &str, args: Value) -> BackendResult<T> {
@@ -52,6 +85,7 @@ impl MockBackend {
         if let Some(message) = failure {
             return Err(BackendError::new(message));
         }
+        self.refuse_running_game(command, &args)?;
         let cs2 = self.lock().cs2.is_some()
             && matches!(
                 command,
@@ -267,15 +301,18 @@ impl MockBackend {
             .unwrap_or(Value::Null)
     }
 
+    fn pin_gate(&self) -> Result<(), BackendError> {
+        let state = self.lock();
+        if !state.pin_unlocked && !state.pin_hash.is_empty() {
+            return Err(BackendError::new(PIN_LOCKED_MESSAGE));
+        }
+        Ok(())
+    }
+
     /// The switch: PIN gate, the scenario's delay, then the new current
     /// account.
     fn switch(&self, platform: &str, account_id: Option<String>) -> Result<(), BackendError> {
-        {
-            let state = self.lock();
-            if !state.pin_unlocked && !state.pin_hash.is_empty() {
-                return Err(BackendError::new(PIN_LOCKED_MESSAGE));
-            }
-        }
+        self.pin_gate()?;
         std::thread::sleep(Duration::from_millis(self.spec.switch_delay_ms));
         if let Some(account_id) = account_id {
             if matches!(platform, "steam" | "riot" | "roblox") {

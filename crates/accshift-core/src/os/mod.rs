@@ -2,6 +2,8 @@ use crate::error::AppError;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(any(not(target_os = "windows"), test))]
+mod appimage;
 mod common;
 #[cfg(target_os = "windows")]
 pub mod credentials;
@@ -17,6 +19,8 @@ pub mod registry;
 mod secrets;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod steam_registry;
+#[cfg(not(target_os = "windows"))]
+mod unix;
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod unsupported;
 #[cfg(target_os = "windows")]
@@ -73,6 +77,13 @@ pub fn quit_processes_and_wait(
     common::quit_processes_and_wait(process_names, timeout_ms, settle)
 }
 
+/// End the current user's processes whose executable `picks` accepts: asked to
+/// close, then killed after `close_ms`, then waited for `exit_ms`. One that
+/// stays is left alone.
+pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
+    common::end_own_processes(picks, close_ms, exit_ms)
+}
+
 pub fn is_streaming_software_running() -> bool {
     common::is_streaming_software_running()
 }
@@ -98,16 +109,28 @@ pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Com
     std::process::Command::new(program)
 }
 
-/// Give a launcher (Steam, Riot Client, Battle.net, a descriptor's binary) no
-/// stdio of ours. It outlives the accshift process that starts it, and a
-/// script reading `accshift switch` through a pipe would otherwise wait for
-/// the launcher to exit before its read ends.
-pub fn detach_stdio(command: &mut std::process::Command) -> &mut std::process::Command {
+/// Give a launcher no stdio of ours. It outlives the accshift process that
+/// starts it, and a script reading `accshift switch` through a pipe would
+/// otherwise wait for the launcher to exit before its read ends.
+fn detach_stdio(command: &mut std::process::Command) -> &mut std::process::Command {
     use std::process::Stdio;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+}
+
+/// Start a launcher (Steam, Riot Client, Battle.net, a descriptor's binary),
+/// which outlives accshift and must take nothing of it along.
+#[cfg(target_os = "windows")]
+pub fn start_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
+    windows::start_launcher(command)
+}
+
+/// See the Windows variant above.
+#[cfg(not(target_os = "windows"))]
+pub fn start_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
+    unix::start_apart(command).map(drop)
 }
 
 /// Keep this process's standard handles out of every child it starts. Call
@@ -196,18 +219,19 @@ pub fn clear_auto_login_user() -> Result<(), AppError> {
     imp::clear_auto_login_user()
 }
 
-/// Ask the running Steam client to exit cleanly. Returns `true` when the
-/// request was actually delivered; callers should only wait for the process
-/// to exit when this succeeds, and fall back to killing otherwise.
-pub fn request_steam_shutdown(steam_path: &Path) -> bool {
-    imp::request_steam_shutdown(steam_path)
+/// What became of a request for the running Steam client to exit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShutdownRequest {
+    /// The request went out: only then is it worth waiting for the exit.
+    pub delivered: bool,
+    /// Windows asked for administrator rights on the way, granted or not.
+    pub through_uac: bool,
 }
 
-pub fn kill_and_relaunch_steam_elevated(
-    steam_path: &Path,
-    launch_options: &[String],
-) -> Result<(), AppError> {
-    imp::kill_and_relaunch_steam_elevated(steam_path, launch_options)
+/// Ask the running Steam client to exit cleanly. `elevated` asks through UAC,
+/// for a client that runs as administrator; no other system has it.
+pub fn request_steam_shutdown(steam_path: &Path, elevated: bool) -> ShutdownRequest {
+    imp::request_steam_shutdown(steam_path, elevated)
 }
 
 pub fn launch_steam(

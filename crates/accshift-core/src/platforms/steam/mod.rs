@@ -41,7 +41,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use switch_params::SteamSwitchParams;
+use switch_params::{CloseGame, SteamSwitchParams};
 use uuid::Uuid;
 
 fn validate_steam_id(id: &str) -> Result<(), String> {
@@ -130,6 +130,16 @@ fn log_switch_requested(
         &format!("{} requested", request.action),
         build_switch_state_details(&auto_login_user, &current_from_file, request),
     );
+}
+
+/// The Steam client runs now.
+pub fn is_running() -> bool {
+    accounts::is_steam_running()
+}
+
+/// The game a refused switch or bulk edit names, read back from its message.
+pub fn running_game_name(message: &str) -> Option<&str> {
+    message.strip_prefix("A Steam game is running: ")
 }
 
 /// Last sign-in time (Unix s) of each Steam id in `loginusers.vdf`. No Steam
@@ -261,6 +271,7 @@ pub fn switch_account_and_launch_game(
     run_as_admin: bool,
     launch_options: String,
     shutdown_mode: String,
+    close_game: CloseGame,
 ) -> Result<(), PlatformError> {
     validate_username(&username)?;
     if app_id.is_empty() || !app_id.chars().all(|c| c.is_ascii_digit()) {
@@ -272,6 +283,7 @@ pub fn switch_account_and_launch_game(
         run_as_admin,
         launch_options,
         shutdown_mode: Some(shutdown_mode),
+        close_game,
         ..Default::default()
     };
     let request = SwitchRequest {
@@ -303,14 +315,13 @@ pub fn switch_account_and_launch_game(
         };
     }
 
-    let force_kill = params.force_kill();
     let result = accounts::switch_account_and_launch_game(
         &steam_path,
         &target.account_name,
         &app_id,
         run_as_admin,
         &params.launch_options,
-        force_kill,
+        params.stop_options(),
     );
     log_switch_outcome(
         &app_handle,
@@ -342,6 +353,13 @@ fn log_switch_outcome(
             &format!("{} launch requested; sign-in not verified", request.action),
             &post_state,
         ),
+        // The question the app asks next, not a failure.
+        Err(error) if running_game_name(&error.message).is_some() => log_platform_info(
+            app_handle,
+            request.source,
+            &format!("{} held back", request.action),
+            format!("{error}; state={post_state}"),
+        ),
         Err(error) => log_platform_error(
             app_handle,
             request.source,
@@ -359,9 +377,42 @@ pub fn open_userdata(app_handle: AppCtx, steam_id: String) -> Result<(), Platfor
         .map_err(|e| log_platform_failure(&app_handle, "steam.open_userdata", e.into()))
 }
 
-pub fn clear_integrated_browser_cache(app_handle: AppCtx) -> Result<(), PlatformError> {
+/// Forgets the account and the data Steam keeps for it. Refused over a
+/// running game unless `close_game`, which ends it.
+pub fn forget_account(
+    app_handle: AppCtx,
+    account_id: &str,
+    close_game: CloseGame,
+) -> Result<(), PlatformError> {
+    validate_steam_id(account_id)?;
     let steam_path = resolve_steam_path(&app_handle)?;
-    accounts::clear_integrated_browser_cache(&steam_path).map_err(|e| {
+    let refused = accounts::refuse_running_game(&steam_path, &close_game);
+    let stop = accounts::StopOptions {
+        close_game,
+        ..Default::default()
+    };
+    refused
+        .and_then(|()| {
+            crate::platforms::session_marks::supersede_watch(&app_handle, "steam");
+            accounts::forget_account(&steam_path, account_id, stop)
+        })
+        .map_err(|e| log_platform_failure(&app_handle, "steam.forget_account", e.into()))
+}
+
+/// `params` as a switch takes them: how Steam closes and opens again.
+pub fn clear_integrated_browser_cache(
+    app_handle: AppCtx,
+    params: Value,
+) -> Result<(), PlatformError> {
+    let params = SteamSwitchParams::from_value(params)?;
+    let steam_path = resolve_steam_path(&app_handle)?;
+    accounts::clear_integrated_browser_cache(
+        &steam_path,
+        params.run_as_admin,
+        &params.launch_options,
+        params.stop_options(),
+    )
+    .map_err(|e| {
         log_platform_failure(
             &app_handle,
             "steam.clear_integrated_browser_cache",
@@ -428,13 +479,13 @@ pub fn bulk_edit(
     );
     // Steam keeps localconfig.vdf in memory and rewrites it on exit. Edits
     // made while it runs are silently lost. Stop it first; it stays closed.
-    match accounts::stop_steam(&steam_path, false)? {
-        accounts::StopOutcome::NeedsElevation => {
-            // Maps to ClientRunning: retry works once the elevated Steam exits.
-            return Err(crate::error::AppError::SteamElevated.into());
-        }
-        accounts::StopOutcome::NotRunning | accounts::StopOutcome::Stopped => {}
-    }
+    accounts::stop_steam(
+        &steam_path,
+        accounts::StopOptions {
+            close_game: request.close_game.clone(),
+            ..Default::default()
+        },
+    )?;
     let result = bulk_edit::apply_bulk_edit(&steam_path, &request);
     log_platform_info(
         &app_handle,
@@ -570,7 +621,7 @@ impl PlatformService for SteamService {
         let params = SteamSwitchParams::from_value(params)?;
         let run_as_admin = params.run_as_admin;
         let launch_options = params.launch_options.as_str();
-        let force_kill = params.force_kill();
+        let stop = params.stop_options();
         let steam_path = resolve_steam_path(&app)?;
         let request = SwitchRequest {
             source: "steam.switch_account",
@@ -592,6 +643,11 @@ impl PlatformService for SteamService {
             // Even a switch without an explicit game can carry -applaunch.
             (None, id) => Some(accounts::resolve_target(&steam_path, account_id, id)?),
         };
+        // Refused here as well as by the stop: the watch below must outlive a
+        // switch that does not start.
+        if let Err(e) = accounts::refuse_running_game(&steam_path, &params.close_game) {
+            return log_switch_outcome(&app, &steam_path, &request, Err(e.into()));
+        }
         // Read before the switch: the post-switch check compares against it.
         let before = session::read_entry(&steam_path, account_id);
 
@@ -608,7 +664,7 @@ impl PlatformService for SteamService {
                 mode,
                 run_as_admin,
                 launch_options,
-                force_kill,
+                stop,
             )
         } else {
             accounts::switch_account(
@@ -618,7 +674,7 @@ impl PlatformService for SteamService {
                     .map_or(account_id, |t| t.account_name.as_str()),
                 run_as_admin,
                 launch_options,
-                force_kill,
+                stop,
             )
         }
         .map_err(Into::into);
@@ -639,22 +695,13 @@ impl PlatformService for SteamService {
     }
 
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {
-        validate_steam_id(account_id)?;
-        let steam_path = resolve_steam_path(&app)?;
-        crate::platforms::session_marks::supersede_watch(&app, "steam");
-        accounts::forget_account(&steam_path, account_id)
-            .map_err(|e| log_platform_failure(&app, "steam.forget_account", e.into()))
+        forget_account(app, account_id, CloseGame::NO)
     }
 
     fn begin_setup(&self, app: AppCtx, params: Value) -> Result<SetupStatus, PlatformError> {
         let params = SteamSwitchParams::from_value(params)?;
-        let force_kill = params.force_kill();
-        begin_account_setup(
-            app.clone(),
-            params.run_as_admin,
-            params.launch_options,
-            force_kill,
-        )
+        let stop = params.stop_options();
+        begin_account_setup(app, params.run_as_admin, params.launch_options, stop)
     }
 
     fn get_setup_status(&self, app: AppCtx, setup_id: &str) -> Result<SetupStatus, PlatformError> {

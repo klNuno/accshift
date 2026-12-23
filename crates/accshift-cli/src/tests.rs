@@ -12,6 +12,7 @@ fn no_flags() -> SwitchOverrides {
         invisible: false,
         graceful: false,
         force: false,
+        close_game: false,
         admin: false,
         no_admin: false,
         launch_options: None,
@@ -28,6 +29,7 @@ fn each_switch_flag_maps_to_its_override() {
     let steam = SwitchOverrides {
         invisible: true,
         force: true,
+        close_game: true,
         no_admin: true,
         launch_options: Some(" -x ".into()),
         ..no_flags()
@@ -36,6 +38,7 @@ fn each_switch_flag_maps_to_its_override() {
     assert_eq!(steam.persona, Some(PersonaMode::Invisible));
     assert_eq!(steam.shutdown_mode, Some(ShutdownMode::Force));
     assert_eq!(steam.run_as_admin, Some(false));
+    assert_eq!(steam.close_game, CloseGame::Any(true));
     assert_eq!(steam.launch_options.as_deref(), Some(" -x "));
 
     let steam = SwitchOverrides {
@@ -70,6 +73,7 @@ fn every_command() -> Vec<Command> {
         Command::Personas,
         Command::Persona {
             persona: "main".into(),
+            close_game: false,
         },
         Command::Completions {
             shell: crate::commands::CompletionShell::Bash,
@@ -81,6 +85,7 @@ fn every_command() -> Vec<Command> {
             invisible: false,
             graceful: false,
             force: false,
+            close_game: false,
             admin: false,
             no_admin: false,
             launch_options: None,

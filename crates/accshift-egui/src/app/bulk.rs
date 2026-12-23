@@ -4,10 +4,11 @@
 use std::time::Instant;
 
 use accshift_app::actions::card_actions;
-use accshift_app::bulk_edit::BulkEditBar;
+use accshift_app::bulk_edit::{BulkEditBar, BulkEditOutcome};
 use accshift_app::folders::ItemKind;
 use egui::{Context, Event, Pos2, Rect};
 
+use super::running_game::Held;
 use super::AppModel;
 use crate::ui::components::bulk_edit::{BulkEvent, COVER_ID};
 
@@ -42,12 +43,32 @@ impl AppModel {
 
     /// One frame of the bulk edit jobs: the games load and the apply. A
     /// finished apply closes the mode and toasts.
-    pub(super) fn tick_bulk_edit(&mut self) {
+    pub(super) fn tick_bulk_edit(&mut self, ctx: &Context) {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
         for outcome in b.bulk.poll() {
-            self.toasts.push(outcome.toast(), Instant::now());
+            match outcome {
+                BulkEditOutcome::Applied {
+                    reopen: Some(ref account),
+                    ..
+                } => self.recovery_toast(
+                    outcome.toast(),
+                    "session.openSteam",
+                    format!("switch:steam:{account}"),
+                ),
+                BulkEditOutcome::GameRunning { game, refused } => {
+                    let asked = refused.is_some_and(|edit| {
+                        self.ask_to_quit_game(ctx, &game, Held::BulkEdit(edit))
+                    });
+                    if !asked {
+                        self.report_running_game(&game);
+                    }
+                }
+                _ => {
+                    self.toasts.push(outcome.toast(), Instant::now());
+                }
+            }
         }
     }
 
@@ -139,7 +160,10 @@ impl AppModel {
             }
             BulkEvent::Close => b.bulk.close(),
             BulkEvent::Next => b.bulk.go_to_settings(&self.jobs),
-            BulkEvent::Apply => b.bulk.apply(&self.jobs),
+            BulkEvent::Apply => {
+                let current = b.accounts.loading.loader.current_account_id();
+                b.bulk.apply(&self.jobs, current);
+            }
             BulkEvent::Escape => b.bulk.escape(),
             event => {
                 if let Some(bar) = b.bulk.bar_mut() {

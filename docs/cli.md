@@ -37,11 +37,12 @@ accshift folders <platform>      # folder tree with ids and account counts
 accshift current [platform]      # account signed in on each platform
 accshift search <query>          # accounts on every platform by name or note
 accshift personas                # personas saved in the app
-accshift persona <name-or-id>    # switch enabled accounts of a persona
+accshift persona <name-or-id> [--close-game]
+                                 # switch enabled accounts of a persona
 accshift completions <bash|zsh|fish|powershell>
 accshift switch <platform> <account-id>
     [--online | --invisible]
-    [--graceful | --force]
+    [--graceful | --force] [--close-game]
     [--admin | --no-admin]
     [--launch-options "..."]
 accshift dry-run <platform> <account-id>
@@ -179,6 +180,10 @@ The full `diag` command reference is in [logging.md](./logging.md).
 `--graceful` asks the launcher to close itself and waits for it, which is what
 you want by default because a launcher killed mid-write can corrupt its own
 config. `--force` terminates it instead, for the cases where it will not go.
+
+On Windows, a Steam switch stops before it touches anything while a Steam game
+runs: `A Steam game is running: Counter-Strike 2`. Quit the game, or pass
+`--close-game` to `switch` or `persona` to have it quit first.
 
 `dry-run` prints the switch instead of performing it: every file, folder and
 registry value it would read, copy back or delete, every process it would

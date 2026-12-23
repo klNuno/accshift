@@ -114,6 +114,16 @@ pub(crate) fn log_platform_failure(
     source: &str,
     error: PlatformError,
 ) -> PlatformError {
+    // The question the app asks next, not a failure.
+    if steam::running_game_name(&error.message).is_some() {
+        log_platform_info(
+            app_handle,
+            source,
+            "Platform operation held back",
+            &error.message,
+        );
+        return error;
+    }
     log_platform_error(
         app_handle,
         source,

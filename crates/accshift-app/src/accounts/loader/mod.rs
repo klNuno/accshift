@@ -120,6 +120,9 @@ pub enum SwitchStatus {
     Switched,
     SignInRequired,
     Locked,
+    /// Nothing was done: this Steam game runs and the user has not agreed to
+    /// close it.
+    GameRunning(String),
     Failed(BackendError),
 }
 
@@ -163,6 +166,8 @@ pub enum AddOutcome {
     Reload(LoadTicket),
     /// Nothing more to do.
     Done,
+    /// Nothing was done: this Steam game runs.
+    GameRunning(String),
     /// The add failed with this toast.
     Failed(Toast),
 }

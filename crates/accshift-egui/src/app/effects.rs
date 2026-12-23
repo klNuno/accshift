@@ -2,6 +2,7 @@
 //! dialog or the onboarding, the outcomes of the account loader and the
 //! add flow, and the menu tasks and renames run on the job pool.
 
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::time::Instant;
 
 use accshift_app::accounts::loader::LoadOptions;
@@ -16,6 +17,7 @@ use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
 use egui::Context;
 
+use super::running_game::Held;
 use super::{Action, AppModel};
 use crate::ui::components::controls::field_menu;
 
@@ -67,7 +69,9 @@ impl AppModel {
                         self.remove_account(&tab, &account_id);
                     }
                 }
-                AppEffect::RunPlatformTask(task) => self.run_platform_task(task),
+                AppEffect::RunPlatformTask(task) => {
+                    self.run_platform_task(task, CloseGame::NO);
+                }
                 AppEffect::RobloxReconnect(id) => self.reconnect_roblox(id),
                 AppEffect::RenameAccount {
                     platform_id,
@@ -82,6 +86,7 @@ impl AppModel {
                     self.settle_backup_restore(ticket, allowed);
                     self.settle_persona_confirm(ticket, allowed);
                     self.settle_deep_link_confirm(ctx, ticket, allowed);
+                    self.settle_running_game(ticket, allowed);
                 }
                 AppEffect::CustomMenu(id) => {
                     if let Some(target) = accshift_app::shortcuts::parse_account_menu_id(&id) {
@@ -178,12 +183,14 @@ impl AppModel {
     }
 
     /// A menu task on the job pool, with the active tab's adapter.
-    fn run_platform_task(&mut self, task: PlatformTask) {
+    /// `close_game`: the user agreed to close the running Steam game. False
+    /// when it did not start.
+    pub(super) fn run_platform_task(&mut self, task: PlatformTask, close_game: CloseGame) -> bool {
         let Some(b) = self.booted.as_ref() else {
-            return;
+            return false;
         };
         let Some(adapter) = b.accounts.registry.adapter(&b.nav.active_tab) else {
-            return;
+            return false;
         };
         let platform = match &task {
             PlatformTask::SteamOpenClient { .. }
@@ -203,7 +210,7 @@ impl AppModel {
             if matches!(task, PlatformTask::RiotOpenClient { .. }) {
                 self.toast_switch_busy();
             }
-            return;
+            return false;
         }
         let account_id = match &task {
             PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
@@ -212,7 +219,7 @@ impl AppModel {
         let settings = b.stores.settings().clone();
         let job = self
             .jobs
-            .run(move |backend| adapter.run_task(&task, backend, &settings));
+            .run(move |backend| adapter.run_task(&task, backend, &settings, &close_game));
         if let Some(platform) = platform {
             self.menu_switch = Some(MenuSwitch {
                 platform,
@@ -222,6 +229,7 @@ impl AppModel {
         } else {
             self.task_jobs.push(job);
         }
+        true
     }
 
     /// The adapter's account label set on the job pool.
@@ -293,6 +301,11 @@ impl AppModel {
                     b.secure.handle_backend_locked();
                 }
             }
+            TaskEffect::SteamGameRunning { game, task } => {
+                if !self.ask_to_quit_game(ctx, &game, Held::Task(task)) {
+                    self.report_running_game(&game);
+                }
+            }
         }
     }
 
@@ -300,6 +313,16 @@ impl AppModel {
     /// switch runs; the outcome comes back from the loader. False when it
     /// did not start.
     pub(super) fn switch_account(&mut self, account: &PlatformAccount) -> bool {
+        self.start_account_switch(account, CloseGame::NO)
+    }
+
+    /// [`Self::switch_account`]. `close_game`: the user agreed to close the
+    /// running Steam game.
+    pub(super) fn start_account_switch(
+        &mut self,
+        account: &PlatformAccount,
+        close_game: CloseGame,
+    ) -> bool {
         if self.menu_switch.is_some() {
             return false;
         }
@@ -308,8 +331,14 @@ impl AppModel {
         };
         let persona_switching = b.personas.switching();
         let tab = b.nav.active_tab.clone();
-        b.accounts
-            .switch(&self.jobs, &mut b.stores, &tab, account, persona_switching)
+        b.accounts.switch(
+            &self.jobs,
+            &mut b.stores,
+            &tab,
+            account,
+            persona_switching,
+            close_game,
+        )
     }
 
     pub(super) fn recovery_toast(
@@ -354,6 +383,11 @@ impl AppModel {
                         );
                     } else {
                         self.recovery_toast(toast, "common.retry", format!("add:{platform_id}"));
+                    }
+                }
+                LoadingEvent::AddGameRunning(game) => {
+                    if !self.ask_to_quit_game(ctx, &game, Held::AddAccount) {
+                        self.report_running_game(&game);
                     }
                 }
                 LoadingEvent::Toast(toast) => {

@@ -39,7 +39,7 @@ impl AppModel {
         self.pump_submenus();
         self.pump_tasks(&ctx);
         self.tick_onboarding(&ctx, now);
-        self.tick_bulk_edit();
+        self.tick_bulk_edit(&ctx);
         self.sync_grid_modes();
         // No transform scope outlives the frame that opened it.
         crate::ui::text::set_transform(&ctx, None);

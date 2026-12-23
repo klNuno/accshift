@@ -6,6 +6,7 @@ use crate::backend::Backend;
 use crate::error::{BackendError, BackendResult};
 use crate::types::*;
 use accshift_core::platforms::descriptor::library::CHANGED_SINCE_PREVIEW;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -107,10 +108,19 @@ impl Backend for MockBackend {
             ));
         })
     }
-    fn platform_forget_account(&self, platform_id: &str, account_id: &str) -> BackendResult<()> {
+    fn platform_forget_account(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+        close_game: &CloseGame,
+    ) -> BackendResult<()> {
         self.call(
             "platform_forget_account",
-            json!({ "platformId": platform_id, "accountId": account_id }),
+            json!({
+                "platformId": platform_id,
+                "accountId": account_id,
+                "closeGame": close_game,
+            }),
         )
     }
     fn platform_begin_setup(
@@ -270,6 +280,7 @@ impl Backend for MockBackend {
         run_as_admin: bool,
         launch_options: &str,
         shutdown_mode: &str,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         self.call(
             "steam_switch_account_and_launch_game",
@@ -279,6 +290,7 @@ impl Backend for MockBackend {
                 "runAsAdmin": run_as_admin,
                 "launchOptions": launch_options,
                 "shutdownMode": shutdown_mode,
+                "closeGame": close_game,
             }),
         )
     }
@@ -328,8 +340,12 @@ impl Backend for MockBackend {
     fn steam_open_userdata(&self, steam_id: &str) -> BackendResult<()> {
         self.call("steam_open_userdata", json!({ "steamId": steam_id }))
     }
-    fn steam_clear_browser_cache(&self) -> BackendResult<()> {
-        self.call("steam_clear_browser_cache", json!({}))
+    fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()> {
+        self.call("steam_clear_browser_cache", json!({ "params": params }))
+    }
+    /// Steam runs while the scenario has an account signed in.
+    fn steam_is_running(&self) -> BackendResult<bool> {
+        Ok(!self.current("steam").is_empty())
     }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         let request = json!({
@@ -341,6 +357,7 @@ impl Backend for MockBackend {
                 .iter()
                 .map(|edit| json!({ "appId": edit.app_id, "value": edit.value }))
                 .collect::<Vec<_>>(),
+            "closeGame": request.close_game,
         });
         self.call("steam_bulk_edit", json!({ "request": request }))
     }

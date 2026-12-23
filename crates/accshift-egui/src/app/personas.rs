@@ -36,6 +36,7 @@ use accshift_app::time::Clock;
 use egui::{Context, Pos2};
 
 use super::persona_wizard::PersonaWizard;
+use super::running_game::Held;
 use super::{AppModel, Booted};
 
 /// What the panel asks for.
@@ -295,7 +296,7 @@ pub fn persona_menu(persona: &Persona) -> Vec<AppMenuEntry> {
     ]
 }
 
-fn switching_platform(b: &Booted) -> Option<&str> {
+pub(super) fn switching_platform(b: &Booted) -> Option<&str> {
     let loading = &b.accounts.loading;
     loading.switching_platform().or_else(|| {
         loading.loader.switching().then(|| {
@@ -369,7 +370,7 @@ impl AppModel {
                 }
             }
         }
-        if let Some((persona, result)) = b.personas.poll_switch() {
+        if let Some((persona, mut result)) = b.personas.poll_switch() {
             if persona
                 .assignments
                 .iter()
@@ -378,7 +379,21 @@ impl AppModel {
                 b.secure.handle_backend_locked();
             }
             let platforms = persona_platforms(b);
-            let effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
+            // The game's own message stands in for "Steam failed".
+            let game = result.as_mut().and_then(|r| r.take_running_game());
+            let mut effects = PersonaSwitch::finish_switch(&persona, result.as_ref(), &platforms);
+            if let Some(game) = game {
+                if result.is_some_and(|r| r.failed.is_empty()) {
+                    effects.retain(|effect| {
+                        !matches!(effect, accshift_app::actions::AppEffect::Toast(_))
+                    });
+                }
+                let mut steam = persona.clone();
+                steam.assignments.retain(|a| a.platform_id == "steam");
+                if !self.ask_to_quit_game(ctx, &game, Held::Persona(steam)) {
+                    self.report_running_game(&game);
+                }
+            }
             self.apply_effects(ctx, effects);
         } else if b.personas.switching() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

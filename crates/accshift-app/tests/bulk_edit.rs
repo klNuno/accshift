@@ -12,6 +12,7 @@ use accshift_app::jobs::Jobs;
 use accshift_app::platforms::PlatformRegistry;
 use accshift_app::text::Text;
 use accshift_app::types::BulkEditResult;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,8 +45,10 @@ fn settle(bulk: &mut BulkEdit) -> Option<BulkEditResult> {
     settle_all(bulk)
         .into_iter()
         .find_map(|outcome| match outcome {
-            BulkEditOutcome::Applied(result) | BulkEditOutcome::Copied(result) => Some(result),
-            BulkEditOutcome::GamesFailed(_) => None,
+            BulkEditOutcome::Applied { result, .. } | BulkEditOutcome::Copied(result) => {
+                Some(result)
+            }
+            BulkEditOutcome::GameRunning { .. } | BulkEditOutcome::GamesFailed(_) => None,
         })
 }
 
@@ -282,7 +285,7 @@ fn a_bulk_edit_on_the_demo_accounts_reports_its_failure() {
             "failed": [{ "steamId": failed_id, "error": "localconfig.vdf is locked" }],
         })),
     );
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     assert!(bulk.bar().unwrap().applying());
     assert_eq!(bulk.bar().unwrap().apply_label(), Text::raw("..."));
     let result = settle(&mut bulk).expect("a result");
@@ -330,7 +333,7 @@ fn game_copy_uses_the_latest_source_and_only_reselects_failed_accounts() {
     }
     settle_all(&mut bulk);
     bulk.bar_mut().unwrap().pick_copy_game("440".into());
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     assert!(backend.calls("steam_copy_configs").is_empty());
     assert!(!bulk.is_busy());
     bulk.bar_mut().unwrap().pick_copy_game("730".into());
@@ -338,8 +341,8 @@ fn game_copy_uses_the_latest_source_and_only_reselects_failed_accounts() {
         "steam_copy_configs",
         Ok(json!({"succeeded":1, "failed":[{"steamId":"a","error":"locked"}]})),
     );
-    bulk.apply(&jobs);
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
+    bulk.apply(&jobs, Some("signed-in"));
     bulk.escape();
     assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
     assert_eq!(
@@ -359,7 +362,7 @@ fn game_copy_uses_the_latest_source_and_only_reselects_failed_accounts() {
     settle_all(&mut bulk);
     bulk.bar_mut().unwrap().pick_copy_game("440".into());
     backend.push("steam_copy_configs", Ok(json!({"succeeded":1,"failed":[]})));
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     bulk.close();
     assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
     assert_eq!(
@@ -387,12 +390,50 @@ fn game_copy_cannot_target_itself_and_back_clears_the_draft() {
     bulk.bar_mut().unwrap().pick_source(&jobs, "only".into());
     settle_all(&mut bulk);
     bulk.bar_mut().unwrap().pick_copy_game("730".into());
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     assert!(!bulk.is_busy());
     bulk.escape();
     assert_eq!(bulk.bar().unwrap().step(), BarStep::Select);
     assert!(bulk.bar().unwrap().copy().source.is_empty());
     assert!(backend.calls("steam_copy_configs").is_empty());
+}
+
+// Regression: the dialog warned only when the signed-in account was ticked,
+// and spoke of a restart, while applying closes Steam whoever is ticked and
+// leaves it closed.
+#[test]
+fn applying_warns_that_steam_closes_and_offers_to_open_it_again() {
+    for (running, warns, reopen) in [
+        (true, true, Some("signed-in".to_string())),
+        (false, false, None),
+    ] {
+        let backend = Arc::new(support::scripted("demo"));
+        let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+        let mut bulk = BulkEdit::new();
+        open_steam(&mut bulk, &PlatformRegistry::shipped());
+        bulk.toggle_account("not-signed-in");
+        // The dialog, then the apply itself.
+        backend.push("steam_is_running", Ok(json!(running)));
+        backend.push("steam_is_running", Ok(json!(running)));
+        backend.push("steam_get_account_games", Ok(json!([])));
+        bulk.go_to_settings(&jobs);
+        settle_all(&mut bulk);
+        assert_eq!(bulk.bar().unwrap().steam_running(), warns);
+
+        backend.push(
+            "steam_bulk_edit",
+            Ok(json!({ "succeeded": 1, "failed": [] })),
+        );
+        bulk.apply(&jobs, Some("signed-in"));
+        let outcomes = settle_all(&mut bulk);
+        let [BulkEditOutcome::Applied {
+            reopen: account, ..
+        }] = outcomes.as_slice()
+        else {
+            panic!("{outcomes:?}");
+        };
+        assert_eq!(*account, reopen);
+    }
 }
 
 #[test]
@@ -403,11 +444,11 @@ fn a_backend_error_fails_every_account() {
     let mut bulk = BulkEdit::new();
     open_steam(&mut bulk, &registry);
     // Nothing selected: nothing sent.
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     assert!(!bulk.is_busy());
     bulk.toggle_account("76561198100000001");
     // The plain mock has no bulk edit: its refusal is the error.
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     let result = settle(&mut bulk).expect("a result");
     assert_eq!(result.succeeded, 0);
     assert_eq!(result.failed[0].steam_id, "all");
@@ -432,7 +473,7 @@ fn closing_the_mode_during_an_apply_still_reports_its_result() {
             "failed": [{ "steamId": "76561198100000002", "error": "locked" }],
         })),
     );
-    bulk.apply(&jobs);
+    bulk.apply(&jobs, Some("signed-in"));
     // Escape, a tab change or Ctrl+E before the job ends.
     bulk.close();
     assert!(bulk.is_busy());
@@ -440,7 +481,7 @@ fn closing_the_mode_during_an_apply_still_reports_its_result() {
     open_steam(&mut bulk, &registry);
 
     let outcomes = settle_all(&mut bulk);
-    let [BulkEditOutcome::Applied(result)] = outcomes.as_slice() else {
+    let [BulkEditOutcome::Applied { result, .. }] = outcomes.as_slice() else {
         panic!("expected one apply result, got {outcomes:?}");
     };
     assert_eq!(result.succeeded, 1);
@@ -454,6 +495,45 @@ fn closing_the_mode_during_an_apply_still_reports_its_result() {
     );
     assert!(bulk.is_open());
     assert_eq!(backend.calls("steam_bulk_edit").len(), 1);
+}
+
+// Regression: the yes applied whatever was selected by then.
+#[test]
+fn a_yes_sends_the_refused_edit_and_no_other() {
+    let backend = Arc::new(support::scripted("demo"));
+    let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+    let mut bulk = BulkEdit::new();
+    let registry = PlatformRegistry::shipped();
+    open_steam(&mut bulk, &registry);
+    bulk.toggle_account("76561198100000001");
+    bulk.bar_mut().unwrap().news_popup = TriState::Disabled;
+    backend.push("steam_bulk_edit", Err("A Steam game is running: Portal 2"));
+    bulk.apply(&jobs, Some("signed-in"));
+    let mut outcomes = settle_all(&mut bulk);
+    let Some(BulkEditOutcome::GameRunning { game, refused }) = outcomes.pop() else {
+        panic!("{outcomes:?}");
+    };
+    assert_eq!(game, "Portal 2");
+
+    bulk.toggle_account("76561198100000002");
+    bulk.bar_mut().unwrap().news_popup = TriState::Enabled;
+    backend.push(
+        "steam_bulk_edit",
+        Ok(json!({ "succeeded": 1, "failed": [] })),
+    );
+    assert!(bulk.apply_closing_game(
+        &jobs,
+        refused.unwrap(),
+        CloseGame::Any(true),
+        Some("signed-in")
+    ));
+    assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
+    let sent = backend.calls("steam_bulk_edit");
+    assert_eq!(
+        sent[1],
+        sent[0].replace("close_game: Any(false)", "close_game: Any(true)")
+    );
+    assert_ne!(sent[1], sent[0]);
 }
 
 #[test]

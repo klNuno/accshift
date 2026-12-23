@@ -8,6 +8,7 @@
 use accshift_app::real::{app_version, RealBackend, FORGET_NOT_FOUND, NO_ENDPOINT, SURFACE};
 use accshift_app::types::SettingsSnapshot;
 use accshift_app::Backend;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::telemetry::QueueParams;
 use accshift_core::AppContext;
 use serde_json::{json, Value};
@@ -451,7 +452,9 @@ fn failed_commands_record_their_operation_and_error_family() {
         )
         .is_err());
     assert!(real.steam_copy_game_settings("bad", ALPHA, "730").is_err());
-    assert!(real.platform_forget_account("steam", "bad").is_err());
+    assert!(real
+        .platform_forget_account("steam", "bad", &CloseGame::NO)
+        .is_err());
     assert!(real
         .platform_switch_account("steam", "", &json!({}))
         .is_err());
@@ -464,7 +467,7 @@ fn failed_commands_record_their_operation_and_error_family() {
     }
     // Invalid IDs fail locally, before a client can be touched.
     assert!(real
-        .steam_switch_account_and_launch_game("test", "bad", false, "", "graceful")
+        .steam_switch_account_and_launch_game("test", "bad", false, "", "graceful", &CloseGame::NO)
         .is_err());
     let last = || real.support_diagnostic().unwrap().preview();
     assert!(last().contains(" · steam · switch · "), "{}", last());
@@ -478,7 +481,9 @@ fn failed_commands_record_their_operation_and_error_family() {
         assert!(last().contains(" · riot · switch · "), "{}", last());
     }
     // Unknown platform: refused before anything is recorded.
-    assert!(real.platform_forget_account("nope", "x").is_err());
+    assert!(real
+        .platform_forget_account("nope", "x", &CloseGame::NO)
+        .is_err());
     // Successes record nothing.
     assert!(real.steam_get_profile_infos(&[]).unwrap().is_empty());
     real.end_telemetry_session();

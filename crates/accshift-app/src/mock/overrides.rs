@@ -38,6 +38,11 @@ impl MockBackend {
         self.lock().waiting.get(command).copied().unwrap_or(0)
     }
 
+    /// A Steam game runs until a call that closes Steam says to close it.
+    pub fn run_steam_game(&self, name: &str) {
+        self.lock().steam_game = Some(name.to_string());
+    }
+
     /// `Some(message)` makes `command` fail with it, `None` clears that.
     /// Returns false on the frozen scenario, which keeps no override.
     pub fn fail(&self, command: &str, message: Option<&str>) -> bool {

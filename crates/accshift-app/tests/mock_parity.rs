@@ -7,6 +7,7 @@ use accshift_app::mock::{cs2_settings_from_fixture, MockBackend, AVATAR_DIR, NOW
 use accshift_app::real::RealBackend;
 use accshift_app::types::DescriptorPreview;
 use accshift_app::{Backend, BackendError};
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use dispatch::{dispatch, COMMANDS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -261,7 +262,7 @@ fn fail_and_latency_overrides() {
     // An override beats the guard too, like `mockInvoke`.
     assert!(mock.fail("platform_forget_account", Some("nope")));
     assert_eq!(
-        mock.platform_forget_account("steam", "x"),
+        mock.platform_forget_account("steam", "x", &CloseGame::NO),
         Err(BackendError::new("nope"))
     );
     assert!(mock.fail("get_runtime_os", None));
@@ -453,6 +454,16 @@ fn a_pin_locks_the_switch_until_unlocked() {
         .platform_switch_account("steam", "76561198100000001", &json!({}))
         .unwrap_err()
         .is_pin_locked());
+    // The PIN answers before the running game, which a refused call leaves
+    // alone.
+    mock.run_steam_game("Hades");
+    let switch = |params: Value| {
+        mock.platform_switch_account("steam", "76561198100000001", &params)
+            .unwrap_err()
+    };
+    assert!(switch(json!({ "closeGame": "Hades" })).is_pin_locked());
+    mock.pin_unlock("1234").unwrap();
+    assert_eq!(switch(json!({})).running_game(), Some("Hades"));
     // No PIN in the scenario: nothing to unlock.
     let open = load("empty").pin_unlock("1234").unwrap();
     assert_eq!(open.status, "not_configured");
@@ -529,7 +540,7 @@ fn the_window_commands_are_not_dispatched() {
         }
     }
     let real = RealBackend::with_context(Arc::new(Scratch(std::env::temp_dir())));
-    assert_eq!(COMMANDS.len(), 86);
+    assert_eq!(COMMANDS.len(), 87);
     // The commands are not called here: some open a dialog, a URL or a
     // folder. tests/real_*.rs covers them on a scratch context.
     assert!(dispatch(&real, "minimize_window", &json!({})).is_none());

@@ -37,6 +37,7 @@ use crate::platforms::api::PlatformApi;
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
 use crate::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
@@ -87,8 +88,11 @@ pub struct PlatformAdapter {
     state: Mutex<AdapterState>,
 }
 
-fn steam_config(settings: &AppSettings) -> SteamLaunchConfig {
-    SteamLaunchConfig::from_settings(&settings.platform_settings.steam)
+fn steam_config(settings: &AppSettings, close_game: &CloseGame) -> SteamLaunchConfig {
+    SteamLaunchConfig {
+        close_game: close_game.clone(),
+        ..SteamLaunchConfig::from_settings(&settings.platform_settings.steam)
+    }
 }
 
 fn generic_accounts(config: &GenericConfig, raw: &Value) -> Vec<PlatformAccount> {
@@ -278,17 +282,22 @@ impl PlatformAdapter {
     }
 
     /// Switches account. Steam reads its launch settings; Roblox keeps its
-    /// dead-session marks in step with the answer.
+    /// dead-session marks in step with the answer. `close_game`: the user
+    /// agreed to close the running Steam game.
     pub fn switch_account(
         &self,
         backend: &dyn Backend,
         account: &PlatformAccount,
         settings: &AppSettings,
+        close_game: &CloseGame,
     ) -> BackendResult<()> {
         match &self.kind {
             AdapterKind::Steam => {
-                let result =
-                    steam::api::switch_account(backend, &account.username, &steam_config(settings));
+                let result = steam::api::switch_account(
+                    backend,
+                    &account.username,
+                    &steam_config(settings, close_game),
+                );
                 self.check_riot_sessions(backend);
                 result
             }
@@ -329,15 +338,17 @@ impl PlatformAdapter {
 
     // ------------------------------------------------------------ add flow
 
-    /// Starts an add flow.
+    /// Starts an add flow. `close_game`: the user agreed to quit the running
+    /// Steam game.
     pub fn add_account(
         &self,
         backend: &dyn Backend,
         settings: &AppSettings,
+        close_game: &CloseGame,
     ) -> BackendResult<AddAccountResult> {
         let status = match &self.kind {
             AdapterKind::Steam => {
-                steam::api::begin_account_setup(backend, &steam_config(settings))?
+                steam::api::begin_account_setup(backend, &steam_config(settings, close_game))?
             }
             _ => self.api(backend).begin_setup(&json!({}))?,
         };
@@ -574,16 +585,28 @@ impl PlatformAdapter {
     }
 
     /// Runs a menu task as a safe action: the effects to apply, in order, a
-    /// failure turned into a toast.
+    /// failure turned into a toast. `close_game`: the running Steam game the
+    /// user agreed to close.
     pub fn run_task(
         &self,
         task: &PlatformTask,
         backend: &dyn Backend,
         settings: &AppSettings,
+        close_game: &CloseGame,
     ) -> TaskOutcome {
         let mut outcome = TaskOutcome::default();
         run_safe(&mut outcome, |outcome| {
-            self.task(task, backend, settings, outcome)
+            let result = self.task(task, backend, settings, close_game, outcome);
+            let Some(game) = result.as_ref().err().and_then(BackendError::running_game) else {
+                return result;
+            };
+            // Nothing was done: the task runs whole after a yes.
+            outcome.effects.clear();
+            outcome.push(TaskEffect::SteamGameRunning {
+                game: game.to_string(),
+                task: task.clone(),
+            });
+            Ok(())
         });
         outcome
     }
@@ -593,6 +616,7 @@ impl PlatformAdapter {
         task: &PlatformTask,
         backend: &dyn Backend,
         settings: &AppSettings,
+        close_game: &CloseGame,
         outcome: &mut TaskOutcome,
     ) -> BackendResult<()> {
         match task {
@@ -601,7 +625,7 @@ impl PlatformAdapter {
                 steam_id,
                 force_restart,
             } => {
-                let mut params = steam_config(settings).params();
+                let mut params = steam_config(settings, close_game).params();
                 params["steamId"] = json!(steam_id);
                 params["forceRestart"] = json!(force_restart);
                 self.api(backend).switch_account(username, &params, None)
@@ -615,7 +639,7 @@ impl PlatformAdapter {
                 username,
                 steam_id,
                 mode,
-                &steam_config(settings),
+                &steam_config(settings, close_game),
             ),
             PlatformTask::SteamRunGame {
                 username,
@@ -635,9 +659,9 @@ impl PlatformAdapter {
                     username,
                     steam_id,
                     app_id,
-                    &steam_config(settings),
+                    &steam_config(settings, close_game),
                 ) {
-                    if error.is_pin_locked() {
+                    if error.is_pin_locked() || error.running_game().is_some() {
                         return Err(error);
                     }
                     outcome.push(TaskEffect::Toast(Text::with(
@@ -658,7 +682,7 @@ impl PlatformAdapter {
             }
             PlatformTask::SteamOpenUserdata { steam_id } => backend.steam_open_userdata(steam_id),
             PlatformTask::SteamClearBrowserCache => {
-                backend.steam_clear_browser_cache()?;
+                backend.steam_clear_browser_cache(&steam_config(settings, close_game).params())?;
                 outcome.push(TaskEffect::Toast(Text::key(
                     "steam.clearedIntegratedBrowserCache",
                 )));
@@ -780,12 +804,12 @@ impl PlatformAdapter {
                 account_id,
                 toast,
             } => {
+                PlatformApi::new(backend, platform_id).forget_account(account_id, close_game)?;
                 if platform_id == "steam" {
                     outcome.push(TaskEffect::ClearDefaultGame {
                         steam_id: account_id.clone(),
                     });
                 }
-                PlatformApi::new(backend, platform_id).forget_account(account_id)?;
                 if platform_id == "riot" {
                     self.state().riot_profiles.forget(account_id);
                 }

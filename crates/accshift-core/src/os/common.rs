@@ -302,7 +302,7 @@ pub fn kill_process(process_name: &str) -> Result<(), AppError> {
         }
 
         // Graceful shutdown is the caller's responsibility (see
-        // `try_graceful_shutdown`). When we reach here, the caller wants the
+        // `request_steam_shutdown`). When we reach here, the caller wants the
         // process gone now. Send SIGKILL directly. SIGTERM lets Steam run its
         // exit handlers, which on macOS take >5 seconds and trip the wait
         // below, even though the kill itself succeeded.
@@ -423,6 +423,83 @@ fn pids_alive(pids: &[Pid]) -> bool {
     })
 }
 
+/// The live processes of the current user, in their own session, whose
+/// executable `picks` accepts. A process Windows says nothing about belongs to
+/// someone else, or could not be ended anyway.
+fn own_processes(system: &System, picks: impl Fn(&Path) -> bool) -> Vec<&sysinfo::Process> {
+    let user = system
+        .process(Pid::from_u32(std::process::id()))
+        .and_then(sysinfo::Process::user_id);
+    system
+        .processes()
+        .values()
+        .filter(|p| is_live(p) && p.exe().is_some_and(&picks))
+        .filter(|p| user.is_some() && p.user_id() == user && is_own(system, p))
+        .collect()
+}
+
+/// Every process with its executable and its user, which the shared system
+/// does not read.
+fn system_with_owners() -> System {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::Always)
+            .with_user(UpdateKind::Always),
+    );
+    system
+}
+
+/// End the current user's processes whose executable `picks` accepts. Their
+/// windows are asked to close first, as their cross does, so a game can save.
+/// What is still up after `close_ms` is killed, and gets `exit_ms` to go. One
+/// that stays is left alone.
+pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
+    let asked: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+        .into_iter()
+        .map(sysinfo::Process::pid)
+        .filter(|pid| ask_to_close(*pid))
+        .collect();
+    if !asked.is_empty() {
+        wait_for_pids(&asked, close_ms);
+    }
+    let killed: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+        .into_iter()
+        .map(|process| {
+            kill_live_process(process);
+            process.pid()
+        })
+        .collect();
+    wait_for_pids(&killed, exit_ms);
+}
+
+/// False when `pid` has no window to ask.
+#[cfg(target_os = "windows")]
+fn ask_to_close(pid: Pid) -> bool {
+    super::imp::ask_to_close(pid.as_u32())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ask_to_close(_pid: Pid) -> bool {
+    false
+}
+
+/// Whether all of `pids` are gone within `timeout_ms`.
+fn wait_for_pids(pids: &[Pid], timeout_ms: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        if !pids_alive(pids) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
+    }
+}
+
 pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
     // Resolve the matching pids once (one full scan), then poll only those.
     // Refreshing the whole process table every 100ms just to re-check a couple
@@ -432,16 +509,7 @@ pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
         return true;
     }
 
-    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-    loop {
-        if !pids_alive(&tracked) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
+    wait_for_pids(&tracked, timeout_ms)
 }
 
 /// Schemes the app legitimately opens: web links, mail, and the Steam /
@@ -466,15 +534,39 @@ pub fn open_url(url: &str) -> Result<(), AppError> {
             "Refusing to open URL with disallowed scheme: {url}"
         )));
     }
-    open::that_detached(url).map_err(|e| AppError::ProcessStart(e.to_string()))
+    open_detached(url.as_ref()).map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
 pub fn open_folder(path: &Path) -> Result<(), AppError> {
-    open::that_detached(path).map_err(|e| AppError::FolderOpen(e.to_string()))
+    open_detached(path.as_os_str()).map_err(|e| AppError::FolderOpen(e.to_string()))
+}
+
+fn open_detached(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some() {
+        return super::unix::open_outside_image(target);
+    }
+    open::that_detached(target)
 }
 
 #[cfg(test)]
 mod tests {
+    // Whatever runs on this machine: a process of another user, or one
+    // Windows says nothing about, is never picked.
+    #[test]
+    fn only_the_processes_of_this_user_are_picked() {
+        let system = super::system_with_owners();
+        let own = sysinfo::Pid::from_u32(std::process::id());
+        let user = system.process(own).unwrap().user_id();
+        assert!(user.is_some());
+        let picked = super::own_processes(&system, |_| true);
+        assert!(picked.iter().any(|p| p.pid() == own));
+        let others: Vec<_> = picked.iter().filter(|p| p.user_id() != user).collect();
+        assert!(others.is_empty(), "{} of another user", others.len());
+        // The same user may be signed in twice, over remote desktop for one.
+        assert!(picked.iter().all(|p| super::is_own(&system, p)));
+    }
+
     use super::{is_allowed_url, is_streaming_process_name, name_matches};
 
     #[cfg(windows)]

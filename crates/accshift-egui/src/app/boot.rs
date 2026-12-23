@@ -289,6 +289,7 @@ impl AppModel {
             submenu_jobs: Vec::new(),
             task_jobs: Vec::new(),
             menu_switch: None,
+            running_game: None,
             rename_jobs: Vec::new(),
             input_mount: None,
             confirm_mount: None,
