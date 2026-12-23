@@ -14,7 +14,7 @@ impl Editor {
     /// the caret (Shift extends, a second press selects a word, a third
     /// the value), a drag extends by the press's unit. The secondary button
     /// places the caret too, for the field menu's Paste, unless it lands on
-    /// the selection, which Cut and Copy then act on.
+    /// the selection as shown, which Cut and Copy then act on.
     pub fn pointer(
         &mut self,
         ui: &Ui,
@@ -60,6 +60,7 @@ impl Editor {
         selected: &dyn Fn(Pos2) -> bool,
         hit: &dyn Fn(Pos2) -> (usize, bool),
     ) {
+        let shows_selection = !std::mem::take(&mut self.blurred);
         let (pressed, menu, origin, pos, down, time, shift) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
@@ -84,7 +85,7 @@ impl Editor {
             let Some(at) = origin.or(pos) else {
                 return;
             };
-            if !pressed && selected(at) {
+            if !pressed && shows_selection && selected(at) {
                 return;
             }
             let (p, up) = hit(at);

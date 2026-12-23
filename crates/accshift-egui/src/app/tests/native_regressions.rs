@@ -548,8 +548,7 @@ fn native_text_input_keeps_focus_for_vertical_arrows() {
     }
 }
 
-/// A text field holding "alpha beta" the pointer, the keyboard and the field
-/// menu act on.
+/// A text field the pointer, the keyboard and the field menu act on.
 struct FieldRig {
     ctx: Context,
     app: AppModel,
@@ -558,12 +557,16 @@ struct FieldRig {
 
 impl FieldRig {
     fn new() -> FieldRig {
+        FieldRig::holding("alpha beta")
+    }
+
+    fn holding(value: &str) -> FieldRig {
         let ctx = Context::default();
         let (app, _) = external_app(&ctx);
         let mut rig = FieldRig {
             ctx,
             app,
-            value: "alpha beta".into(),
+            value: value.into(),
         };
         rig.frame(vec![]);
         rig.frame(vec![]);
@@ -606,12 +609,13 @@ impl FieldRig {
             .collect()
     }
 
-    /// Just after character boundary `i`: past the border and the padding.
+    /// Just after character boundary `i` of a text shown from its start: past
+    /// the border and the padding.
     fn at(&self, i: usize) -> egui::Pos2 {
         use crate::ui::components::controls::text_input::settings_style;
         let vars = &self.app.booted().unwrap().theme.vars;
         let font = settings_style(vars).font;
-        let xs = crate::ui::text::offsets(&self.ctx, "alpha beta", &font).unwrap();
+        let xs = crate::ui::text::offsets(&self.ctx, &self.value, &font).unwrap();
         pos2(61.0 + xs[i] + 1.0, 140.0)
     }
 
@@ -682,6 +686,46 @@ fn a_right_click_in_the_selection_keeps_it_for_the_menu() {
     rig.select(0, 5);
     rig.menu(8, "selectAll");
     assert_eq!(rig.menu(2, "copy"), ["alpha beta"]);
+}
+
+#[test]
+fn a_click_in_a_field_too_narrow_for_its_text_lands_where_it_was_shown() {
+    // Regression: the field took the focus and scrolled to its caret, at the
+    // end, before it looked at what was under the pointer.
+    let long = "C:/Program Files (x86)/Some Launcher/Some Folder/launcher.exe";
+    let mut rig = FieldRig::holding(long);
+    rig.menu(3, "paste");
+    assert_eq!(rig.value, long.replacen("C:/", "C:/X", 1));
+
+    let mut rig = FieldRig::holding(long);
+    rig.select(3, 3);
+    rig.frame(vec![Event::Text("X".into())]);
+    assert_eq!(rig.value, long.replacen("C:/", "C:/X", 1), "a left click");
+}
+
+#[test]
+fn a_right_click_ignores_a_selection_the_field_no_longer_shows() {
+    // Regression: Paste replaced the whole text, still selected from the Tab
+    // that had entered the field.
+    let mut rig = FieldRig::new();
+    let key = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.frame(vec![key(true), key(false)]);
+    rig.frame(vec![]);
+    assert_eq!(
+        rig.ctx.memory(|m| m.focused()),
+        Some(Id::unique("menu-field"))
+    );
+    rig.ctx
+        .memory_mut(|m| m.surrender_focus(Id::unique("menu-field")));
+    rig.frame(vec![]);
+    rig.menu(6, "paste");
+    assert_eq!(rig.value, "alpha Xbeta");
 }
 
 #[test]

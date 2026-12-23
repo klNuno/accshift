@@ -123,7 +123,8 @@ pub(super) fn search_field(
         if gained {
             ed.focus(&next, ui.input(|i| i.key_pressed(Key::Tab)));
         }
-        let before = ed.view(&ctx, &next, false, &style, editor_rect, caret_w, true);
+        // As the last frame showed it, not scrolled to the caret yet.
+        let before = ed.view(&ctx, &next, false, &style, editor_rect, caret_w, !gained);
         let input: Vec<Event> = ui.input(|i| i.events.clone());
         let (caret, anchor) = (ed.caret, ed.anchor);
         let edited = ed.edit(ui, &response, &mut next, &rules, &before, &input);
