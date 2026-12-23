@@ -454,6 +454,18 @@ impl AppModel {
         true
     }
 
+    /// The same toast for a switch that still waits for an add.
+    pub(super) fn refuse_while_waiting(&mut self) -> bool {
+        let (Some(b), Some(waiting)) = (self.booted.as_ref(), self.waiting_switch.as_ref()) else {
+            return false;
+        };
+        let platform = platform_name(b, &waiting.platform);
+        let text = Text::with("personas.switchBusy", [("platform", platform)]);
+        self.toasts
+            .push(Toast::new(text, ToastKind::Info), std::time::Instant::now());
+        true
+    }
+
     fn persona_plan(&self, persona: Persona) -> Option<PersonaPlan> {
         let b = self.booted.as_ref()?;
         // A shortcut can fire while a platform toggle is still debounced.

@@ -263,6 +263,30 @@ fn a_failed_switch_opens_the_logs_and_keeps_its_retry() {
 }
 
 #[test]
+fn a_retry_during_another_switch_says_so() {
+    let ctx = Context::default();
+    let mut app = failed_switch(&ctx, "os error 5");
+    let mock = app.mock.clone().unwrap();
+    let id = app.toasts().toasts()[0].id;
+    assert!(mock.fail(SWITCH, None));
+    let mut held = HeldCommands::new(&mock);
+    held.hold(SWITCH);
+    app.apply_one(&ctx, Action::TabChange("roblox".into()));
+    settle(&mut app, &ctx);
+    app.apply_one(&ctx, Action::AccountSwitch("12345".into()));
+    pump::until(&mut app, &ctx, frame, |_| mock.waiting(SWITCH) == 1);
+    app.apply_one(&ctx, Action::Toast(ToastEvent::Action(id)));
+    assert!(
+        busy_on(&app, "Roblox"),
+        "SILENT_RETRY: {:?}",
+        toast_keys(&app)
+    );
+    // The retry stays for after.
+    let mut toasts = app.toasts().toasts().iter();
+    assert!(toasts.any(|t| t.id == id && t.action.is_some()));
+}
+
+#[test]
 fn a_switch_without_its_client_leads_to_the_platform_settings() {
     let ctx = Context::default();
     let app = failed_switch(&ctx, "Could not locate Steam executable");

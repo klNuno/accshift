@@ -413,21 +413,18 @@ impl AppModel {
                 self.logs_job = Some(self.jobs.run(|backend| backend.open_logs_folder()));
             }
             ToastEvent::Action(id) => {
-                if self.backup.holds_writes()
-                    || self.backup.restart_needed()
-                    || self.deep_links.controller.is_busy()
-                {
+                if self.backup.holds_writes() || self.backup.restart_needed() {
+                    return;
+                }
+                let allowed = self.booted.as_ref().is_some_and(|b| b.search_allowed());
+                // The toast stays, for a retry once the other switch is over.
+                if !allowed || self.refuse_while_switching() || self.refuse_while_waiting() {
                     return;
                 }
                 let Some(b) = self.booted.as_ref() else {
                     return;
                 };
-                if !b.search_allowed()
-                    || self.menu_switch.is_some()
-                    || b.personas.switching()
-                    || b.accounts.loading.switching_platform().is_some()
-                    || b.accounts.add_flow.is_active()
-                {
+                if self.deep_links.controller.is_busy() || b.accounts.add_flow.is_active() {
                     return;
                 }
                 let Some(action) = self.toasts.activate_action(id) else {
