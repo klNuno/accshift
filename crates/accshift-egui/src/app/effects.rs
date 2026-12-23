@@ -25,7 +25,7 @@ use crate::ui::components::controls::field_menu;
 /// A menu task that closes and opens a launcher, on the job pool.
 pub(super) struct MenuSwitch {
     /// The id of the launcher's platform.
-    pub(super) platform: &'static str,
+    pub(super) platform: String,
     /// The account whose card shows the task running, if it has one.
     pub(super) account_id: Option<String>,
     job: Pending<TaskOutcome>,
@@ -88,7 +88,7 @@ impl AppModel {
                     self.settle_backup_restore(ticket, allowed);
                     self.settle_persona_confirm(ticket, allowed);
                     self.settle_deep_link_confirm(ctx, ticket, allowed);
-                    self.settle_running_game(ticket, allowed);
+                    self.settle_running_game(ctx, ticket, allowed);
                 }
                 AppEffect::CustomMenu(id) => {
                     if let Some(target) = accshift_app::shortcuts::parse_account_menu_id(&id) {
@@ -230,8 +230,11 @@ impl AppModel {
             | PlatformTask::SteamSwitchMode { .. }
             | PlatformTask::SteamRunGame { .. } => Some("steam"),
             PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => Some("riot"),
+            // Signed in or not: the account may be the next one switched to.
+            PlatformTask::RestorePreviousSession { .. } => Some(b.nav.active_tab.as_str()),
             _ => None,
-        };
+        }
+        .map(String::from);
         if platform.is_some() && self.refuse_while_switching() {
             return false;
         }
@@ -243,6 +246,7 @@ impl AppModel {
         }
         let account_id = match &task {
             PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
+            PlatformTask::RestorePreviousSession { account_id, .. } => Some(account_id.clone()),
             _ => None,
         };
         let Some(settings) = self.booted.as_ref().map(|b| b.stores.settings().clone()) else {
@@ -313,7 +317,7 @@ impl AppModel {
             self.apply_task_effect(ctx, effect);
         }
         if let Some(platform) = switched {
-            self.reconcile_active(platform);
+            self.reconcile_active(&platform);
         }
         for result in renames {
             self.apply_effects(ctx, finish_rename_account(result));

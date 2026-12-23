@@ -173,6 +173,8 @@ fn an_unknown_platform_is_refused_by_every_platform_command() {
             .unwrap_err(),
         real.platform_forget_account("nope", "x", &CloseGame::NO)
             .unwrap_err(),
+        real.platform_restore_previous_session("nope", "x")
+            .unwrap_err(),
         real.platform_begin_setup("nope", &json!({})).unwrap_err(),
         real.platform_get_setup_status("nope", "s").unwrap_err(),
         real.platform_cancel_setup("nope", "s").unwrap_err(),
@@ -239,7 +241,7 @@ fn steam_lists_the_fixture_accounts_and_its_path_override() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(value[0]["app_id"], "730", "{value}");
+    assert_eq!(value[0]["app_id"], "730");
 }
 
 #[test]
@@ -530,6 +532,10 @@ fn a_locked_pin_refuses_the_switch_and_the_game_launch() {
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
     assert!(error.is_pin_locked());
     let error = real
+        .platform_restore_previous_session("steam", "alpha")
+        .unwrap_err();
+    assert_eq!(error.message, PIN_LOCKED_MESSAGE);
+    let error = real
         .steam_switch_account_and_launch_game("alpha", "730", false, "", "", &CloseGame::NO)
         .unwrap_err();
     assert_eq!(error.message, PIN_LOCKED_MESSAGE);
@@ -565,8 +571,9 @@ fn a_descriptor_platform_answers_a_dry_run_and_keeps_labels() {
     let descriptor = template.replace("${LIVE}", &live_json);
     let picked = scratch.root.join("picked.json");
     std::fs::write(&picked, descriptor).unwrap();
-    real.descriptor_install_file(picked.to_str().unwrap())
-        .unwrap();
+    let picked = picked.to_str().unwrap();
+    let digest = real.descriptor_preview_file(picked).unwrap().digest;
+    real.descriptor_install_file(picked, &digest).unwrap();
 
     let plan = real.platform_dry_run("egui-fixture", "a3f0c2d1").unwrap();
     assert_eq!(plan.platform_id, "egui-fixture");

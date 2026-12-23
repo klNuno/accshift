@@ -45,6 +45,11 @@ pub(super) enum Place {
         item: RegistryItem,
         known: Vec<Option<Vec<u8>>>,
     },
+    /// The secrets, encrypted.
+    Credential {
+        target: String,
+        known: Vec<Option<Vec<u8>>>,
+    },
 }
 
 impl Place {
@@ -60,6 +65,10 @@ impl Place {
                 item: item.clone(),
                 known: Vec::new(),
             },
+            StateItem::Credential(item) => Place::Credential {
+                target: item.target.clone(),
+                known: Vec::new(),
+            },
         };
         place.know_now()?;
         Ok(place)
@@ -70,6 +79,9 @@ impl Place {
         match self {
             Place::Path { live, known } => known.push(print_of(live)),
             Place::Value { item, known } => known.push(seal(value_text(item))?),
+            Place::Credential { target, known } => {
+                known.push(seal(cred::read(target)?.map(|found| found.blob))?)
+            }
         }
         Ok(())
     }
@@ -98,9 +110,29 @@ impl Place {
             {
                 known.push(None)
             }
+            (
+                Place::Credential { target, known },
+                RestoreStep::Credential {
+                    target: to,
+                    credential,
+                },
+            ) if target == to => known.push(seal(Some(credential.blob.clone()))?),
+            (Place::Credential { target, known }, RestoreStep::RemoveCredential { target: to })
+                if target == to =>
+            {
+                known.push(None)
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether `step` writes there.
+    fn is_of(&self, step: &Undo) -> bool {
+        match self {
+            Place::Path { live, .. } => step.live() == Some(live),
+            Place::Value { .. } | Place::Credential { .. } => step.live().is_none(),
+        }
     }
 
     /// Whether anyone but the restore wrote there. An item caught between its
@@ -116,17 +148,22 @@ impl Place {
                 !moving && !known.contains(&now)
             }
             Place::Value { item, known } => {
-                let now = value_text(item);
-                !known.iter().any(|text| match (text, &now) {
-                    (Some(text), Some(now)) => {
-                        crate::secrets::decrypt_bytes(text).is_ok_and(|text| text == now.as_bytes())
-                    }
-                    (None, None) => true,
-                    _ => false,
-                })
+                !is_known(known, value_text(item).as_deref().map(str::as_bytes))
             }
+            Place::Credential { target, known } => !cred::read(target)
+                .is_ok_and(|now| is_known(known, now.as_ref().map(|found| found.blob.as_slice()))),
         }
     }
+}
+
+fn is_known(known: &[Option<Vec<u8>>], now: Option<&[u8]>) -> bool {
+    known.iter().any(|sealed| match (sealed, now) {
+        (Some(sealed), Some(now)) => {
+            crate::secrets::decrypt_bytes(sealed).is_ok_and(|bytes| bytes == now)
+        }
+        (None, None) => true,
+        _ => false,
+    })
 }
 
 fn value_text(item: &RegistryItem) -> Option<String> {
@@ -137,8 +174,8 @@ fn same_value(one: &RegistryItem, other: &RegistryItem) -> bool {
     one.root == other.root && one.key == other.key && one.value == other.value
 }
 
-fn seal(text: Option<String>) -> Result<Option<Vec<u8>>, String> {
-    text.map(|text| crate::secrets::encrypt_bytes(text.as_bytes()))
+fn seal(data: Option<impl AsRef<[u8]>>) -> Result<Option<Vec<u8>>, String> {
+    data.map(|data| crate::secrets::encrypt_bytes(data.as_ref()))
         .transpose()
         .map_err(|e| e.to_string())
 }
@@ -212,7 +249,7 @@ impl DescriptorService {
             let live = match item {
                 StateItem::File(file) => runtime.spec_path(&file.live)?,
                 StateItem::Dir(dir) => runtime.spec_path(&dir.live)?,
-                StateItem::Value(_) => continue,
+                StateItem::Value(_) | StateItem::Credential(_) => continue,
             };
             paths.push(staging_path(&live));
         }
@@ -269,6 +306,14 @@ impl DescriptorService {
                     .any(|place| place.touched(&journal.steps));
             if used {
                 journal.in_doubt = self.only_the_launcher_names();
+                // Only accshift writes in the account folders: a swap of two
+                // captures is undone, or one cut halfway would lose both.
+                let (live, mut swaps) = std::mem::take(&mut journal.steps)
+                    .into_iter()
+                    .partition(|step| journal.places.iter().any(|place| place.is_of(step)));
+                journal.steps = live;
+                failures = roll_back(&mut swaps, &mut journal.staging);
+                journal.steps.append(&mut swaps);
             } else {
                 failures = roll_back(&mut journal.steps, &mut journal.staging);
                 if !failures.is_empty() {
@@ -337,7 +382,10 @@ impl DescriptorService {
     }
 
     /// The restore the last journal tells of. The descriptor may have changed
-    /// since: nothing outside its roots is touched, whatever the file says.
+    /// since: nothing outside its roots and the account folders is touched,
+    /// whatever the file says. The launcher may have been replaced too: both
+    /// generations have their roots, when the one that is not installed still
+    /// has folders here.
     fn read_journal(&self, app: &dyn AppContext) -> Result<Option<RestoreJournal>, String> {
         let path = self.journal_path(app)?;
         let bytes = match fs::read(&path) {
@@ -360,13 +408,27 @@ impl DescriptorService {
             }
         };
         let runtime = self.runtime(app)?;
-        let allowed = |path: &Path| runtime.sandbox.ensure_allowed(path).is_ok();
-        let roots = &runtime.profile.roots;
+        let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
+        let sandboxes = self
+            .generations()
+            .filter_map(|profile| Sandbox::new(&profile.roots, &runtime.resolver).ok())
+            .collect::<Vec<_>>();
+        let allowed = |path: &Path| {
+            path.parent() == Some(snapshots.as_path())
+                || sandboxes
+                    .iter()
+                    .any(|sandbox| sandbox.ensure_allowed(path).is_ok())
+        };
         journal.steps.retain(|step| match step {
             Undo::File { live, .. } | Undo::Dir { live, .. } => {
                 allowed(live) && step.backup_is_ours()
             }
-            Undo::Value { item, .. } => roots.cover_key(item.root, &item.key),
+            Undo::Value { item, .. } => self
+                .generations()
+                .any(|profile| profile.roots.cover_key(item.root, &item.key)),
+            Undo::Credential { target, .. } => self
+                .generations()
+                .any(|profile| profile.roots.credentials.contains(target)),
         });
         journal.staging.retain(|path| allowed(path));
         Ok(Some(journal))
@@ -458,7 +520,8 @@ impl DescriptorService {
     }
 
     /// The startup pass. A running launcher holds the files, so its restore
-    /// waits for the next operation, which closes it.
+    /// waits for the next operation, which closes it. A swap of two captures
+    /// touches none of them, and the account has no capture until it is undone.
     pub(crate) fn settle_at_startup(&self, app: &dyn AppContext) -> Result<(), String> {
         let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
         remove(&snapshots.join(IDENTITY_SCRATCH_DIR))?;
@@ -467,7 +530,10 @@ impl DescriptorService {
         for account in fs::read_dir(&snapshots).into_iter().flatten().flatten() {
             snapshot_crypto::settle_interrupted_captures(&account.path())?;
         }
-        if !self.journal_path(app)?.exists() || self.is_running() {
+        let swap_only = |journal: RestoreJournal| !journal.done && journal.places.is_empty();
+        if !self.journal_path(app)?.exists()
+            || self.is_running() && !self.read_journal(app)?.is_some_and(swap_only)
+        {
             return Ok(());
         }
         self.undo_interrupted_restore(app)

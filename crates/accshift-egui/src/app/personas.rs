@@ -479,7 +479,7 @@ impl AppModel {
         });
         let menu = self.menu_switch.as_ref();
         let Some(platform) = switching_platform(b)
-            .or_else(|| menu.map(|switch| platform_name(b, switch.platform)))
+            .or_else(|| menu.map(|switch| platform_name(b, &switch.platform)))
             .or(persona)
         else {
             return false;

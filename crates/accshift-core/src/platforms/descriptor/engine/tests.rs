@@ -5,9 +5,13 @@ use std::sync::Arc;
 
 mod adoption;
 mod captures;
+mod clearing;
 mod closing;
+mod epic;
+mod file_identity;
 mod interrupted;
 mod journal_writes;
+mod previous;
 mod used_after_a_cut;
 
 struct TempCtx {
@@ -126,6 +130,12 @@ fn config_guard() -> std::sync::MutexGuard<'static, ()> {
 fn service(live_root: &Path) -> DescriptorService {
     let descriptor = Descriptor::parse("test", &fixture(live_root)).unwrap();
     DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+}
+
+/// A setup up to the launch, on the launcher installed now.
+fn begin(service: &DescriptorService, ctx: &dyn AppContext) -> Result<BeginOutcome, String> {
+    let start = service.generation()?;
+    service.begin_steps(ctx, &start, &mut false)
 }
 
 fn seed_live_session(live_root: &Path, marker: &[u8]) {
@@ -436,9 +446,14 @@ fn recapturing_frees_the_previous_capture_keyring_entries() {
     let after_first = crate::secrets::backend::entry_count();
     assert_eq!(after_first, 2, "one entry per encrypted snapshot file");
 
+    // The capture it replaces is kept once, with entries of its own.
+    seed_live_session(&live, b"between");
+    service.save_snapshot(&ctx, "aaaa1111").unwrap();
+    assert_eq!(crate::secrets::backend::entry_count(), 2 * after_first);
+
     seed_live_session(&live, b"second");
     service.save_snapshot(&ctx, "aaaa1111").unwrap();
-    assert_eq!(crate::secrets::backend::entry_count(), after_first);
+    assert_eq!(crate::secrets::backend::entry_count(), 2 * after_first);
 
     // The snapshot still reads back, so nothing live was freed either.
     service.restore_snapshot(&ctx, "aaaa1111").unwrap();
@@ -510,7 +525,9 @@ fn clearing_the_live_state_removes_exactly_what_setup_declares() {
     seed_live_session(&live, b"session");
     fs::write(live.join("keep-me.txt"), b"preferences").unwrap();
 
-    service.clear_live_state(&ctx).unwrap();
+    service
+        .clear_live_state(&service.runtime(&ctx).unwrap())
+        .unwrap();
 
     assert!(!live.join("session.json").exists());
     assert!(!live.join("auth").exists());
@@ -1149,6 +1166,41 @@ fn accounts_added_outside_the_app_are_discovered_and_stay_forgotten_once_forgott
     let _ = fs::remove_dir_all(&root);
 }
 
+// The log still names the account that left: a folder is the first sign.
+#[cfg(windows)]
+#[test]
+fn an_account_the_log_does_not_name_yet_is_added_from_its_folder() {
+    let _config = config_guard();
+    let root = scratch("discovery-add");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let json = log_fixture(&live).replace(
+        r#""setup": {"#,
+        r#""setup": { "trigger": [{ "kind": "newIdentity" }],"#,
+    );
+    let descriptor = Descriptor::parse("test", &json).unwrap();
+    let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+    fs::create_dir_all(live.join("logs")).unwrap();
+    fs::write(
+        live.join("logs").join("launcher_log.txt"),
+        format!("AccountStartupUser.cpp User: {UUID_ONE}\n"),
+    )
+    .unwrap();
+    fs::write(live.join("user.dat"), b"one").unwrap();
+
+    let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    fs::create_dir_all(live.join("savegames").join(UUID_TWO)).unwrap();
+    fs::write(live.join("user.dat"), b"two").unwrap();
+    let status = service
+        .get_setup_status(ctx.clone(), &started.setup_id)
+        .unwrap();
+    assert_eq!(
+        (status.state.as_str(), status.account_id.as_str()),
+        ("ready", UUID_TWO)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 // Regression: only the profiles that ask for the blocklist read it back, while
 // every one that has to remember a forgotten account writes to it.
 #[test]
@@ -1434,10 +1486,11 @@ fn a_capture_gate_that_does_not_hold_stops_the_capture() {
 
     // The store exists but holds nothing: the user signed out by hand.
     fs::create_dir_all(live.join("Local Storage").join("leveldb")).unwrap();
-    assert!(!service.capture_worth_running(&ctx));
+    let runtime = service.runtime(&ctx).unwrap();
+    assert!(!service.capture_worth_running(&runtime));
 
     seed_store(&live, SNOWFLAKE, None);
-    assert!(service.capture_worth_running(&ctx));
+    assert!(service.capture_worth_running(&runtime));
     let _ = fs::remove_dir_all(&root);
 }
 

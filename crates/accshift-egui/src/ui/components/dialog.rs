@@ -40,10 +40,12 @@ use accshift_app::actions::dialogs::{ConfirmDialogState, InputDialogState};
 use accshift_app::i18n::{self, Locale};
 use accshift_theme::ResolvedTheme;
 
+use super::controls::scroll;
 use super::controls::text_input::{self, InputKind, TextInputProps};
 use super::controls::{take_focus, WHITE};
 use crate::app::vars::{rgba, Vars};
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{self, Animation, Keyframes, Timing, Transition};
 use crate::ui::backdrop_filter::Mark;
 use crate::ui::css;
@@ -57,6 +59,10 @@ const GAP: f32 = 12.0;
 const PADDING: f32 = 16.0;
 /// `.actions { gap: 8px }`.
 const ACTIONS_GAP: f32 = 8.0;
+/// Kept free above and below a dialog as tall as the window, as at its sides.
+const MARGIN: f32 = 12.0;
+/// Between a message that scrolls and its bar.
+const BAR_GAP: f32 = 4.0;
 /// `overlay-fade-in 100ms ease-out`.
 const FADE: Animation = Animation::new(0.1, Timing::EASE_OUT);
 /// `dialog-slide-in 120ms ease-out`.
@@ -337,7 +343,7 @@ fn title_style(v: &Vars) -> TextStyle {
 }
 
 /// Height of `text` wrapped to `width` in `style`.
-fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> f32 {
+pub(super) fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> f32 {
     let one = style.line_box(ctx).map_or(style.size * 1.5, |l| l.height);
     text::layout(
         ctx,
@@ -348,14 +354,17 @@ fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> f32 
     .map_or(one, |l| l.height)
 }
 
-/// `BaseDialog`: the overlay and the dialog box with its title; `body`
+/// `BaseDialog`: the overlay and the dialog box with its title, `message`
+/// describing it to a screen reader; `body`
 /// draws the rest inside the box's transform and opacity. Returns whether a
 /// click landed on the overlay outside the box, and what the body returned.
+#[allow(clippy::too_many_arguments)]
 fn base<R>(
     ui: &mut Ui,
     props: &DialogProps,
     id: Id,
     title: &str,
+    message: Option<&str>,
     width: f32,
     children: &[(f32, f32)],
     body: impl FnOnce(&mut Ui, &Column) -> R,
@@ -400,7 +409,7 @@ fn base<R>(
         * TSTransform::from_translation(-centre);
     let out = ui
         .with_visual_transform(transform, |ui| {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(props.viewport));
+            let mut child = a11y::dialog(ui, props.viewport, title, message);
             child.multiply_opacity(slide);
             let boxed = snap::rect(column.boxed, ppp);
             child.interact(boxed, id.with("box"), Sense::click());
@@ -419,7 +428,7 @@ fn base<R>(
                 ..BoxStyle::default()
             }
             .paint(child.painter(), boxed);
-            text::paint(child.painter(), column.title, title, &title_style);
+            a11y::label(&child, column.title, id.with("title"), title, &title_style);
             body(&mut child, &column)
         })
         .inner;
@@ -484,7 +493,8 @@ pub const CONFIRM_ID: &str = "accshift-confirm-dialog";
 pub const INPUT_ID: &str = "accshift-input-dialog";
 /// The confirm dialog: `width: min(360px, 100vw - 24px)`, the message
 /// in 12 px `--fg-muted` (`line-height: 1.35`, `pre-line`), Cancel and the
-/// confirm button in `--confirm-bg` (the danger red by default).
+/// confirm button in `--confirm-bg` (the danger red by default). A message too
+/// tall for the window scrolls, so the buttons stay in it.
 pub fn confirm_dialog(
     ui: &mut Ui,
     props: &DialogProps,
@@ -492,6 +502,7 @@ pub fn confirm_dialog(
     confirm_bg: Rgba,
 ) -> Vec<DialogEvent> {
     let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
     let v = props.vars;
     let id = Id::unique(CONFIRM_ID).with(props.mount);
     let title = state.title.resolve(props.locale);
@@ -499,12 +510,11 @@ pub fn confirm_dialog(
     let cancel_label = i18n::translate(props.locale, "common.cancel");
     let confirm_label = state.confirm_label().resolve(props.locale);
     let width = 360f32.min(crate::zoom::viewport(&ctx).x - 24.0);
-    let border = snap::border_width(v.border_px(), ctx.pixels_per_point());
+    let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
     let message_style = TextStyle::new(12.0, 400)
         .line_height(LineHeight::Px(16.2))
         .color(v.fg_muted.to_color32());
-    let message_h = text_height(&ctx, &message, &message_style, inner);
     let cancel = cancel_button(id.with("cancel"), &cancel_label, v);
     let confirm = Button {
         id: id.with("confirm"),
@@ -514,8 +524,20 @@ pub fn confirm_dialog(
         enabled: true,
         eased: true,
     };
-    let actions_h = 30.0 + 2.0 * snap::border_width(cancel.border, ctx.pixels_per_point());
+    let actions_h = 30.0 + 2.0 * snap::border_width(cancel.border, ppp);
     let order = [cancel.id, confirm.id];
+    let title_h = text_height(&ctx, &title, &title_style(v), inner);
+    let around = 2.0 * (MARGIN + border + PADDING + GAP) + title_h + actions_h;
+    let room = (props.viewport.height() - around).max(0.0);
+    let mut message_w = inner;
+    let mut message_h = text_height(&ctx, &message, &message_style, message_w);
+    let scrolls = scroll::overflows(room, message_h);
+    if scrolls {
+        message_w -= scroll::WIDTH + BAR_GAP;
+        message_h = text_height(&ctx, &message, &message_style, message_w);
+    }
+    let scroll_id = id.with("scroll");
+    let mut offset = ctx.data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
 
     let focused = ctx.memory(|m| m.focused());
     trap_focus(&ctx, &order, focused);
@@ -525,8 +547,12 @@ pub fn confirm_dialog(
         props,
         id,
         &title,
+        Some(&message),
         width,
-        &[(message_h, 0.0), (actions_h, 0.0)],
+        &[
+            (if scrolls { room } else { message_h }, 0.0),
+            (actions_h, 0.0),
+        ],
         |ui, column| {
             if ctx.data(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
                 // At open: Cancel for a destructive confirm.
@@ -538,7 +564,19 @@ pub fn confirm_dialog(
                 ctx.memory_mut(|m| m.request_focus(first));
                 ctx.data_mut(|d| d.insert_temp(id.with("focused"), true));
             }
-            text::paint(ui.painter(), column.children[0], &message, &message_style);
+            let area = column.children[0];
+            let name = id.with("message");
+            if scrolls {
+                let mut view = ui.new_child(UiBuilder::new().max_rect(area));
+                view.shrink_clip_rect(snap::rect(area, ppp));
+                let top = pos2(area.left(), area.top() - offset);
+                let whole = Rect::from_min_size(top, vec2(message_w, message_h));
+                a11y::label(&view, whole, name, &message, &message_style);
+                scroll::scroll(ui, area, scroll_id, &mut offset, message_h, v);
+                ctx.data_mut(|d| d.insert_temp(scroll_id, offset));
+            } else {
+                a11y::label(ui, area, name, &message, &message_style);
+            }
             let rects = button_rects(&ctx, column.children[1], &[&cancel, &confirm]);
             let c = button(ui, rects[0], &cancel, props, cancel_look(v), false);
             let k = button(
@@ -635,39 +673,55 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
     trap_focus(&ctx, &[ok.id], focused);
     // Escape closes nothing here; no widget under the modal takes it.
     ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    let (_, pressed) = base(ui, props, id, title, width, &children, |ui, column| {
-        if focused != Some(ok.id) {
-            ctx.memory_mut(|m| m.request_focus(ok.id));
-        }
-        text::paint(ui.painter(), column.children[0], message, &message_style);
-        if let Some(error) = error {
-            text::paint(ui.painter(), column.children[1], error, &error_style);
-        }
-        let row = column.children[column.children.len() - 1];
-        let rects = button_rects(&ctx, row, &[&ok]);
-        button(
-            ui,
-            rects[0],
-            &ok,
-            props,
-            |hovered| ButtonLook {
-                // `:hover { filter: brightness(0.85) }`.
-                background: if hovered {
-                    button_bg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_bg.a))
-                } else {
-                    button_bg
+    let (_, pressed) = base(
+        ui,
+        props,
+        id,
+        title,
+        Some(message),
+        width,
+        &children,
+        |ui, column| {
+            if focused != Some(ok.id) {
+                ctx.memory_mut(|m| m.request_focus(ok.id));
+            }
+            let at = column.children[0];
+            a11y::label(ui, at, id.with("message"), message, &message_style);
+            if let Some(error) = error {
+                a11y::alert(
+                    ui,
+                    column.children[1],
+                    id.with("error"),
+                    error,
+                    &error_style,
+                );
+            }
+            let row = column.children[column.children.len() - 1];
+            let rects = button_rects(&ctx, row, &[&ok]);
+            button(
+                ui,
+                rects[0],
+                &ok,
+                props,
+                |hovered| ButtonLook {
+                    // `:hover { filter: brightness(0.85) }`.
+                    background: if hovered {
+                        button_bg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_bg.a))
+                    } else {
+                        button_bg
+                    },
+                    color: if hovered {
+                        button_fg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_fg.a))
+                    } else {
+                        button_fg
+                    },
+                    border_color: Rgba::TRANSPARENT,
+                    opacity: 1.0,
                 },
-                color: if hovered {
-                    button_fg.mix(0.85, Rgba::new(0.0, 0.0, 0.0, button_fg.a))
-                } else {
-                    button_fg
-                },
-                border_color: Rgba::TRANSPARENT,
-                opacity: 1.0,
-            },
-            true,
-        )
-    });
+                true,
+            )
+        },
+    );
     let enter = ctx.input(|i| i.key_pressed(Key::Enter));
     pressed.clicked || (enter && pressed.focused)
 }
@@ -720,8 +774,15 @@ pub fn input_dialog(
     let focused = ctx.memory(|m| m.focused());
     trap_focus(&ctx, &order, focused);
     let mut value = state.value().to_string();
-    let (overlay_clicked, (edited, cancel_hit, ok_hit)) =
-        base(ui, props, id, &title, 280.0, &children, |ui, column| {
+    let (overlay_clicked, (edited, cancel_hit, ok_hit)) = base(
+        ui,
+        props,
+        id,
+        &title,
+        None,
+        280.0,
+        &children,
+        |ui, column| {
             if ctx.data(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
                 ctx.memory_mut(|m| m.request_focus(input_id));
                 ctx.data_mut(|d| d.insert_temp(id.with("focused"), true));
@@ -767,7 +828,8 @@ pub fn input_dialog(
                 true,
             );
             (events.changed, c, o)
-        });
+        },
+    );
     let mut events = Vec::new();
     if edited {
         events.push(DialogEvent::Input(value.clone()));

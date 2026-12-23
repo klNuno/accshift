@@ -867,3 +867,44 @@ fn another_operation_waits_for_a_forget_that_still_asks() {
         assert_eq!(mock.seen(FORGET), 1, "{name}");
     }
 }
+
+// Regression: the key was told of a failure, then the switch ran.
+#[test]
+fn a_yes_about_a_game_waits_for_the_forget_of_another_platform() {
+    for leaves in [false, true] {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        app.apply_one(&ctx, Action::TabChange("riot".into()));
+        wait(&mut app, &ctx, settled);
+        let accounts = &app.booted().unwrap().accounts;
+        let account_id = accounts.loading.loader.accounts()[0].id.clone();
+        let task = PlatformTask::Forget {
+            platform_id: "riot".into(),
+            account_id,
+            toast: Text::key("steam.forgotAccount"),
+        };
+        assert!(app.run_platform_task(task, CloseGame::NO));
+        mock.run_steam_game("Hades");
+        link(&mut app, THIRD);
+        wait(&mut app, &ctx, |app| app.confirm_mount.is_some());
+        let mut held = HeldCommands::new(&mock);
+        held.hold(FORGET);
+        run_out(&mut app, &ctx);
+        wait(&mut app, &ctx, |_| mock.waiting(FORGET) == 1);
+        app.apply_confirm_dialog(&ctx, app.confirm_mount.unwrap(), DialogEvent::Confirm);
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(SWITCH), 1, "ran under the forget");
+        assert!(app.deep_links.controller.is_busy(), "answered too early");
+        if leaves {
+            app.apply_one(&ctx, Action::TabChange("riot".into()));
+        }
+        held.release(FORGET);
+        wait(&mut app, &ctx, |app| !app.deep_links.controller.is_busy());
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(SWITCH), if leaves { 1 } else { 2 });
+        let switched = Some("toast.deepLinkSwitched");
+        let toasts = app.toasts().toasts();
+        let told = toasts.iter().any(|t| t.text.key_str() == switched);
+        assert_eq!(told, !leaves, "{toasts:?}");
+    }
+}

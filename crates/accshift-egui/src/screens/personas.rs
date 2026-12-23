@@ -36,6 +36,7 @@ use crate::app::Action;
 use crate::icons;
 use crate::screens::persona_wizard::{self, Outcome};
 use crate::theme::Rgba;
+use crate::ui::a11y;
 use crate::ui::anim::{self, Timing, Transition};
 use crate::ui::backdrop_filter::Mark;
 use crate::ui::components::controls::{button, scroll, FocusCtx};
@@ -325,12 +326,13 @@ pub fn draw(ui: &mut Ui, rect: Rect, mut input: PersonasInput) -> Vec<Action> {
     if lay.hint_h > 0.0 {
         let top = origin.y + lay.grid_h + HINT_TOP;
         let text = translate(input.locale, "personas.emptyHint");
-        text::paint(
-            ui.painter(),
+        a11y::label(
+            ui,
             Rect::from_min_size(
                 pos2(origin.x + 2.0, top),
                 vec2(lay.col.max(full) - 4.0, lay.hint_h),
             ),
+            Id::unique("personas-empty"),
             &text,
             &hint_style(v),
         );

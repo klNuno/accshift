@@ -80,6 +80,18 @@ impl DescriptorService {
             IdentitySource::LogTail { .. } => {
                 self.read_identity_from_log(runtime).map(bare_identity)
             }
+            IdentitySource::JsonFile { path, key } => {
+                match json_value(&read_session_file(runtime, path)?, key)? {
+                    Value::String(id) => Some(id),
+                    Value::Number(id) => Some(id.to_string()),
+                    _ => None,
+                }
+                .map(bare_identity)
+            }
+            IdentitySource::IniFile { path, section, key } => {
+                session::ini_value(&read_session_file(runtime, path)?, section, key)
+                    .map(bare_identity)
+            }
             // Nothing readable: the account is whatever we last put there.
             IdentitySource::Synthetic => None,
             IdentitySource::NativeHook { name, paths } => {
@@ -483,4 +495,8 @@ impl DescriptorService {
     ) -> Result<PathBuf, String> {
         Ok(crate::storage::platform_snapshots_dir(app, &self.descriptor.id)?.join(account_id))
     }
+}
+
+fn read_session_file(runtime: &Runtime<'_>, path: &PathSpec) -> Option<String> {
+    fs::read_to_string(runtime.spec_path(path).ok()?).ok()
 }

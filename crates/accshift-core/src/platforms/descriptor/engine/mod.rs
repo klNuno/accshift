@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -28,12 +29,13 @@ use crate::platforms::{
     PlatformService, SetupStatus,
 };
 use crate::snapshot_crypto::{
-    self, decrypted_copy_file, delete_encrypted_file_secret, free_dir_secrets,
-    read_decrypted_bytes, DirCopyOptions,
+    self, decrypted_copy_file, free_dir_secrets, read_decrypted_bytes, DirCopyOptions,
+    PREVIOUS_CAPTURE_DIR,
 };
 use crate::{AppContext, AppCtx};
 
 use super::config_bridge;
+use super::cred::{self, Credential};
 use super::hooks::{self, HookContext, HookIdentity};
 use super::paths::{lexically_normalise, path_starts_with, PathResolver, Sandbox};
 use super::plan::{DryRunPlan, PlanAction, PlanStep, PlanTargetKind};
@@ -43,6 +45,7 @@ use super::schema::{
     IdentitySource, OsProfile, PathSpec, PathTemplate, RegistryItem, INSTALL_DIR,
 };
 
+mod clearing;
 mod dry_run;
 mod executable;
 mod fs_probe;
@@ -80,6 +83,8 @@ pub struct DescriptorAccount {
     pub label: String,
     pub last_used_at: Option<u64>,
     pub snapshot_saved: bool,
+    /// The capture the latest one replaced is still there to bring back.
+    pub previous_session: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +92,13 @@ pub struct DescriptorAccount {
 struct DescriptorStartupSnapshot {
     accounts: Vec<DescriptorAccount>,
     current_account: String,
+}
+
+/// Which of an account's captures a switch puts in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    Latest,
+    Previous,
 }
 
 /// Where the first half of a setup flow left off.
@@ -104,14 +116,24 @@ struct SetupJob {
     known_account_ids: HashSet<String>,
     /// When the flow began, for the conditions that hold only after a delay.
     started_at: u64,
+    /// The account signed in at the start, when it is listed under an id we
+    /// minted: its own id is on no row, and it is not a new account.
+    listed_under_another_id: Option<String>,
     /// The user signed in, and the launcher has yet to close.
     closing: bool,
+    /// The flow reached the launcher's next generation. While that one updates
+    /// itself, what is left of the old one says nothing about this sign-in.
+    on_successor: bool,
 }
 
 pub struct DescriptorService {
     descriptor: Descriptor,
     origin: DescriptorOrigin,
     jobs: SetupJobs<SetupJob>,
+    /// Where the launcher's next generation may be installed, there or not.
+    successor_places: OnceLock<Vec<PathBuf>>,
+    /// Whether the last look found it, and how often that changed.
+    successor_seen: Mutex<(bool, usize)>,
     /// Overrides the environment templates resolve against, so tests run
     /// against a fabricated machine.
     #[cfg(test)]
@@ -139,6 +161,9 @@ struct TestProbes {
     power_cut_at: std::sync::Mutex<Option<usize>>,
     /// Runs before each step of a restore.
     at_restore_step: std::sync::Mutex<Option<StepHook>>,
+    /// Looks for the launcher's next generation, and what runs before each.
+    looks: std::sync::atomic::AtomicUsize,
+    at_look: std::sync::Mutex<Option<StepHook>>,
 }
 
 #[cfg(test)]
@@ -160,6 +185,8 @@ impl DescriptorService {
             descriptor,
             origin,
             jobs: SetupJobs::new(label, DEFAULT_SETUP_TTL_MS),
+            successor_places: OnceLock::new(),
+            successor_seen: Mutex::default(),
             #[cfg(test)]
             env_override: None,
             #[cfg(test)]
@@ -193,13 +220,54 @@ impl DescriptorService {
     // Runtime assembly
     // -----------------------------------------------------------------------
 
+    /// What the descriptor says of the launcher this machine has.
     fn profile(&self) -> Result<&OsProfile, String> {
-        self.descriptor.current_profile().ok_or_else(|| {
+        let profile = self.descriptor.current_profile().ok_or_else(|| {
             format!(
                 "{} is not supported on this operating system",
                 self.descriptor.name
             )
-        })
+        })?;
+        let Some(next) = profile.successor.as_deref() else {
+            return Ok(profile);
+        };
+        let found = self.has_successor(next);
+        let mut seen = self.successor_seen();
+        if seen.0 != found {
+            *seen = (found, seen.1 + 1);
+        }
+        Ok(if found { next } else { profile })
+    }
+
+    fn successor_seen(&self) -> MutexGuard<'_, (bool, usize)> {
+        self.successor_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The launcher an operation starts on, for [`Self::still_on`].
+    fn generation(&self) -> Result<Generation<'_>, String> {
+        let profile = self.profile()?;
+        let changes = self.successor_seen().1;
+        Ok(Generation { profile, changes })
+    }
+
+    /// Stops an operation before it writes, when any look since its start
+    /// found the other launcher: a launcher that updates itself is gone for a
+    /// moment. One would be captured and the session of the other replaced.
+    fn still_on(&self, start: &Generation<'_>) -> Result<(), String> {
+        self.profile()?;
+        if self.successor_seen().1 == start.changes {
+            return Ok(());
+        }
+        Err(format!("{}{LAUNCHER_REPLACED}", self.descriptor.name))
+    }
+
+    /// Every generation of the launcher the descriptor knows on this system.
+    fn generations(&self) -> impl Iterator<Item = &OsProfile> {
+        let first = self.descriptor.current_profile();
+        let next = first.and_then(|profile| profile.successor.as_deref());
+        first.into_iter().chain(next)
     }
 
     fn base_resolver(&self) -> PathResolver {
@@ -257,6 +325,12 @@ struct ReadView<'a> {
     /// The account signed in now, from whichever source the descriptor names.
     current: Option<String>,
     snapshots: Option<PathBuf>,
+}
+
+/// See [`DescriptorService::generation`].
+struct Generation<'a> {
+    profile: &'a OsProfile,
+    changes: usize,
 }
 
 /// One operation's resolved view of a descriptor.
@@ -332,6 +406,32 @@ fn reads_untracked_sessions(profile: &OsProfile) -> bool {
         && !matches!(profile.identity.source, IdentitySource::Synthetic)
 }
 
+/// Whether nothing on the machine says whose session is live, so a capture may
+/// be filed under the wrong account and the one it replaces is worth keeping.
+fn keeps_previous(profile: &OsProfile) -> bool {
+    matches!(profile.identity.source, IdentitySource::Synthetic)
+}
+
+/// Whether the id is read out of the session itself: a hook reads it there, and
+/// so do the sources that name a session file.
+fn session_names_itself(source: &IdentitySource) -> bool {
+    matches!(source, IdentitySource::NativeHook { .. }) || source.session_file().is_some()
+}
+
+/// Whether an add clears what the id is read from: one read after that comes
+/// from a new sign-in.
+fn add_clears_identity(profile: &OsProfile) -> bool {
+    let source = &profile.identity.source;
+    match source.session_file() {
+        Some(path) => profile
+            .state
+            .files
+            .iter()
+            .any(|item| item.clear_on_setup && item.live == *path),
+        None => session_names_itself(source),
+    }
+}
+
 /// How far back from an id a log line is searched for the word that says the
 /// id belongs to an account, rather than being any other identifier on the line.
 const NEAR_WORD_WINDOW: usize = 10;
@@ -361,12 +461,14 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
     }
     match &profile.identity.source {
         IdentitySource::LogTail { path, .. } => placeholders.extend(path.placeholders()),
+        // Its file is one of the state files, read above.
+        IdentitySource::JsonFile { .. } | IdentitySource::IniFile { .. } => {}
         IdentitySource::NativeHook { paths, .. } => {
             for path in paths.values() {
                 placeholders.extend(path.placeholders());
             }
         }
-        _ => {}
+        IdentitySource::Registry { .. } | IdentitySource::Synthetic => {}
     }
     for condition in profile
         .setup
@@ -382,15 +484,18 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
 
 fn collect_condition_placeholders(condition: &Condition, out: &mut Vec<String>) {
     match condition {
-        Condition::NewIdentity | Condition::IdentityPresent | Condition::SinceStart { .. } => {}
+        Condition::NewIdentity
+        | Condition::IdentityPresent
+        | Condition::SinceStart { .. }
+        | Condition::CredentialPresent { .. } => {}
         Condition::AnyOf { conditions } => {
             for nested in conditions {
                 collect_condition_placeholders(nested, out);
             }
         }
-        Condition::PathNonEmpty { path, .. } | Condition::PathFresh { path, .. } => {
-            out.extend(path.placeholders())
-        }
+        Condition::PathNonEmpty { path, .. }
+        | Condition::PathFresh { path, .. }
+        | Condition::JsonValue { path, .. } => out.extend(path.placeholders()),
     }
 }
 
@@ -428,6 +533,35 @@ pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
     message
         .strip_suffix(STILL_RUNNING_END)?
         .split_once(STILL_RUNNING)
+}
+
+/// Opens the error of a restore that went through and only left the launcher
+/// closed.
+const RESTORED_NOT_STARTED: &str = "The previous session is back, but its launcher did not start: ";
+
+/// Whether the error of a restore only says that the launcher did not start.
+/// The sessions are swapped: asking again would swap them back.
+pub fn restored_without_launcher(message: &str) -> bool {
+    message.starts_with(RESTORED_NOT_STARTED)
+}
+
+/// What follows the launcher's name when its session belongs to nobody known.
+const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign out there, or sign back in if you already did, then try again.";
+
+/// The launcher named by the error of an operation that stopped rather than
+/// replace a session it could not name, `None` for any other error.
+pub fn unnamed_session(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_SESSION)
+}
+
+/// What follows the name of a launcher that was replaced during an operation.
+const LAUNCHER_REPLACED: &str =
+    " is being updated, so its session was left as it was. Wait until it is done, then try again.";
+
+/// The launcher named by the error of an operation that stopped because the
+/// launcher was replaced meanwhile, `None` for any other error.
+pub fn launcher_replaced(message: &str) -> Option<&str> {
+    message.strip_suffix(LAUNCHER_REPLACED)
 }
 
 /// The engine works on plain messages; the one a caller can act on is typed.
@@ -492,6 +626,10 @@ impl PlatformService for DescriptorService {
         _params: Value,
     ) -> Result<(), PlatformError> {
         self.switch(&app, account_id).map_err(typed_error)
+    }
+
+    fn restore_previous_session(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {
+        self.restore_previous(&app, account_id).map_err(typed_error)
     }
 
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {

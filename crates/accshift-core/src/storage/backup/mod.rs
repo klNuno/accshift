@@ -55,12 +55,14 @@ use serde_json::Map;
 mod checks;
 mod export;
 mod names;
+mod platforms;
 mod restore;
 mod sources;
 
 pub use self::checks::*;
 pub use self::export::*;
 use self::names::*;
+pub use self::platforms::*;
 pub use self::restore::*;
 use self::sources::*;
 
@@ -130,6 +132,10 @@ pub struct BackupPreview {
     /// it against the bytes it plans from.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub digest: String,
+    /// The custom platforms a restore here adds or replaces, filled by
+    /// [`preview_restore`] alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<BackupPlatform>,
 }
 
 /// Why a restore failed, and whether it left restored files behind.

@@ -11,6 +11,7 @@ use super::pin::{
     is_valid_pin_hash, lock_pin_session, sanitize_pin_digits, unlock_pin_session, PinCheck,
     PIN_CODE_LENGTH,
 };
+use crate::error::BackendResult;
 use crate::jobs::{Jobs, Pending, Poll};
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
@@ -26,6 +27,9 @@ pub const AFK_TEXT_REVEAL_DELAY_MS: u64 = 2500;
 
 /// The pause between a matching code and the overlay going away.
 pub const UNLOCK_SETTLE: Duration = Duration::from_millis(240);
+
+/// The wrong codes in a row before the lock offers its help.
+pub const PIN_HELP_AFTER: u32 = 3;
 
 /// What the screen reads from the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,13 @@ pub struct SecureScreen {
     is_pin_retry_locked: bool,
     pin_attempt: String,
     pin_error: Option<Text>,
+    /// Wrong codes since the last accepted one.
+    wrong_codes: u32,
+    /// The help of a forgotten PIN stands in the place of the field.
+    pin_help: bool,
+    /// The settings folder could not be opened from the help.
+    pin_help_error: Option<Text>,
+    folder: Option<Pending<BackendResult<()>>>,
     retry_deadline: Option<Instant>,
     settle_deadline: Option<Instant>,
     unlock: Option<Pending<PinCheck>>,
@@ -152,6 +163,10 @@ impl SecureScreen {
             is_pin_retry_locked: false,
             pin_attempt: String::new(),
             pin_error: None,
+            wrong_codes: 0,
+            pin_help: false,
+            pin_help_error: None,
+            folder: None,
             retry_deadline: None,
             settle_deadline: None,
             unlock: None,
@@ -194,6 +209,21 @@ impl SecureScreen {
     /// The PIN error: `pin.invalid` or `pin.tooManyAttempts { seconds }`.
     pub fn pin_error(&self) -> Option<&Text> {
         self.pin_error.as_ref()
+    }
+
+    /// The lock offers its help: [`PIN_HELP_AFTER`] wrong codes in a row.
+    pub fn pin_help_offered(&self) -> bool {
+        self.wrong_codes >= PIN_HELP_AFTER
+    }
+
+    /// The help shows instead of the field.
+    pub fn pin_help_open(&self) -> bool {
+        self.pin_help
+    }
+
+    /// The error of the help's folder button: `pin.openFolderFailed`.
+    pub fn pin_help_error(&self) -> Option<&Text> {
+        self.pin_help_error.as_ref()
     }
 
     /// The digits in a PIN.
@@ -304,6 +334,25 @@ impl SecureScreen {
         self.pin_attempt = sanitize_pin_digits(value);
     }
 
+    /// Opens the help, once offered, or goes back to the field. It explains
+    /// and unlocks nothing: the way out is on disk, with the app closed.
+    pub fn show_pin_help(&mut self, open: bool) {
+        self.pin_help = open && self.pin_help_offered();
+        self.pin_help_error = None;
+        if !self.pin_help {
+            self.events.push(SecureEvent::FocusPinInput);
+        }
+    }
+
+    /// The help's button: opens the folder of `settings.json`, once at a time.
+    pub fn open_settings_folder(&mut self, jobs: &Jobs) {
+        if self.folder.is_some() {
+            return;
+        }
+        self.pin_help_error = None;
+        self.folder = Some(jobs.run(|backend| backend.open_settings_folder()));
+    }
+
     /// A pointer move over the window (the blur's `mousemove` listener).
     pub fn on_pointer_move(&mut self, now: Instant) {
         self.blur
@@ -379,6 +428,7 @@ impl SecureScreen {
     ) -> Vec<SecureEvent> {
         self.snap.read(inputs);
         self.poll_unlock(now);
+        self.poll_folder();
         self.fire_timers(now);
 
         // AFK wave.
@@ -416,6 +466,7 @@ impl SecureScreen {
             self.is_pin_retry_locked = false;
             self.pin_attempt.clear();
             self.pin_error = None;
+            self.forget_wrong_codes();
         }
 
         // Inactivity engages the PIN lock.
@@ -520,6 +571,25 @@ impl SecureScreen {
             Some(jobs.run(move |backend| unlock_pin_session(backend, &attempt, &expected)));
     }
 
+    fn forget_wrong_codes(&mut self) {
+        self.wrong_codes = 0;
+        self.pin_help = false;
+        self.pin_help_error = None;
+    }
+
+    fn poll_folder(&mut self) {
+        let Some(pending) = self.folder.as_mut() else {
+            return;
+        };
+        let opened = match pending.poll() {
+            Poll::Waiting => return,
+            Poll::Ready(result) => result.is_ok(),
+            Poll::Gone => false,
+        };
+        self.folder = None;
+        self.pin_help_error = (!opened).then(|| Text::key("pin.openFolderFailed"));
+    }
+
     fn poll_unlock(&mut self, now: Instant) {
         let Some(pending) = self.unlock.as_mut() else {
             return;
@@ -540,6 +610,9 @@ impl SecureScreen {
         if let Some(wait) = check.failure_wait() {
             self.is_pin_unlocking = false;
             self.is_pin_retry_locked = true;
+            if matches!(check, PinCheck::Invalid { .. }) {
+                self.wrong_codes += 1;
+            }
             self.pin_error = Some(if wait.too_many_attempts {
                 Text::with(
                     "pin.tooManyAttempts",
@@ -553,6 +626,7 @@ impl SecureScreen {
             return;
         }
         self.backend_locked = false;
+        self.forget_wrong_codes();
         if let PinCheck::Match {
             rehashed: Some(hash),
         } = check

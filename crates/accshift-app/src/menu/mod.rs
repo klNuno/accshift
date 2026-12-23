@@ -148,6 +148,13 @@ pub enum PlatformTask {
         account_id: String,
         toast: Text,
     },
+    /// Swap the account's session with the one it replaced, toast, reload.
+    /// A switch when the account is the one signed in.
+    RestorePreviousSession {
+        account_id: String,
+        display_name: String,
+        signed_in: bool,
+    },
     /// Set the account label, then a reload (rename).
     SetAccountLabel {
         platform_id: String,
@@ -173,9 +180,9 @@ impl PlatformTask {
             Self::RiotOpenClient { profile_id, .. }
             | Self::RiotCapture { profile_id, .. }
             | Self::RiotRunGame { profile_id, .. } => vec![profile_id],
-            Self::Forget { account_id, .. } | Self::SetAccountLabel { account_id, .. } => {
-                vec![account_id]
-            }
+            Self::Forget { account_id, .. }
+            | Self::RestorePreviousSession { account_id, .. }
+            | Self::SetAccountLabel { account_id, .. } => vec![account_id],
             Self::SteamClearBrowserCache => Vec::new(),
         }
     }

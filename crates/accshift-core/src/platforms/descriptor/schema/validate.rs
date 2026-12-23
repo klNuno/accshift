@@ -116,6 +116,24 @@ impl OsProfile {
             )?;
         }
 
+        for (index, target) in self.roots.credentials.iter().enumerate() {
+            let at = format!("{field}.roots.credentials[{index}]");
+            if os != Os::Windows {
+                return Err(DescriptorError::new(
+                    source,
+                    at,
+                    "expected none: only Windows has a Credential Manager",
+                ));
+            }
+            if target.is_empty() || target != target.trim() {
+                return Err(DescriptorError::new(
+                    source,
+                    at,
+                    format!("expected the full name of a credential, found `{target}`"),
+                ));
+            }
+        }
+
         if !self.detect.executable_resolves && self.detect.path_exists.is_empty() {
             return Err(DescriptorError::new(
                 source,
@@ -201,11 +219,72 @@ impl OsProfile {
             ));
         }
 
+        if let Some(next) = &self.successor {
+            let at = format!("{field}.successor");
+            self.validate_successor(source, &at, next)?;
+            next.validate(source, &at, platform_id, os)?;
+        }
+
+        Ok(())
+    }
+
+    /// Both generations share the accounts and their snapshot directories.
+    fn validate_successor(
+        &self,
+        source: &str,
+        field: &str,
+        next: &OsProfile,
+    ) -> Result<(), DescriptorError> {
+        if next.successor.is_some() {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.successor"),
+                "expected none: a successor has no successor of its own",
+            ));
+        }
+        if next.executable.is_none() {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.executable"),
+                "expected an executable block: finding it is what puts the successor in charge",
+            ));
+        }
+        if next.identity.format != self.identity.format {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.identity.format"),
+                "expected the format of the profile it replaces: the accounts are the same",
+            ));
+        }
+        let shared = next.state.snapshot_names().find(|name| {
+            self.state
+                .snapshot_names()
+                .any(|other| other.eq_ignore_ascii_case(name))
+        });
+        if let Some(name) = shared {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.state"),
+                format!(
+                    "expected `snapshot` names the profile it replaces does not use, found `{name}`"
+                ),
+            ));
+        }
         Ok(())
     }
 
     pub(super) fn validate_state(&self, source: &str, field: &str) -> Result<(), DescriptorError> {
-        let mut snapshot_names: Vec<&str> = Vec::new();
+        // Left behind by a switch, the file would still name the account that
+        // left, and the next capture would go under it.
+        if let Some(path) = self.identity.source.session_file() {
+            if !self.state.files.iter().any(|item| item.live == *path) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{field}.identity.source.path"),
+                    "expected the `live` location of a `state.files` item: the id must follow the session",
+                ));
+            }
+        }
 
         for (index, item) in self.state.files.iter().enumerate() {
             let at = format!("{field}.state.files[{index}]");
@@ -217,7 +296,6 @@ impl OsProfile {
                 false,
             )?;
             validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
-            snapshot_names.push(&item.snapshot);
         }
         for (index, item) in self.state.directories.iter().enumerate() {
             let at = format!("{field}.state.directories[{index}]");
@@ -229,7 +307,6 @@ impl OsProfile {
                 false,
             )?;
             validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
-            snapshot_names.push(&item.snapshot);
         }
         for (index, path) in self.state.caches.iter().enumerate() {
             let at = format!("{field}.state.caches[{index}]");
@@ -261,11 +338,22 @@ impl OsProfile {
                 ));
             }
             validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
-            snapshot_names.push(&item.snapshot);
+        }
+
+        for (index, item) in self.state.credentials.iter().enumerate() {
+            let at = format!("{field}.state.credentials[{index}]");
+            validate_in_credential_roots(
+                source,
+                &format!("{at}.target"),
+                &item.target,
+                &self.roots,
+            )?;
+            validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
         }
 
         // Two entries writing the same snapshot name would silently overwrite
         // each other, and the loser would restore the winner's bytes.
+        let snapshot_names: Vec<&str> = self.state.snapshot_names().collect();
         for (index, name) in snapshot_names.iter().enumerate() {
             if snapshot_names[..index]
                 .iter()
@@ -501,6 +589,32 @@ impl Identity {
                     ));
                 }
             }
+            IdentitySource::JsonFile { path, key } => {
+                validate_spec_in_file_roots(
+                    source,
+                    &format!("{field}.source.path"),
+                    path,
+                    roots,
+                    false,
+                )?;
+                validate_json_key(source, &format!("{field}.source.key"), key)?;
+            }
+            IdentitySource::IniFile { path, key, .. } => {
+                validate_spec_in_file_roots(
+                    source,
+                    &format!("{field}.source.path"),
+                    path,
+                    roots,
+                    false,
+                )?;
+                if key.trim().is_empty() {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.source.key"),
+                        "expected a key name, found an empty string",
+                    ));
+                }
+            }
             IdentitySource::NativeHook { name, paths } => {
                 let hook = validate_hook_name(source, &format!("{field}.source.name"), name)?;
                 // The hook only ever sees paths the descriptor declared here,
@@ -563,6 +677,13 @@ impl Condition {
                     ));
                 }
                 Ok(())
+            }
+            Condition::JsonValue { path, key } => {
+                validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, false)?;
+                validate_json_key(source, &format!("{field}.key"), key)
+            }
+            Condition::CredentialPresent { target } => {
+                validate_in_credential_roots(source, &format!("{field}.target"), target, roots)
             }
             Condition::SinceStart { ms } => {
                 if *ms == 0 {

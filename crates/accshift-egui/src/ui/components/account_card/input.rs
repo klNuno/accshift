@@ -7,16 +7,17 @@ use egui::{Context, Key, Rect, Response, Ui, WidgetInfo};
 use accshift_app::display::AccountCardItem;
 
 use super::{Card, CardEvent, State};
+use crate::ui::a11y;
 use crate::ui::components::{self as components, folder_card};
 
 /// Senses the card box as a button, announced with the account's name and
-/// whether it is the active one.
+/// its states.
 pub(super) fn sense(ui: &mut Ui, card: &Card, armed: bool) -> Response {
     let item = card.item();
     // An account still in setup takes its clicks, so none reaches the
     // workspace, and does nothing with them.
     let enabled = !item.pending_setup;
-    folder_card::sense_button(ui, card.rect(), card.id(), || {
+    let response = folder_card::sense_button(ui, card.rect(), card.id(), || {
         let label = if armed {
             format!(
                 "{} {}",
@@ -26,8 +27,10 @@ pub(super) fn sense(ui: &mut Ui, card: &Card, armed: bool) -> Response {
         } else {
             item.name.clone()
         };
-        WidgetInfo::selected(Role::Button, enabled, item.active, label)
-    })
+        WidgetInfo::labeled(Role::Button, enabled, label)
+    });
+    a11y::account(ui.ctx(), card.id(), item, item.active, card.props.locale);
+    response
 }
 
 /// The pointer over the card this frame.
@@ -136,6 +139,8 @@ mod tests {
     use egui::{pos2, vec2, Id, Pos2};
 
     use accshift_app::i18n::Locale;
+    use accshift_app::platforms::warnings::{WarningChip, WarningPresentation, WarningTone};
+    use accshift_app::text::Text;
     use accshift_app::time::TimeContext;
 
     use super::super::{account_card, state, AccountCardProps, AvatarContent};
@@ -150,6 +155,7 @@ mod tests {
                 display_name: id.into(),
                 username: id.into(),
                 last_login_at_sec: None,
+                previous_session: false,
             },
             name: id.into(),
             username: id.into(),
@@ -168,6 +174,24 @@ mod tests {
             pending_setup: false,
             single_click_switch: false,
             bulk_selected: false,
+        }
+    }
+
+    fn banned_and_expired() -> WarningPresentation {
+        let chip = |tone, key| WarningChip {
+            tone,
+            text: Text::key(key),
+        };
+        WarningPresentation {
+            tooltip: Text::key("ban.community"),
+            card_outline_tone: Some(WarningTone::Red),
+            list_has_red: true,
+            list_has_orange: false,
+            list_has_blue: true,
+            chips: vec![
+                chip(WarningTone::Red, "ban.community"),
+                chip(WarningTone::Blue, "session.expired"),
+            ],
         }
     }
 
@@ -190,7 +214,18 @@ mod tests {
             locale: Locale::En,
             zone: accshift_app::time::TimeZone::UTC,
         };
-        let cards = [item("a"), item("b")];
+        let mut cards = [item("a"), item("b")];
+        cards[1].warning = Some(banned_and_expired());
+        // What Steam's ban check hands back for an account without a ban.
+        cards[0].warning = Some(WarningPresentation {
+            tooltip: Text::raw(""),
+            card_outline_tone: None,
+            list_has_red: false,
+            list_has_orange: false,
+            list_has_blue: false,
+            chips: Vec::new(),
+        });
+        ctx.enable_accesskit();
         let ids = [Id::unique("card-a"), Id::unique("card-b")];
         let mut clock = 0.0;
         let mut frame = |key: Option<Key>| {
@@ -246,6 +281,16 @@ mod tests {
                 }
             });
             full.textures_delta.clear();
+            let node = |id: Id| {
+                let update = full.platform_output.accesskit_update.as_ref()?;
+                let (_, node) = update.nodes.iter().find(|n| n.0 == id.accesskit_id())?;
+                node.description().map(str::to_string)
+            };
+            assert_eq!(node(ids[0]), None);
+            assert_eq!(
+                node(ids[1]).as_deref(),
+                Some("Community ban, Sign in again")
+            );
             out
         };
         let armed = |k: usize| state(&ctx, ids[k]).confirm;

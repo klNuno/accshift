@@ -184,6 +184,47 @@ fn a_wrong_code_holds_the_field_then_the_right_one_unlocks() {
 }
 
 #[test]
+fn three_wrong_codes_offer_a_help_that_unlocks_nothing() {
+    let mut rig = Rig::new(pin_settings(PBKDF2_HASH, 0));
+    rig.mount();
+    let mut ms = 0;
+    for wrong in 1..=3 {
+        rig.screen.show_pin_help(true);
+        assert!(!rig.screen.pin_help_open(), "after {} codes", wrong - 1);
+        rig.type_code("1111", ms);
+        ms += PIN_FAILURE_DELAY_MS;
+        rig.frame(ms);
+    }
+    assert!(rig.screen.pin_help_offered());
+    rig.screen.show_pin_help(true);
+    assert!(rig.screen.pin_help_open() && rig.screen.is_pin_locked());
+
+    // Its button opens the folder, and says when it could not.
+    let refused = Err("no file manager");
+    rig.backend.push("open_settings_folder", refused);
+    // A double click opens it once, and its answer is not lost.
+    rig.screen.open_settings_folder(&rig.jobs);
+    rig.screen.open_settings_folder(&rig.jobs);
+    rig.drain_jobs();
+    rig.frame(ms);
+    let failed = Text::key("pin.openFolderFailed");
+    assert_eq!(rig.screen.pin_help_error(), Some(&failed));
+    rig.screen.open_settings_folder(&rig.jobs);
+    rig.drain_jobs();
+    rig.frame(ms);
+    assert_eq!(rig.screen.pin_help_error(), None);
+    assert_eq!(rig.backend.calls("open_settings_folder").len(), 2);
+    assert!(rig.screen.is_pin_locked());
+
+    // Back to the field, which takes the focus and still wants the code.
+    rig.screen.show_pin_help(false);
+    assert!(rig.frame(ms).contains(&SecureEvent::FocusPinInput));
+    rig.type_code("4321", ms);
+    rig.frame(ms + UNLOCK_SETTLE.as_millis() as u64);
+    assert!(!rig.screen.is_pin_locked() && !rig.screen.pin_help_offered());
+}
+
+#[test]
 fn wrong_codes_escalate_to_the_lockout_then_unlock() {
     let mut rig = Rig::new(pin_settings(PBKDF2_HASH, 0));
     rig.mount();

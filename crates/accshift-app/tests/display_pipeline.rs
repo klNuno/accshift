@@ -17,6 +17,7 @@ fn make_account(id: &str, username: &str, display_name: &str) -> PlatformAccount
         display_name: display_name.into(),
         username: username.into(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 

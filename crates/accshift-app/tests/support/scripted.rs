@@ -1,7 +1,7 @@
 //! A Backend for tests: every call is logged, a scripted answer (queued per
 //! command) wins, anything else goes to the wrapped MockBackend.
 //!
-//! Generated from the Backend trait of src/backend.rs (73 methods);
+//! Generated from the Backend trait of src/backend.rs (74 methods);
 //! regenerate when the trait changes.
 #![allow(dead_code, clippy::all)]
 
@@ -237,6 +237,21 @@ impl Backend for Scripted {
         self.inner
             .platform_forget_account(platform_id, account_id, close_game)
     }
+    fn platform_restore_previous_session(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+    ) -> BackendResult<()> {
+        self.record(
+            "platform_restore_previous_session",
+            format!("{:?}", (&platform_id, &account_id)),
+        );
+        if let Some(answer) = self.next("platform_restore_previous_session") {
+            return answer;
+        }
+        self.inner
+            .platform_restore_previous_session(platform_id, account_id)
+    }
     fn platform_begin_setup(
         &self,
         platform_id: &str,
@@ -385,12 +400,16 @@ impl Backend for Scripted {
         }
         self.inner.descriptor_preview_file(path)
     }
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport> {
-        self.record("descriptor_install_file", format!("{:?}", (&path,)));
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport> {
+        self.record("descriptor_install_file", format!("{:?}", (&path, &digest)));
         if let Some(answer) = self.next("descriptor_install_file") {
             return answer;
         }
-        self.inner.descriptor_install_file(path)
+        self.inner.descriptor_install_file(path, digest)
     }
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport> {
         self.record("descriptor_remove", format!("{:?}", (&platform_id,)));
@@ -419,6 +438,16 @@ impl Backend for Scripted {
             return answer;
         }
         self.inner.open_logs_folder()
+    }
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        self.inner.settings_dir()
+    }
+    fn open_settings_folder(&self) -> BackendResult<()> {
+        self.record("open_settings_folder", String::new());
+        if let Some(answer) = self.next("open_settings_folder") {
+            return answer;
+        }
+        self.inner.open_settings_folder()
     }
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>> {
         self.record("get_desktop_wallpaper", String::new());

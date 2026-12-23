@@ -88,6 +88,11 @@ impl Undo {
         !self.forgets.is_empty() || !self.probes.is_empty()
     }
 
+    /// An operation waits for the forgets to end.
+    pub(super) fn operation_waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     /// The backend must still accept a forget: it cannot lock yet.
     pub(super) fn needs_backend(&self) -> bool {
         self.forgetting() || self.offered_forget().is_some()

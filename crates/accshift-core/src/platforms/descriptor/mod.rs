@@ -25,6 +25,7 @@
 //! that is mostly a native hook, which is the code path this module replaces.
 
 pub mod config_bridge;
+pub mod cred;
 pub mod engine;
 pub mod hooks;
 pub mod library;
@@ -37,7 +38,10 @@ use crate::context::AppContext;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub use engine::{launcher_still_running, DescriptorOrigin, DescriptorService};
+pub use engine::{
+    launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_session,
+    DescriptorOrigin, DescriptorService,
+};
 pub use schema::{Descriptor, DescriptorError};
 
 /// The descriptors shipped with the app, as `(source name, body)`.
@@ -99,18 +103,25 @@ pub fn settle_interrupted_operations(app: &dyn AppContext) -> Vec<String> {
         .collect()
 }
 
-/// The user's platforms as the registry would pick them, which may not be
-/// filled yet. A file it skips answers for an id that is not its own.
-fn user_services(app: &dyn AppContext) -> Vec<DescriptorService> {
+/// The files among `files`, sorted as [`read_user`] does, that the registry
+/// picks. One it skips answers for an id that is not its own.
+pub(crate) fn picked(files: Vec<(PathBuf, Descriptor)>) -> Vec<(PathBuf, Descriptor)> {
     let mut taken = std::collections::HashSet::new();
-    read_user(app)
-        .loaded
+    files
         .into_iter()
         .filter(|(_, descriptor)| {
-            !super::platform_registry().contains_key(descriptor.id.as_str())
+            !super::is_shipped(&descriptor.id)
                 && descriptor.current_profile().is_some()
                 && taken.insert(descriptor.id.clone())
         })
+        .collect()
+}
+
+/// The user's platforms as the registry would pick them, which may not be
+/// filled yet.
+fn user_services(app: &dyn AppContext) -> Vec<DescriptorService> {
+    picked(read_user(app).loaded)
+        .into_iter()
         .map(|(path, descriptor)| DescriptorService::new(descriptor, DescriptorOrigin::User(path)))
         .collect()
 }
@@ -644,9 +655,11 @@ mod tests {
         // Galaxy holds its LevelDB LOCK exclusively while running: capturing
         // first always fails file sharing (os error 33, proven live), so the
         // abort-guard would only ever produce errors. Quit first, capture
-        // quiesced files, like Discord already does.
+        // quiesced files, like Discord already does. Jagex names nobody: a
+        // capture taken before a close that is refused would be one more to
+        // file under the account on the next try.
         let (loaded, _) = load_embedded();
-        for id in [ids::GOG, ids::DISCORD] {
+        for id in [ids::GOG, ids::DISCORD, ids::JAGEX] {
             let descriptor = loaded.iter().find(|d| d.id == id).unwrap();
             let profile = descriptor.os.values().next().unwrap();
             assert!(

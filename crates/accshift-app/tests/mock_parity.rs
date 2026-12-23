@@ -297,6 +297,18 @@ fn a_one_shot_failure_fails_one_matching_call() {
 }
 
 #[test]
+fn an_install_of_a_file_other_than_the_previewed_one_is_refused() {
+    let mock = load_edited("dev", |data| {
+        data["commands"]["descriptor_preview_file"][0]["result"]["digest"] = json!("abc");
+    });
+    let path = mock.descriptor_select_file().unwrap();
+    assert_eq!(mock.descriptor_preview_file(&path).unwrap().digest, "abc");
+    mock.descriptor_install_file(&path, "abc").unwrap();
+    let error = mock.descriptor_install_file(&path, "def").unwrap_err();
+    assert!(error.message.contains("changed since its preview"));
+}
+
+#[test]
 fn a_restore_of_a_file_other_than_the_previewed_one_is_refused() {
     // Regression (MOCK_DIGEST): the mock dropped the digest, so a restore
     // with the wrong one answered as recorded.
@@ -442,6 +454,16 @@ fn a_pin_locks_the_switch_until_unlocked() {
         .platform_switch_account("steam", "76561198100000001", &json!({}))
         .unwrap_err()
         .is_pin_locked());
+    // The PIN answers before the running game, which a refused call leaves
+    // alone.
+    mock.run_steam_game("Hades");
+    let switch = |params: Value| {
+        mock.platform_switch_account("steam", "76561198100000001", &params)
+            .unwrap_err()
+    };
+    assert!(switch(json!({ "closeGame": "Hades" })).is_pin_locked());
+    mock.pin_unlock("1234").unwrap();
+    assert_eq!(switch(json!({})).running_game(), Some("Hades"));
     // No PIN in the scenario: nothing to unlock.
     let open = load("empty").pin_unlock("1234").unwrap();
     assert_eq!(open.status, "not_configured");
@@ -518,7 +540,7 @@ fn the_window_commands_are_not_dispatched() {
         }
     }
     let real = RealBackend::with_context(Arc::new(Scratch(std::env::temp_dir())));
-    assert_eq!(COMMANDS.len(), 87);
+    assert_eq!(COMMANDS.len(), 89);
     // The commands are not called here: some open a dialog, a URL or a
     // folder. tests/real_*.rs covers them on a scratch context.
     assert!(dispatch(&real, "minimize_window", &json!({})).is_none());

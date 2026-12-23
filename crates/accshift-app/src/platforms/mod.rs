@@ -45,6 +45,9 @@ pub struct PlatformAccount {
     /// platform stamps milliseconds, so each adapter converts once on its way
     /// here and the unit is carried by the name.
     pub last_login_at_sec: Option<f64>,
+    /// The session its latest capture replaced can be brought back.
+    #[serde(default)]
+    pub previous_session: bool,
 }
 
 /// The accounts and the current one, read in one call.

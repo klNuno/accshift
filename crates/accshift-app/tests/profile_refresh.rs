@@ -127,6 +127,7 @@ fn accounts() -> Vec<PlatformAccount> {
             display_name: String::new(),
             username: String::new(),
             last_login_at_sec: None,
+            previous_session: false,
         })
         .collect()
 }

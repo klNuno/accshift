@@ -50,6 +50,7 @@ fn account(id: &str, name: &str) -> PlatformAccount {
         display_name: name.into(),
         username: id.into(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 
