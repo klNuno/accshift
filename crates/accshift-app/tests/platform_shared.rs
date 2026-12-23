@@ -410,7 +410,7 @@ fn the_dialog_says_whether_the_launcher_restarts_now() {
     assert_eq!(now.on_confirm, task(true));
     assert_eq!(en(&now.title), "Restore the previous session of \"Anna\"?");
     assert!(en(&now.message).contains("the launcher reopens"));
-    assert!(en(&now.message).contains("kept until your next account switch"));
+    assert!(en(&now.message).contains("kept until you switch or add an account"));
     let later = restore_entry(&jagex_account(true), Some("j2")).unwrap();
     assert_eq!(later.on_confirm, task(false));
     assert!(en(&later.message).contains("the next switch to this account"));
