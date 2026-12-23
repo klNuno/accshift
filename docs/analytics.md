@@ -281,6 +281,7 @@ small and self-contained:
 | The event list and every field              | [`crates/accshift-core/src/telemetry/events.rs`](../crates/accshift-core/src/telemetry/events.rs)               |
 | The fixed vocabularies codes are matched to | [`crates/accshift-core/src/telemetry/events.rs`](../crates/accshift-core/src/telemetry/events.rs)               |
 | The exact payload built for the network     | [`crates/accshift-core/src/telemetry/client.rs`](../crates/accshift-core/src/telemetry/client.rs)               |
+| Every event and value it can send, as sent  | [`scripts/telemetry-contract.json`](../scripts/telemetry-contract.json)                                         |
 | The queue, and why it never touches disk    | [`crates/accshift-core/src/telemetry/queue.rs`](../crates/accshift-core/src/telemetry/queue.rs)                 |
 | The consent gate                            | [`crates/accshift-core/src/telemetry/mod.rs`](../crates/accshift-core/src/telemetry/mod.rs)                     |
 | What the OS fields are read from            | [`crates/accshift-core/src/telemetry/platform_info.rs`](../crates/accshift-core/src/telemetry/platform_info.rs) |
