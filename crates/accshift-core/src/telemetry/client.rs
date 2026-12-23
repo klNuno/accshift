@@ -3,7 +3,7 @@ use super::events::{
     UI_LANGUAGES,
 };
 use super::time::to_rfc3339_utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::time::{Duration, SystemTime};
 
@@ -319,13 +319,30 @@ pub fn record_consent_choice(
     Ok(())
 }
 
+/// What `/forget` did with an install_id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgetOutcome {
+    /// The server found the profile and scheduled its deletion.
+    Deleted,
+    /// The server knows nobody by this id, so it deleted nothing. Not final:
+    /// PostHog creates the profile some time after it accepts a first batch.
+    NotFound,
+}
+
+/// The `/forget` answer. Only an explicit `deleted: true` is a deletion.
+#[derive(Deserialize)]
+struct ForgetAnswer {
+    #[serde(default)]
+    deleted: bool,
+}
+
 /// Calls `/forget` to delete data associated with an install_id.
 pub fn forget(
     client: &reqwest::blocking::Client,
     base_url: &str,
     user_agent: &str,
     install_id: &str,
-) -> Result<(), String> {
+) -> Result<ForgetOutcome, String> {
     let url = format!("{base_url}/forget");
     let res = client
         .post(&url)
@@ -338,7 +355,12 @@ pub fn forget(
     if !res.status().is_success() {
         return Err(format!("status: {}", res.status()));
     }
-    Ok(())
+    let answer: ForgetAnswer = res.json().map_err(|e| format!("parse: {e}"))?;
+    Ok(if answer.deleted {
+        ForgetOutcome::Deleted
+    } else {
+        ForgetOutcome::NotFound
+    })
 }
 
 /// Calls `/export` to retrieve raw JSON data for an install_id.
