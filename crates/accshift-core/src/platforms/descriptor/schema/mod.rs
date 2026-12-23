@@ -193,6 +193,19 @@ pub struct Roots {
     pub credentials: Vec<String>,
 }
 
+impl Roots {
+    pub(super) fn cover_key(&self, hive: RegistryHive, key: &str) -> bool {
+        self.registry.iter().any(|root| {
+            root.root == hive
+                && (key.eq_ignore_ascii_case(&root.key)
+                    || key.to_ascii_lowercase().starts_with(&format!(
+                        "{}\\",
+                        root.key.trim_end_matches('\\').to_ascii_lowercase()
+                    )))
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RegistryRoot {

@@ -347,15 +347,7 @@ pub(super) fn validate_in_registry_roots(
     key: &str,
     roots: &Roots,
 ) -> Result<(), DescriptorError> {
-    let covered = roots.registry.iter().any(|root| {
-        root.root == hive
-            && (key.eq_ignore_ascii_case(&root.key)
-                || key.to_ascii_lowercase().starts_with(&format!(
-                    "{}\\",
-                    root.key.trim_end_matches('\\').to_ascii_lowercase()
-                )))
-    });
-    if covered {
+    if roots.cover_key(hive, key) {
         Ok(())
     } else {
         Err(DescriptorError::new(

@@ -7,10 +7,15 @@ use egui::{
 };
 use serde_json::json;
 
-const PIN_HASH_1234: &str = "000102030405060708090a0b0c0d0e0f:e19d9507e40b77fbb7503faedce7cb4ebf8c6820a8b746d9dfa9fcab899ec65d";
+pub(super) const PIN_HASH_1234: &str = "000102030405060708090a0b0c0d0e0f:e19d9507e40b77fbb7503faedce7cb4ebf8c6820a8b746d9dfa9fcab899ec65d";
 
 /// Builds a booted `Shell` over the `demo` scenario with custom settings.
-fn demo_shell(ctx: &Context, settings_patch: Value, streaming: bool, onboarding: bool) -> Shell {
+pub(super) fn demo_shell(
+    ctx: &Context,
+    settings_patch: Value,
+    streaming: bool,
+    onboarding: bool,
+) -> Shell {
     let mut fixture: Value =
         serde_json::from_str(include_str!("../../../parity/data/demo.json")).unwrap();
     fixture["spec"]["switchDelayMs"] = json!(0);
@@ -32,12 +37,24 @@ fn demo_shell(ctx: &Context, settings_patch: Value, streaming: bool, onboarding:
 
 /// Runs one `Shell` frame at `window_size` CSS px (`scale = 1.0`) with
 /// `events` in window CSS coordinates, matching `soft.rs`'s input/zoom path.
-fn step_shell(
+pub(super) fn step_shell(
     shell: &mut Shell,
     ctx: &Context,
     window_size: [f32; 2],
     time: f64,
     events: Vec<Event>,
+) -> FullOutput {
+    step_viewport(shell, ctx, window_size, time, events, |_| {})
+}
+
+/// [`step_shell`] with the window's state changed by `edit`.
+pub(super) fn step_viewport(
+    shell: &mut Shell,
+    ctx: &Context,
+    window_size: [f32; 2],
+    time: f64,
+    events: Vec<Event>,
+    edit: impl FnOnce(&mut egui::ViewportInfo),
 ) -> FullOutput {
     let stage = shell.stage_zoom(ctx);
     let ppp = ctx.pixels_per_point();
@@ -72,6 +89,7 @@ fn step_shell(
     vp.focused = Some(true);
     vp.minimized = Some(false);
     vp.native_pixels_per_point = Some(1.0);
+    edit(vp);
     shell.input_hook(ctx, &mut raw, stage);
     crate::zoom::begin_frame(ctx, stage, &raw);
     let mut out = ctx.run_ui(raw, |ui| shell.frame(ui));
@@ -119,7 +137,7 @@ fn click_at(
 
 /// Runs frames until `ready` holds (a real deadline: the mock's jobs run
 /// on their own threads), then lets transitions finish in simulated time.
-fn settle(
+pub(super) fn settle(
     shell: &mut Shell,
     ctx: &Context,
     size: [f32; 2],

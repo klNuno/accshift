@@ -216,6 +216,17 @@ impl Onboarding {
         (outcome, effects)
     }
 
+    /// Seconds until the refused deal takes its next step on its own.
+    pub fn next_step_in(&self, now: f64) -> Option<f64> {
+        let view = self.view.as_ref()?;
+        let after = if view.fading {
+            REJECT_TOTAL
+        } else {
+            REJECT_FADE_DELAY
+        };
+        Some((view.reject_at? + after - now).max(0.0))
+    }
+
     /// Closes the dialog and the tour.
     pub fn close(&mut self, active_tab: &str) -> Vec<AppEffect> {
         self.view = None;

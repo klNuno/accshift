@@ -207,11 +207,11 @@ impl DescriptorService {
         let bytes = serde_json::to_vec(journal)
             .map_err(|e| format!("Could not write the restore journal: {e}"))?;
         let path = self.journal_path(app)?;
-        if journal.done {
+        if journal.done && !journal.in_doubt {
             // Half written, it is dropped, and nothing was left to undo.
             crate::storage::write_bytes_atomic(&path, &bytes)
         } else {
-            // Half written, the undo it asks for would be lost.
+            // Half written, the undo it asks for would be lost, or the doubt.
             crate::storage::write_bytes_replacing(&path, &bytes)
         }
     }
@@ -400,10 +400,15 @@ impl DescriptorService {
                 .any(|sandbox| sandbox.ensure_allowed(path).is_ok())
         };
         journal.steps.retain(|step| match step {
+            Undo::File { live, .. } | Undo::Dir { live, .. } => {
+                allowed(live) && step.backup_is_ours()
+            }
+            Undo::Value { item, .. } => self
+                .generations()
+                .any(|profile| profile.roots.cover_key(item.root, &item.key)),
             Undo::Credential { target, .. } => self
                 .generations()
                 .any(|profile| profile.roots.credentials.contains(target)),
-            step => step.live().is_none_or(allowed),
         });
         journal.staging.retain(|path| allowed(path));
         Ok(Some(journal))
@@ -454,15 +459,16 @@ impl DescriptorService {
         })
     }
 
-    /// Whether the launcher's id is not to be believed. A journal that cannot
-    /// be read right now may say so.
+    /// Whether the launcher's id is not to be believed: a restore has not come
+    /// to its end, or it left a doubt. A journal that cannot be read right now
+    /// may say so.
     pub(super) fn live_in_doubt(&self, app: &dyn AppContext) -> bool {
         if !self.only_the_launcher_names() {
             return false;
         }
         match self.journal_path(app).map(fs::read) {
             Ok(Ok(bytes)) => serde_json::from_slice::<RestoreJournal>(&bytes)
-                .map_or(true, |journal| journal.in_doubt),
+                .map_or(true, |journal| journal.in_doubt || !journal.done),
             Ok(Err(e)) => e.kind() != std::io::ErrorKind::NotFound,
             Err(_) => false,
         }
