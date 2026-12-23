@@ -377,6 +377,13 @@ fn a_textarea_hit_and_selection_follow_the_rows() {
         rows.spans(2..9, 3.0),
         vec![(0, 20.0, 40.0), (1, 0.0, 33.0), (2, 0.0, 10.0)]
     );
+    // Over it: only the text it covers.
+    assert!(rows.selected(2..6, pos2(35.0, 3.0)));
+    assert!(rows.selected(2..6, pos2(15.0, 20.0)));
+    assert!(!rows.selected(2..6, pos2(15.0, 3.0)));
+    assert!(!rows.selected(2..6, pos2(25.0, 20.0)));
+    assert!(!rows.selected(2..6, pos2(15.0, -4.0)));
+    assert!(!rows.selected(3..3, pos2(30.0, 3.0)));
     assert_eq!(paragraph(&chars("ab\ncd\nef"), 4), 3..6);
     assert_eq!(paragraph(&chars("ab\ncd\nef"), 8), 6..8);
 }

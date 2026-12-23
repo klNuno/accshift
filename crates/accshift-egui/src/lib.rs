@@ -173,12 +173,12 @@ impl Shell {
 
     /// The close sequence of a normal run: the window hides, the telemetry
     /// session ends, every write the UI still holds is flushed, the geometry
-    /// save gets its 5 s, then the single instance is released. The flush
-    /// goes first: it waits for a running switch, whose lock the geometry
-    /// needs too. The runner exits after. Runs once: an OS quit (macOS
-    /// Cmd+Q, the session ending) calls it again on its way out. Returns the
-    /// arguments of a launch handed over meanwhile, which no window took:
-    /// the runner starts accshift again with them.
+    /// is saved, then the single instance is released. The flush and the
+    /// geometry wait for a running switch, whose lock both need, and share
+    /// one budget ([`geometry_lock_wait`]). The runner exits after. Runs
+    /// once: an OS quit (macOS Cmd+Q, the session ending) calls it again on
+    /// its way out. Returns the arguments of a launch handed over meanwhile,
+    /// which no window took: the runner starts accshift again with them.
     #[must_use]
     pub fn close(
         &mut self,
@@ -191,6 +191,7 @@ impl Shell {
         let host = self.window.as_ref()?;
         hide();
         host.backend().end_telemetry_session();
+        let closing = std::time::Instant::now();
         if let Screen::App(app) = &mut self.screen {
             if let Err(error) = app.flush_on_close() {
                 let _ = accshift_core::logging::append_app_log(
@@ -202,8 +203,16 @@ impl Shell {
                 );
             }
         }
-        if let Some(rx) = host.start_close_save(geometry) {
-            let _ = rx.recv_timeout(accshift_app::lifecycle::GEOMETRY_SAVE_WAIT);
+        let lock_wait = geometry_lock_wait(window::session_ending(), closing.elapsed());
+        if let Some(rx) = host.start_close_save(geometry, lock_wait) {
+            let landed = rx.recv_timeout(lock_wait + accshift_app::lifecycle::GEOMETRY_SAVE_WAIT);
+            let error = match landed {
+                Ok(saved) => saved.err(),
+                Err(gone) => Some(gone.to_string()),
+            };
+            if let Some(error) = error {
+                self.log_window_error("Window geometry not saved on close", &error);
+            }
         }
         self.window.as_mut()?.release_single_instance()
     }
@@ -410,11 +419,33 @@ pub fn sequence_input(held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>
     !held.is_empty()
 }
 
+/// How long the closing window's geometry may still wait for a running
+/// switch, `spent` after the close began. An ending session does not wait for
+/// the app that long, and a position is not worth holding it back.
+fn geometry_lock_wait(session_ending: bool, spent: std::time::Duration) -> std::time::Duration {
+    let budget = if session_ending {
+        accshift_app::lifecycle::GEOMETRY_SAVE_WAIT
+    } else {
+        accshift_app::real::CLOSE_LOCK_TIMEOUT
+    };
+    budget.saturating_sub(spent)
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{pos2, Event, Key, Modifiers, PointerButton};
 
-    use super::sequence_input;
+    use super::{geometry_lock_wait, sequence_input};
+
+    #[test]
+    fn an_ending_session_does_not_wait_for_a_long_switch() {
+        use std::time::Duration;
+        let spent = Duration::from_secs(1);
+        assert_eq!(geometry_lock_wait(true, spent), Duration::from_secs(4));
+        assert_eq!(geometry_lock_wait(false, spent), Duration::from_secs(119));
+        let long = Duration::from_secs(500);
+        assert_eq!(geometry_lock_wait(false, long), Duration::ZERO);
+    }
 
     fn key(k: Key) -> Event {
         Event::Key {
@@ -685,6 +716,9 @@ mod tests {
             use accshift_app::storage::CLIENT_STORE_SETTINGS;
             use std::time::Duration;
 
+            // A signal test running beside this one shortens the wait.
+            #[cfg(unix)]
+            let _signal = crate::window::signal::test_lock(libc::SIGTERM);
             let dir = scratch("close-during-switch");
             let (mut shell, backend) = shell_with_an_unsaved_setting(&dir);
             let (held, wait) = std::sync::mpsc::channel();
@@ -714,6 +748,56 @@ mod tests {
                 config::load_window(dir.as_ref()).size,
                 Some((1080.0, 600.0)),
                 "the window size was lost"
+            );
+        }
+
+        #[test]
+        fn a_close_during_a_switch_keeps_the_geometry_with_nothing_else_to_write() {
+            // Regression: only an unwritten store made the close wait, so a
+            // moved window gave up after 5 s and came back where it was.
+            use std::time::Duration;
+
+            // A signal test running beside this one shortens the wait.
+            #[cfg(unix)]
+            let _signal = crate::window::signal::test_lock(libc::SIGTERM);
+            let dir = scratch("close-geometry");
+            let mut shell = shell(&dir, None);
+            let (held, wait) = std::sync::mpsc::channel();
+            let ctx = dir.clone();
+            let switch = std::thread::spawn(move || {
+                let timeout = Duration::from_millis(500);
+                let _guard = accshift_core::lock::acquire_exclusive(&*ctx, timeout).unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(5500));
+            });
+            wait.recv().unwrap();
+            // An older size, already waiting for the switch too.
+            shell.window_moved(Some(geometry(900.0)));
+
+            let mut hidden_first = false;
+            let _ = shell.close(Some(geometry(1080.0)), || {
+                hidden_first = !switch.is_finished();
+            });
+            assert!(hidden_first, "the window stayed up during the wait");
+            switch.join().unwrap();
+            assert_eq!(
+                config::load_window(dir.as_ref()).size,
+                Some((1080.0, 600.0)),
+                "the window size was lost"
+            );
+        }
+
+        #[test]
+        fn a_size_not_saved_yet_survives_a_close_from_a_maximized_window() {
+            // Regression: a window that reads no geometry of its own dropped
+            // the one the last move left waiting.
+            let dir = scratch("close-maximized");
+            let mut shell = shell(&dir, None);
+            shell.window_moved(Some(geometry(1120.0)));
+            let _ = shell.close(None, || {});
+            assert_eq!(
+                config::load_window(dir.as_ref()).size,
+                Some((1120.0, 600.0))
             );
         }
 

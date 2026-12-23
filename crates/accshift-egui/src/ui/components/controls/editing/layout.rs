@@ -277,6 +277,14 @@ impl Rows {
         (unshift(shown, &self.preedit), up)
     }
 
+    /// Whether `at` is over the text of `selection`.
+    pub(super) fn selected(&self, selection: Range<usize>, at: Pos2) -> bool {
+        let row = (at.y - self.top) / self.height;
+        self.spans(selection, 0.0).into_iter().any(|(i, x1, x2)| {
+            (i as f32..i as f32 + 1.0).contains(&row) && (x1..=x2).contains(&at.x)
+        })
+    }
+
     /// The parts of `range` (in the laid out text) on each row: the row and
     /// the x span. A range that takes a row's line break reaches `newline`
     /// points past its end, where Chromium paints the break selected.

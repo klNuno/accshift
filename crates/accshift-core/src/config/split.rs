@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(super) fn portable_config(config: &AppConfig) -> AppConfig {
+pub(crate) fn portable_config(config: &AppConfig) -> AppConfig {
     let mut portable = config.clone();
     portable.steam.api_key.clear();
     portable.steam.api_key_encrypted.clear();
@@ -107,7 +107,7 @@ pub(super) fn overwrite_if_set<T: LocalOverride>(target: &mut T, local: T) {
     }
 }
 
-pub(super) fn local_config(config: &AppConfig) -> AppConfig {
+pub(crate) fn local_config(config: &AppConfig) -> AppConfig {
     let mut local = AppConfig::default();
     local.steam.api_key = config.steam.api_key.clone();
     local.steam.api_key_encrypted = config.steam.api_key_encrypted.clone();

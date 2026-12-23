@@ -276,7 +276,7 @@ pub enum ConsentChoice {
 }
 
 impl ConsentChoice {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Refused => "refused",
             Self::Basic => "basic",
@@ -286,9 +286,9 @@ impl ConsentChoice {
 }
 
 #[derive(Serialize)]
-struct ConsentPayload<'a> {
-    choice: &'static str,
-    app_version: &'a str,
+pub(super) struct ConsentPayload<'a> {
+    pub(super) choice: &'static str,
+    pub(super) app_version: &'a str,
 }
 
 /// Increments an aggregate onboarding-choice counter. This intentionally

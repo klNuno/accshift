@@ -487,3 +487,89 @@ fn a_moved_cache_store_migrates_inside_its_own_scope() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The two config files of a manifest.
+fn config_fingerprints(ctx: &TestCtx) -> [String; 2] {
+    let stores = build_storage_manifest(ctx).unwrap().stores;
+    [TARGET_APP_CONFIG_PORTABLE, TARGET_APP_CONFIG_LOCAL].map(|id| stores[id].clone())
+}
+
+fn move_window(ctx: &TestCtx, x: f64) {
+    crate::config::save_window_geometry(ctx, 1000.0 + x, 700.0, Some((x, 60.0)), Some(1.25))
+        .unwrap();
+}
+
+#[test]
+fn a_window_move_is_no_outside_change() {
+    // Regression: the next focus read the saved geometry as a change made
+    // by another program and reloaded every account.
+    let _io = crate::config::config_io_test_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ctx = TestCtx {
+        root: unique_test_root("window-move"),
+    };
+    crate::config::update_config(&ctx, |cfg| cfg.steam.path_override = "D:/Steam".into()).unwrap();
+    let before = config_fingerprints(&ctx);
+    move_window(&ctx, 40.0);
+    move_window(&ctx, 90.0);
+    let saved = crate::config::load_window(&ctx).position;
+    assert_eq!(saved, Some((90.0, 60.0)));
+    assert_eq!(config_fingerprints(&ctx), before);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn the_first_window_move_is_no_outside_change() {
+    // Regression: the save that creates the files, or that puts a file
+    // edited by hand in this app's order, read as another program's.
+    let _io = crate::config::config_io_test_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ctx = TestCtx {
+        root: unique_test_root("window-move-first"),
+    };
+    let before = config_fingerprints(&ctx);
+    move_window(&ctx, 40.0);
+    assert!(portable_config_path(&ctx).unwrap().exists());
+    assert_eq!(config_fingerprints(&ctx), before);
+
+    let path = local_config_path(&ctx).unwrap();
+    fs::write(
+        &path,
+        r#"{ "window_x": 1.0, "epic": {}, "steam": { "path_override": "D:/Steam" } }"#,
+    )
+    .unwrap();
+    let edited = config_fingerprints(&ctx);
+    assert_ne!(edited, before);
+    move_window(&ctx, 90.0);
+    assert_eq!(config_fingerprints(&ctx), edited);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn an_outside_change_between_two_window_moves_still_shows() {
+    let _io = crate::config::config_io_test_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ctx = TestCtx {
+        root: unique_test_root("window-move-outside"),
+    };
+    crate::config::update_config(&ctx, |cfg| cfg.steam.path_override = "D:/Steam".into()).unwrap();
+    let before = config_fingerprints(&ctx);
+    move_window(&ctx, 40.0);
+    // Another program writes a file of the same length.
+    let path = local_config_path(&ctx).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("D:/Steam"), "{text}");
+    fs::write(&path, text.replace("D:/Steam", "E:/Steam")).unwrap();
+    move_window(&ctx, 80.0);
+    let after = config_fingerprints(&ctx);
+    assert_eq!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+
+    // A file nobody can parse is a change too.
+    fs::write(&path, "{ not json").unwrap();
+    assert_ne!(config_fingerprints(&ctx)[1], after[1]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
