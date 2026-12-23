@@ -356,3 +356,155 @@ fn refresh_blocking_reads_through_the_backend() {
         Vec::<String>::new()
     );
 }
+
+// ------------------------------------------------------------ failed writes
+
+fn disk_full() -> accshift_app::BackendResult<Option<String>> {
+    Err("There is not enough space on the disk".into())
+}
+
+#[test]
+fn a_failed_write_is_handed_out_again_after_a_delay() {
+    // Regression: the store left the queue, so the edit was on screen until
+    // the close and gone at the next launch.
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["kept"] }));
+    assert_eq!(storage.take_due_saves(later()).len(), 1);
+    storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    assert!(storage.has_unsaved(), "the failed write was dropped");
+    assert!(storage.take_due_saves(later()).is_empty(), "no delay");
+    let due = storage.next_save_due().expect("a retry is planned");
+    let saves = storage.take_due_saves(due);
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].value, json!({ "folders": ["kept"] }));
+    storage.finish_save(CLIENT_STORE_FOLDERS, &Ok(None));
+    assert!(!storage.has_unsaved());
+}
+
+#[test]
+fn each_failed_write_waits_longer_than_the_last_up_to_a_cap() {
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["kept"] }));
+    let mut due = later();
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        assert_eq!(storage.take_due_saves(due).len(), 1);
+        let failed_at = Instant::now();
+        storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+        due = storage.next_save_due().expect("a retry is planned");
+        waits.push((due - failed_at).as_secs());
+    }
+    assert_eq!(waits, [2, 4, 8, 16, 30, 30, 30]);
+    // A write that lands starts the next streak from the first delay.
+    assert_eq!(storage.take_due_saves(due).len(), 1);
+    storage.finish_save(CLIENT_STORE_FOLDERS, &Ok(None));
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["next"] }));
+    storage.take_all_saves();
+    let failed_at = Instant::now();
+    storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    assert_eq!((storage.next_save_due().unwrap() - failed_at).as_secs(), 2);
+}
+
+#[test]
+fn a_newer_edit_wins_over_the_retry() {
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["old"] }));
+    assert_eq!(storage.take_due_saves(later()).len(), 1);
+    // Typed while the write that is about to fail still runs.
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["new"] }));
+    storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    // Its own debounce stands, not the delay of the failed write.
+    let saves = storage.take_due_saves(later());
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].value, json!({ "folders": ["new"] }));
+    // Typed while the retry waits.
+    storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["newest"] }));
+    let saves = storage.take_due_saves(later());
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].value, json!({ "folders": ["newest"] }));
+}
+
+#[test]
+fn the_failing_store_with_the_longest_streak_is_reported_until_it_lands() {
+    let mut storage = booted();
+    assert_eq!(storage.failing_save(), None);
+    for _ in 0..2 {
+        storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": [] }));
+        storage.take_all_saves();
+        storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    }
+    storage.set(CLIENT_STORE_SETTINGS, json!({}));
+    for save in storage.take_all_saves() {
+        if save.store_id == CLIENT_STORE_SETTINGS {
+            storage.finish_save(save.store_id, &Err("held by an antivirus".into()));
+        }
+    }
+    let (failures, error) = storage.failing_save().expect("a store is failing");
+    assert_eq!(failures, 2);
+    assert_eq!(error.message, "There is not enough space on the disk");
+    storage.finish_save(CLIENT_STORE_FOLDERS, &Ok(None));
+    let (failures, error) = storage.failing_save().expect("settings still fail");
+    assert_eq!(failures, 1);
+    assert_eq!(error.message, "held by an antivirus");
+}
+
+#[test]
+fn a_write_the_pin_lock_refused_waits_for_the_unlock() {
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_SETTINGS, json!({ "pinEnabled": false }));
+    storage.take_all_saves();
+    storage.finish_save(
+        CLIENT_STORE_SETTINGS,
+        &Err("pin_locked: Accshift is locked.".into()),
+    );
+    assert!(storage.has_unsaved(), "the refused write was dropped");
+    // No timer: nothing but the unlock can make it pass.
+    assert_eq!(storage.next_save_due(), None);
+    let much_later = Instant::now() + Duration::from_secs(3600);
+    assert!(storage.take_due_saves(much_later).is_empty());
+    // A lock the user knows about is not a disk that fails.
+    assert_eq!(storage.failing_save(), None);
+
+    storage.resume_locked_saves();
+    let saves = storage.take_due_saves(Instant::now());
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].value, json!({ "pinEnabled": false }));
+}
+
+#[test]
+fn the_last_flush_also_tries_what_failed_or_was_refused() {
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_FOLDERS, json!({}));
+    storage.set(CLIENT_STORE_SETTINGS, json!({}));
+    storage.take_all_saves();
+    storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    storage.finish_save(CLIENT_STORE_SETTINGS, &Err("pin_locked: locked".into()));
+    assert_eq!(storage.take_all_saves().len(), 2);
+}
+
+#[test]
+fn a_restore_drops_the_writes_that_were_failing() {
+    let mut storage = booted();
+    storage.set(CLIENT_STORE_FOLDERS, json!({ "folders": ["old setup"] }));
+    storage.take_all_saves();
+    storage.finish_save(CLIENT_STORE_FOLDERS, &disk_full());
+    storage.discard_pending_saves();
+    assert!(!storage.has_unsaved());
+    assert_eq!(storage.failing_save(), None);
+}
+
+#[test]
+fn a_legacy_store_whose_first_write_failed_is_still_owed_to_disk() {
+    let backend = mock();
+    assert!(backend.fail("save_client_storage_store", Some("disk full")));
+    let (mut storage, report) =
+        initialize(&backend, Some(empty_snapshot()), Some(&legacy()), false);
+    assert_eq!(report.failed_migrations.len(), 1);
+    let saves = storage.take_all_saves();
+    assert_eq!(saves.len(), 1);
+    assert_eq!(
+        saves[0].value,
+        json!({ "folders": [{ "id": "real", "name": "Real folder" }] })
+    );
+}

@@ -7,8 +7,8 @@
 //! during a frame: a write marks its store pending, and the caller drains
 //! [`ClientStorage::take_due_saves`] into the job pool, runs [`persist`] there
 //! and reports back with [`ClientStorage::finish_save`]. The debounce, the
-//! one-save-at-a-time rule per store, the manifest bookkeeping and the
-//! external-refresh rules all live here.
+//! one-save-at-a-time rule per store, the retry of a failed write, the
+//! manifest bookkeeping and the external-refresh rules all live here.
 //!
 //! The WebView2 `localStorage` keys older installs left on disk cannot be read
 //! from here. [`initialize`] takes them as an optional map (`key -> raw
@@ -101,6 +101,18 @@ pub const LEGACY_LOCAL_STORAGE_KEYS: [(StoreId, &str); 12] = [
 /// How long a write waits before it is due.
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(120);
 
+/// How long the first retry of a failed write waits. Each failure in a row
+/// doubles it, up to [`SAVE_RETRY_MAX`].
+pub const SAVE_RETRY_FIRST: Duration = Duration::from_secs(2);
+/// The longest wait between two tries of a failing write.
+pub const SAVE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// The wait before the next try after `failures` failed writes in a row.
+fn retry_delay(failures: u32) -> Duration {
+    let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
+    SAVE_RETRY_FIRST.saturating_mul(doubled).min(SAVE_RETRY_MAX)
+}
+
 /// Raw legacy `localStorage` values by key.
 pub type LegacyLocalStorage = BTreeMap<String, String>;
 
@@ -160,7 +172,7 @@ pub struct InitReport {
     pub load_error: Option<String>,
     /// Stores filled from the legacy keys and written to disk.
     pub migrated: Vec<StoreId>,
-    /// Legacy stores whose write failed (they stay in memory).
+    /// Legacy stores whose write failed (they stay in memory, owed to disk).
     pub failed_migrations: Vec<(StoreId, String)>,
 }
 
@@ -236,6 +248,11 @@ pub struct ClientStorage {
     pending: BTreeMap<StoreId, Instant>,
     /// Writes handed out and not reported back.
     in_flight: BTreeSet<StoreId>,
+    /// Stores whose last write failed: how many in a row, and the last error.
+    failing: BTreeMap<StoreId, (u32, BackendError)>,
+    /// Pending writes the PIN lock refused: only the unlock lets them pass,
+    /// so no timer hands them out.
+    locked: BTreeSet<StoreId>,
     snapshot_store_count: usize,
 }
 
@@ -257,6 +274,8 @@ impl ClientStorage {
             },
             pending: BTreeMap::new(),
             in_flight: BTreeSet::new(),
+            failing: BTreeMap::new(),
+            locked: BTreeSet::new(),
             snapshot_store_count: 0,
         }
     }
@@ -319,6 +338,7 @@ impl ClientStorage {
         self.bump(store_id);
         // A new write restarts the debounce, like clearTimeout + setTimeout.
         self.pending.insert(store_id, Instant::now() + delay);
+        self.locked.remove(store_id);
     }
 
     /// `migrate`: every store still empty takes its legacy value, due at once.
@@ -338,7 +358,7 @@ impl ClientStorage {
         migrated
     }
 
-    /// A local edit not yet on disk, debounced or writing.
+    /// A local edit not yet on disk: debounced, writing or to be retried.
     pub fn has_pending_save(&self, store_id: &str) -> bool {
         self.pending.contains_key(store_id) || self.in_flight.contains(store_id)
     }
@@ -348,11 +368,11 @@ impl ClientStorage {
         !self.pending.is_empty() || !self.in_flight.is_empty()
     }
 
-    /// When the next debounced write falls due, for a timed repaint.
+    /// When the next debounced write or retry falls due, for a timed repaint.
     pub fn next_save_due(&self) -> Option<Instant> {
         self.pending
             .iter()
-            .filter(|(id, _)| !self.in_flight.contains(*id))
+            .filter(|(id, _)| !self.in_flight.contains(*id) && !self.locked.contains(*id))
             .map(|(_, due)| *due)
             .min()
     }
@@ -360,27 +380,30 @@ impl ClientStorage {
     /// The writes due at `now`. A store whose previous write is still in
     /// flight waits for it, so two writes of one store never race.
     pub fn take_due_saves(&mut self, now: Instant) -> Vec<PendingSave> {
-        self.take_saves(|due| due <= now)
+        self.take_saves(Some(now))
     }
 
     /// Every pending write, due or not. Writes in flight
     /// are the caller's to wait for; their store is handed out again here once
     /// they are reported, if it changed meanwhile.
     pub fn take_all_saves(&mut self) -> Vec<PendingSave> {
-        self.take_saves(|_| true)
+        self.take_saves(None)
     }
 
-    fn take_saves(&mut self, due: impl Fn(Instant) -> bool) -> Vec<PendingSave> {
+    /// The writes due at `now`, or all of them without one.
+    fn take_saves(&mut self, now: Option<Instant>) -> Vec<PendingSave> {
         let ready: Vec<StoreId> = self
             .pending
             .iter()
-            .filter(|(id, at)| !self.in_flight.contains(*id) && due(**at))
+            .filter(|(id, _)| !self.in_flight.contains(*id))
+            .filter(|(id, at)| now.is_none_or(|now| **at <= now && !self.locked.contains(*id)))
             .map(|(id, _)| *id)
             .collect();
         ready
             .into_iter()
             .map(|id| {
                 self.pending.remove(id);
+                self.locked.remove(id);
                 self.in_flight.insert(id);
                 PendingSave {
                     store_id: id,
@@ -392,21 +415,73 @@ impl ClientStorage {
 
     /// Reports a write handed out by `take_*_saves`. The fingerprint the
     /// backend answers marks the write as our own, so the next manifest diff
-    /// does not read it back as an external change. A failed write is not
-    /// retried: the value stays in memory until the next edit.
+    /// does not read it back as an external change. A failed write is owed
+    /// again: after a delay that grows with each failure, or, refused by the
+    /// PIN lock, once [`Self::resume_locked_saves`] says it is open. An edit
+    /// made meanwhile keeps its own debounce, and its value is the one
+    /// written.
     pub fn finish_save(&mut self, store_id: StoreId, result: &BackendResult<Option<String>>) {
         self.in_flight.remove(store_id);
-        if let Ok(Some(fingerprint)) = result {
-            self.manifest
-                .stores
-                .insert(store_id.to_string(), fingerprint.clone());
+        let error = match result {
+            Ok(fingerprint) => {
+                self.failing.remove(store_id);
+                if let Some(fingerprint) = fingerprint {
+                    self.manifest
+                        .stores
+                        .insert(store_id.to_string(), fingerprint.clone());
+                }
+                return;
+            }
+            Err(error) => error,
+        };
+        let edited = self.pending.contains_key(store_id);
+        if error.is_pin_locked() {
+            self.failing.remove(store_id);
+            if !edited {
+                self.pending.insert(store_id, Instant::now());
+                self.locked.insert(store_id);
+            }
+            return;
+        }
+        let (failures, last) = self
+            .failing
+            .entry(store_id)
+            .or_insert_with(|| (0, error.clone()));
+        *failures = failures.saturating_add(1);
+        *last = error.clone();
+        if !edited {
+            self.pending
+                .insert(store_id, Instant::now() + retry_delay(*failures));
         }
     }
 
-    /// Drops the debounced writes not handed out yet, for a restore whose
-    /// files replace them. Writes in flight are the caller's to wait for.
+    /// The store that failed the most writes in a row, as that count and its
+    /// last error; `None` once every failed write landed. A write the PIN
+    /// lock refused is not a failure.
+    pub fn failing_save(&self) -> Option<(u32, &BackendError)> {
+        self.failing
+            .values()
+            .max_by_key(|(failures, _)| *failures)
+            .map(|(failures, error)| (*failures, error))
+    }
+
+    /// The last error of `store_id`, while its writes fail.
+    pub fn save_error(&self, store_id: &str) -> Option<&BackendError> {
+        self.failing.get(store_id).map(|(_, error)| error)
+    }
+
+    /// The PIN lock is open: the writes it refused are due now.
+    pub fn resume_locked_saves(&mut self) {
+        self.locked.clear();
+    }
+
+    /// Drops the writes not handed out yet, debounced or to be retried, for
+    /// a restore whose files replace them. Writes in flight are the caller's
+    /// to wait for.
     pub fn discard_pending_saves(&mut self) {
         self.pending.clear();
+        self.failing.clear();
+        self.locked.clear();
     }
 
     /// Writes every pending store now and waits for each, for the window
