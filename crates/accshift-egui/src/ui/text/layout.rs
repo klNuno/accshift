@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use egui::epaint::text::{Glyph, Row};
+use egui::epaint::text::{Glyph, PlacedRow, Row};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{pos2, vec2, Align, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2, Rect};
 
@@ -76,24 +76,25 @@ pub fn layout(ctx: &Context, text: &str, style: &TextStyle, rect: Rect) -> Optio
             t.translation.y + t.scaling * snap(device) / ppp
         })
         .collect();
-    // The lines as laid out, ellipsis included: rounding at the new size
-    // must not wrap or cut them again.
-    // A whole line is the text itself: the glyphs of a right to left word
-    // come from the left, which is not its text.
-    let lines: Vec<String> = match laid.galley.rows.as_slice() {
-        [_] if !laid.galley.elided => vec![text.to_owned()],
-        rows => rows
-            .iter()
-            .map(|r| r.row.glyphs.iter().map(|g| g.chr).collect())
-            .collect(),
-    };
     let mut drawn_style = style.scaled(t.scaling);
-    drawn_style.nowrap = true;
-    drawn_style.ellipsis = false;
-    drawn_style.overflow_anywhere = false;
+    // The lines as laid out, ellipsis included: rounding at the new size
+    // must not wrap or cut them again. Lines that cannot be read back from
+    // their glyphs are wrapped and cut from the text again.
+    let lines: Option<String> = match laid.galley.rows.as_slice() {
+        [_] if !laid.galley.elided => Some(text.to_owned()),
+        rows => spelled(&laid.galley, &style.transformed(text)).then(|| {
+            let line = |r: &PlacedRow| r.row.glyphs.iter().map(|g| g.chr).collect::<String>();
+            rows.iter().map(line).collect::<Vec<_>>().join("\n")
+        }),
+    };
+    if lines.is_some() {
+        drawn_style.nowrap = true;
+        drawn_style.ellipsis = false;
+        drawn_style.overflow_anywhere = false;
+    }
     let drawn = layout_at(
         ctx,
-        &lines.join("\n"),
+        lines.as_deref().unwrap_or(text),
         &drawn_style,
         t.mul_rect(rect),
         Some(&baselines),
@@ -213,10 +214,13 @@ fn layout_at(
 
     let mut galley = ctx.fonts_mut(|f| f.layout_job(job(0.0)));
     find_missing(ctx);
+    // Rows that do not spell the text stay as egui drew them, their starts
+    // on whole pixels.
+    let readable = galley.rows.len() == 1 || spelled(&galley, &text);
     // A wrapped line starts on the device grid in Blink, but egui keeps the
     // sub-pixel phase its glyphs had in the paragraph: each line after the
     // first is laid out again on its own.
-    if galley.rows.len() > 1 {
+    if galley.rows.len() > 1 && readable {
         let g = Arc::make_mut(&mut galley);
         for placed in g.rows.iter_mut().skip(1) {
             if let Some(row) = alone(&placed.row.glyphs, 0.0) {
@@ -265,7 +269,7 @@ fn layout_at(
             let x = start((rect.left() + offset(widths[i])) * ppp);
             let xi = (x + 1e-3).floor();
             let frac = x - xi;
-            if frac > 1e-3 {
+            if frac > 1e-3 && readable {
                 if let Some(row) = alone(&placed.row.glyphs, lead_points(frac, ppp)) {
                     placed.row = row;
                     leads[i] = frac;
@@ -461,6 +465,22 @@ fn bound_fallback_families(
         families[slot] = Some(family);
     }
     Some(families)
+}
+
+/// Whether the rows' glyphs read as `text`, character after character, so
+/// that a row can be laid out again from them. A shaped script breaks it: an
+/// Indic vowel sign is drawn before its letter, an Arabic word from the
+/// right.
+fn spelled(galley: &Galley, text: &str) -> bool {
+    // A line break has no glyph, and the ellipsis stands for the rest.
+    let mut source = text.chars().filter(|c| *c != '\n');
+    let glyphs = galley.rows.iter().flat_map(|r| &r.row.glyphs);
+    let kept = glyphs
+        .clone()
+        .count()
+        .saturating_sub(usize::from(galley.elided));
+    glyphs.take(kept).all(|g| source.next() == Some(g.chr))
+        && (galley.elided || source.next().is_none())
 }
 
 /// A line's width for `text-align`: a line that ends at a wrap drops its

@@ -420,19 +420,14 @@ pub(super) fn find_missing(ctx: &Context) {
     missing::look_up(ctx, &b.missing, b.find);
 }
 
-/// Closes every family with `found`, from the next frame.
-pub(super) fn add_found(ctx: &Context, found: &[Faces]) {
+/// Closes every family with `faces`, from the next frame.
+pub(super) fn add_found(ctx: &Context, faces: &Faces) {
     let book = book(ctx);
     let Ok(mut b) = book.lock() else {
         return;
     };
-    let before = b.found.len();
-    for faces in found {
-        if !b.found.contains(faces) {
-            b.found.push(faces.clone());
-        }
-    }
-    if b.found.len() > before {
+    if !b.found.contains(faces) {
+        b.found.push(faces.clone());
         ctx.set_fonts(b.definitions());
         ctx.request_repaint();
     }

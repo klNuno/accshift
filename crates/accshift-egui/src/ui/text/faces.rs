@@ -53,13 +53,11 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// Unique name of the face, used as the egui font name.
+    /// Unique name of the face, used as the egui font name: two folders can
+    /// hold a file of the same name.
     pub fn key(&self) -> String {
         let file = match &self.entry.source {
-            Source::File(p) => p.file_name().map_or_else(
-                || p.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
+            Source::File(p) => p.display().to_string(),
             Source::Bundled(name, _) => (*name).to_string(),
         };
         match self.wght {
@@ -610,6 +608,23 @@ mod registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A user's font folder can hold another version of a system font.
+    #[test]
+    fn two_files_of_one_name_are_two_fonts() {
+        let key = |folder: &str| {
+            Choice {
+                entry: Entry {
+                    source: Source::File(PathBuf::from(folder).join("NotoSans-Regular.ttf")),
+                    index: 0,
+                    weight: 400,
+                },
+                wght: None,
+            }
+            .key()
+        };
+        assert_ne!(key("/usr/share/fonts"), key("/home/a/.fonts"));
+    }
 
     #[test]
     fn weight_matching_is_directwrite() {

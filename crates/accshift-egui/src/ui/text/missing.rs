@@ -22,6 +22,9 @@ pub(super) type Faces = Arc<[Entry]>;
 /// Finds the installed faces that draw a character, none when there is none.
 pub(super) type Find = fn(char) -> Vec<Entry>;
 
+/// Searches of a session: past it, a character keeps its box.
+pub(super) const MOST_ASKED: usize = 256;
+
 /// The characters met without a face.
 #[derive(Default)]
 pub(super) struct Missing {
@@ -39,6 +42,19 @@ struct State {
 }
 
 impl Missing {
+    /// Queues a search for `c`; whether it did. Fonts give the private use
+    /// characters no common meaning: any glyph found would be a wrong one.
+    pub(super) fn ask(&self, c: char) -> bool {
+        let private = matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..);
+        self.state.lock().is_ok_and(|mut s| {
+            let new = !private && s.asked.len() < MOST_ASKED && s.asked.insert(c);
+            if new {
+                s.waiting.push(c);
+            }
+            new
+        })
+    }
+
     /// Whether a search has to start: characters wait and none is running.
     fn start(&self) -> bool {
         self.state.lock().is_ok_and(|mut s| {
@@ -61,15 +77,36 @@ impl Missing {
     }
 }
 
+/// Ends the search of a thread that died, or never started, before
+/// [`Missing::take`] did: the next character starts another.
+struct Search {
+    missing: Arc<Missing>,
+    ended: bool,
+}
+
+impl Search {
+    fn take(&mut self) -> Vec<char> {
+        let chars = self.missing.take();
+        self.ended = chars.is_empty();
+        chars
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        if !self.ended {
+            if let Ok(mut s) = self.missing.state.lock() {
+                s.looking = false;
+            }
+        }
+    }
+}
+
 /// Never answers in place: egui calls it on the UI thread, its context
 /// locked.
 impl FontProvider for Missing {
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
-        let c = request.cluster.chars().next()?;
-        let mut state = self.state.lock().ok()?;
-        if state.asked.insert(c) {
-            state.waiting.push(c);
-        }
+        self.ask(request.cluster.chars().next()?);
         None
     }
 }
@@ -82,29 +119,33 @@ pub(super) fn look_up(ctx: &Context, missing: &Arc<Missing>, find: Find) {
     if !missing.start() {
         return;
     }
-    let (ctx, missing) = (ctx.clone(), missing.clone());
+    let ctx = ctx.clone();
+    let mut search = Search {
+        missing: missing.clone(),
+        ended: false,
+    };
     // Without a thread the characters stay boxes.
     let _ = std::thread::Builder::new()
         .name("font-fallback".into())
         .spawn(move || {
             let mut found: Vec<Faces> = Vec::new();
             loop {
-                let chars = missing.take();
+                let chars = search.take();
                 if chars.is_empty() {
                     break;
                 }
-                let known = found.len();
                 for c in chars {
                     // A name's letters usually share one face.
                     if found.iter().any(|faces| draw(faces, c)) {
                         continue;
                     }
-                    let faces = find(c);
+                    let faces: Faces = find(c).into();
                     if !faces.is_empty() {
-                        found.push(faces.into());
+                        // Not once at the end: the other searches may be slow.
+                        book::add_found(&ctx, &faces);
+                        found.push(faces);
                     }
                 }
-                book::add_found(&ctx, &found[known..]);
             }
         });
 }
@@ -121,6 +162,7 @@ pub(super) fn draws(entry: &Entry, c: char) -> bool {
         .is_some_and(|font| {
             font.charmap()
                 .map(c)
+                .filter(|glyph| *glyph != skrifa::GlyphId::NOTDEF)
                 .is_some_and(|glyph| font.outline_glyphs().get(glyph).is_some())
         })
 }
