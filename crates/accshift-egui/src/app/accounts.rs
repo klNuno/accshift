@@ -532,21 +532,13 @@ impl Accounts {
         self.pipeline.set_query(query, now);
     }
 
-    /// One frame of the account side. `grid_hidden`: the workspace is not
-    /// drawn (settings or personas open), so nothing primes. Returns the
-    /// loader events the app owns (toasts, the switch outcome and its
-    /// minimize) and the add flow's (its toasts, the account it added).
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
+    /// The jobs that ended, without a frame: the first half of
+    /// [`Self::update`], and all of it for a window that closes.
+    pub(super) fn land_jobs(
         &mut self,
-        ctx: &Context,
         jobs: &Jobs,
         stores: &mut ClientStores,
         tab: &str,
-        expanded_folders: bool,
-        grid_hidden: bool,
-        search_notes: bool,
-        locale: Locale,
         now: Instant,
     ) -> (Vec<LoadingEvent>, Vec<AddFlowEvent>) {
         let visible = std::mem::take(&mut self.lists.visible_account_ids);
@@ -565,7 +557,6 @@ impl Accounts {
             self.loading.poll(&mut lctx)
         };
         self.lists.visible_account_ids = visible;
-        let mut checks = Vec::new();
         let mut rest = Vec::new();
         for event in events {
             match event {
@@ -576,7 +567,6 @@ impl Accounts {
                         self.landed = Some((tab.to_string(), ids.map(|a| a.id.clone()).collect()));
                     }
                 }
-                LoadingEvent::Cs2Check { steam_id } => checks.push(steam_id),
                 LoadingEvent::AddFlowStarted {
                     platform_id,
                     status,
@@ -602,6 +592,35 @@ impl Accounts {
             match event {
                 AddFlowEvent::LoadAccounts(options) => self.load(jobs, stores, tab, options),
                 event => added.push(event),
+            }
+        }
+        (rest, added)
+    }
+
+    /// One frame of the account side. `grid_hidden`: the workspace is not
+    /// drawn (settings or personas open), so nothing primes. Returns the
+    /// loader events the app owns (toasts, the switch outcome and its
+    /// minimize) and the add flow's (its toasts, the account it added).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        ctx: &Context,
+        jobs: &Jobs,
+        stores: &mut ClientStores,
+        tab: &str,
+        expanded_folders: bool,
+        grid_hidden: bool,
+        search_notes: bool,
+        locale: Locale,
+        now: Instant,
+    ) -> (Vec<LoadingEvent>, Vec<AddFlowEvent>) {
+        let (events, added) = self.land_jobs(jobs, stores, tab, now);
+        let mut checks = Vec::new();
+        let mut rest = Vec::new();
+        for event in events {
+            match event {
+                LoadingEvent::Cs2Check { steam_id } => checks.push(steam_id),
+                event => rest.push(event),
             }
         }
         let view = add_flow_view(&self.navigation, tab);

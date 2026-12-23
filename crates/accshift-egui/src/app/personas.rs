@@ -723,7 +723,7 @@ impl AppModel {
             return;
         }
         for a in &persona.assignments {
-            self.settle_forget(&a.platform_id, Some(&a.account_id));
+            self.settle_forget(&a.platform_id, &[&a.account_id]);
         }
         let again = persona.clone();
         if self.after_forgets(move |app, _| app.start_persona(again)) {

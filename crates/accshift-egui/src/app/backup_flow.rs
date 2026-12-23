@@ -565,7 +565,6 @@ impl AppModel {
             self.backup.set_notice(text, true);
             return;
         }
-        self.end_undo_offer();
         // The draft is part of the setup an export saves; written after a
         // restore, it would put the old setup back.
         self.flush_settings(Instant::now());
@@ -585,13 +584,14 @@ impl AppModel {
         let Stage::Draining { failed, .. } = &self.backup.stage else {
             return;
         };
-        // It takes the account out of the stores written below.
-        if self.undo.forgetting() {
-            return;
-        }
         // A write that failed cancels the backup and stays owed to disk:
         // handed out again here, it would hold the boundary up.
         let cancelled = failed.is_some();
+        // The forget takes the account out of the stores written below.
+        self.end_undo_offer();
+        if self.undo.forgetting() {
+            return;
+        }
         let Some(b) = self.booted.as_mut() else {
             return;
         };

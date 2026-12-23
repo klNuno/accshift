@@ -40,7 +40,7 @@ impl AppModel {
             }
             self.apply_one(ctx, action);
         }
-        self.tick_undo();
+        self.tick_undo(ctx);
         self.mount_dialogs();
         let Some(b) = self.booted.as_mut() else {
             return;
@@ -198,7 +198,7 @@ impl AppModel {
         let tab = b.nav.active_tab.clone();
         let adding = b.accounts.add_settling();
         if !adding {
-            self.settle_forget(&tab, Some(id));
+            self.settle_forget(&tab, &[id]);
         }
         if adding || self.undo.forgetting() {
             self.drop_waiting_operation();

@@ -200,6 +200,7 @@ impl AppModel {
             let asked = account
                 .is_some_and(|account| self.ask_to_quit_game(ctx, &game, Held::Account(account)));
             if let Some(toast) = report.feedback.filter(|_| !asked) {
+                self.undo.refused.clear();
                 self.recovery_toast(
                     toast,
                     "common.retry",

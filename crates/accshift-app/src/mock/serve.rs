@@ -112,7 +112,7 @@ impl MockBackend {
     }
 
     /// Waits while `command` is held ([`MockBackend::hold`]).
-    fn wait_release(&self, command: &str) {
+    pub(super) fn wait_release(&self, command: &str) {
         let mut state = self.lock();
         if !state.held.contains(command) {
             return;

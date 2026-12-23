@@ -27,6 +27,7 @@ const THIRD: &str = "76561198000000003";
 const FORGET: &str = "platform_forget_account";
 const READ: &str = "platform_get_startup_snapshot";
 const SWITCH: &str = "platform_switch_account";
+const GAME: &str = "steam_running_game";
 
 /// The demo accounts, their forget and their switch served at once.
 fn app(ctx: &Context) -> (AppModel, Arc<MockBackend>) {
@@ -380,7 +381,8 @@ fn link(app: &mut AppModel, id: &str) {
     links.on_shortcut(request, Instant::now());
 }
 
-/// A way to run something on the platform: its name, its command, its start.
+/// A way to run something on the platform: its name, its command or the
+/// question it asks, its start.
 type Operation = (&'static str, &'static str, fn(&mut AppModel, &Context));
 
 const OPERATIONS: [Operation; 7] = [
@@ -594,4 +596,274 @@ fn a_late_game_shows_the_card_again_and_asks() {
     wait(&mut app, &ctx, |app| !app.undo.forgetting());
     assert!(!shows(&app, OTHER));
     assert!(app.dialogs.confirm_dialog().is_none(), "asked twice");
+}
+
+/// Operations that hold the launchers, whatever their platform.
+const HOLDERS: [Operation; 6] = [
+    ("switch on another tab", SWITCH, |app, ctx| {
+        app.apply_one(ctx, Action::TabChange("riot".into()));
+        wait(app, ctx, settled);
+        let loader = &app.booted().unwrap().accounts.loading.loader;
+        let current = loader.current_account_id();
+        let mut others = loader.loaded_accounts().iter();
+        let other = others.find(|a| Some(a.id.as_str()) != current);
+        let account = other.unwrap().clone();
+        assert!(app.switch_account(&account));
+        app.apply_one(ctx, Action::TabChange("steam".into()));
+        wait(app, ctx, |app| {
+            !app.booted().unwrap().accounts.loading.loader.loading()
+        });
+    }),
+    ("persona", SWITCH, |app, _| {
+        let persona = persona(app, THIRD);
+        app.start_persona(persona);
+    }),
+    ("menu switch", SWITCH, |app, _| {
+        let task = PlatformTask::SteamSwitchMode {
+            username: "third".into(),
+            steam_id: THIRD.into(),
+            mode: "invisible".into(),
+        };
+        assert!(app.run_platform_task(task, CloseGame::NO));
+    }),
+    ("menu", "steam_clear_browser_cache", |app, _| {
+        assert!(app.run_platform_task(PlatformTask::SteamClearBrowserCache, CloseGame::NO));
+    }),
+    ("add", "platform_begin_setup", |app, ctx| {
+        let status = json!({
+            "setupId": "steam-new",
+            "state": "waiting_for_login",
+            "accountId": "",
+            "accountDisplayName": "",
+            "errorMessage": ""
+        });
+        app.mock.as_ref().unwrap().set_setup(Some(vec![status]));
+        app.apply_one(ctx, Action::AddAccount);
+    }),
+    ("bulk edit", "steam_bulk_edit", |app, ctx| {
+        app.toggle_bulk_edit();
+        app.booted.as_mut().unwrap().bulk.toggle_account(THIRD);
+        app.apply_bulk(ctx, BulkEvent::Next);
+        wait(app, ctx, |app| !app.booted().unwrap().bulk.is_busy());
+        let bulk = &mut app.booted.as_mut().unwrap().bulk;
+        bulk.bar_mut().unwrap().do_not_disturb = TriState::Enabled;
+        app.apply_bulk(ctx, BulkEvent::Apply);
+    }),
+];
+
+// Regression: the forget gives up after 2 s behind an operation that holds
+// the launchers, and its card came back with an error.
+#[test]
+fn a_forget_waits_for_the_operation_under_way() {
+    for (name, command, start) in HOLDERS {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        let mut held = HeldCommands::new(&mock);
+        held.hold(command);
+        start(&mut app, &ctx);
+        wait(&mut app, &ctx, |_| mock.waiting(command) == 1);
+        forget(&mut app, &ctx, OTHER);
+        run_out(&mut app, &ctx);
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(FORGET), 0, "{name}: forgot under it");
+        assert!(!shows(&app, OTHER), "{name}");
+        held.release(command);
+        wait(&mut app, &ctx, |app| !app.undo.forgetting());
+        assert_eq!(mock.seen(FORGET), 1, "{name}");
+    }
+}
+
+#[test]
+fn closing_forgets_once_the_operation_under_way_ended() {
+    for (name, command, start) in HOLDERS {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        let mut held = HeldCommands::new(&mock);
+        held.hold(command);
+        start(&mut app, &ctx);
+        wait(&mut app, &ctx, |_| mock.waiting(command) == 1);
+        forget(&mut app, &ctx, OTHER);
+        let early = std::thread::scope(|scope| {
+            let release = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                let early = mock.seen(FORGET);
+                held.release(command);
+                early
+            });
+            app.flush_on_close().unwrap();
+            release.join().unwrap()
+        });
+        assert_eq!(early, 0, "{name}: forgot under it");
+        assert_eq!(mock.seen(FORGET), 1, "{name}: never forgot");
+        assert!(!app.undo.forgetting(), "{name}");
+    }
+}
+
+// An operation that outlasts the close: the account stays, for the next start.
+#[test]
+fn closing_waits_no_longer_than_its_limit() {
+    let ctx = Context::default();
+    let (mut app, mock) = app(&ctx);
+    let mut held = HeldCommands::new(&mock);
+    held.hold(SWITCH);
+    let persona = persona(&mut app, THIRD);
+    app.start_persona(persona);
+    wait(&mut app, &ctx, |_| mock.waiting(SWITCH) == 1);
+    forget(&mut app, &ctx, OTHER);
+    let before = folders(&app);
+    let start = Instant::now();
+    app.finish_forgets(Duration::from_millis(100));
+    assert!(start.elapsed() >= Duration::from_millis(100));
+    assert_eq!(mock.seen(FORGET), 0);
+    assert_eq!(folders(&app), before);
+}
+
+#[test]
+fn only_the_tray_ends_the_offer() {
+    for to_tray in [false, true] {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        forget(&mut app, &ctx, OTHER);
+        app.cover_to_hide(to_tray);
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(FORGET), usize::from(to_tray));
+        if !to_tray {
+            undo_toast(&app);
+            // Its toast still runs out while the window is minimized.
+            run_out(&mut app, &ctx);
+        }
+        wait(&mut app, &ctx, |app| !app.undo.forgetting());
+        assert_eq!(mock.seen(FORGET), 1);
+    }
+}
+
+/// The question about the running game, by its text, and the toasts.
+fn game_told(app: &AppModel) -> (Option<String>, usize) {
+    let question = app.dialogs.confirm_dialog();
+    let key = question.and_then(|dialog| dialog.message.key_str());
+    (key.map(str::to_owned), app.toasts().toasts().len())
+}
+
+// Regression: what waited silenced the refusal without asking itself.
+#[test]
+fn a_game_that_stops_the_forget_is_always_told_once() {
+    let ways: [Operation; 3] = [
+        // It touches no launcher.
+        ("folder", "dialog.closeGameContinueMessage", |app, _| {
+            let steam_id = THIRD.into();
+            let task = PlatformTask::SteamOpenUserdata { steam_id };
+            assert!(app.run_platform_task(task, CloseGame::NO));
+        }),
+        // These meet the game too.
+        ("card", "dialog.closeGameMessage", |app, ctx| {
+            app.switch_loaded_account(ctx, THIRD);
+        }),
+        ("persona", "dialog.closeGameMessage", |app, _| {
+            let persona = persona(app, THIRD);
+            app.start_persona(persona);
+        }),
+    ];
+    for (name, question, start) in ways {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        forget(&mut app, &ctx, OTHER);
+        mock.run_steam_game("Hades");
+        start(&mut app, &ctx);
+        wait(&mut app, &ctx, |app| {
+            shows(app, OTHER) && app.dialogs.confirm_dialog().is_some()
+        });
+        wait(&mut app, &ctx, |app| {
+            settled(app) && !app.booted().unwrap().personas.switching()
+        });
+        idle(&mut app, &ctx);
+        assert_eq!(game_told(&app), (Some(question.into()), 0), "{name}");
+    }
+}
+
+#[test]
+fn the_newest_operation_alone_waits() {
+    let ctx = Context::default();
+    let (mut app, mock) = app(&ctx);
+    forget(&mut app, &ctx, OTHER);
+    let mut held = HeldCommands::new(&mock);
+    held.hold(FORGET);
+    link(&mut app, THIRD);
+    wait(&mut app, &ctx, |app| app.link_waits_for_add());
+    let cache = PlatformTask::SteamClearBrowserCache;
+    assert!(app.run_platform_task(cache, CloseGame::NO));
+    wait(&mut app, &ctx, |app| !app.deep_links.controller.is_busy());
+    let toasts = app.toasts().toasts();
+    let dropped = Some("toast.deepLinkDropped");
+    assert!(toasts.iter().any(|t| t.text.key_str() == dropped));
+    held.release(FORGET);
+    wait(&mut app, &ctx, |_| {
+        mock.seen("steam_clear_browser_cache") == 1
+    });
+    idle(&mut app, &ctx);
+    assert_eq!(mock.seen(SWITCH), 0, "both ran");
+}
+
+/// "Forget" confirmed for OTHER, Steam not yet asked for a running game.
+fn asking(app: &mut AppModel, ctx: &Context, mock: &Arc<MockBackend>) -> HeldCommands {
+    let mut held = HeldCommands::new(mock);
+    held.hold(GAME);
+    let task = PlatformTask::Forget {
+        platform_id: "steam".into(),
+        account_id: OTHER.into(),
+        toast: Text::key("steam.forgotAccount"),
+    };
+    assert!(app.run_platform_task(task, CloseGame::NO));
+    wait(app, ctx, |_| mock.waiting(GAME) == 1);
+    held
+}
+
+#[test]
+fn an_operation_on_the_account_drops_a_forget_that_still_asks() {
+    let ways: [Way; 3] = [
+        ("card", |app, ctx| {
+            app.switch_loaded_account(ctx, OTHER);
+        }),
+        ("menu", |app, _| {
+            let steam_id = OTHER.into();
+            let task = PlatformTask::SteamOpenUserdata { steam_id };
+            assert!(app.run_platform_task(task, CloseGame::NO));
+        }),
+        ("persona", |app, _| {
+            let persona = persona(app, OTHER);
+            app.start_persona(persona);
+        }),
+    ];
+    for (name, start) in ways {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        let mut held = asking(&mut app, &ctx, &mock);
+        start(&mut app, &ctx);
+        held.release(GAME);
+        idle(&mut app, &ctx);
+        run_out(&mut app, &ctx);
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(FORGET), 0, "{name}");
+        assert!(shows(&app, OTHER), "{name}");
+    }
+}
+
+#[test]
+fn another_operation_waits_for_a_forget_that_still_asks() {
+    for (name, command, start) in OPERATIONS {
+        let ctx = Context::default();
+        let (mut app, mock) = app(&ctx);
+        dress(&mut app, &ctx, OTHER);
+        let mut held = asking(&mut app, &ctx, &mock);
+        held.hold(FORGET);
+        start(&mut app, &ctx);
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(command), 0, "{name}: ran under the question");
+        held.release(GAME);
+        wait(&mut app, &ctx, |_| mock.waiting(FORGET) == 1);
+        idle(&mut app, &ctx);
+        assert_eq!(mock.seen(command), 0, "{name}: ran under the forget");
+        held.release(FORGET);
+        wait(&mut app, &ctx, |_| mock.seen(command) == 1);
+        assert_eq!(mock.seen(FORGET), 1, "{name}");
+    }
 }

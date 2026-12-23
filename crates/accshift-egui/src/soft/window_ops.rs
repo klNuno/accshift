@@ -80,7 +80,8 @@ impl Runner {
                 let Some(live) = runner.live.as_mut() else {
                     return false;
                 };
-                let cover = live.shown && !live.hidden() && live.shell.cover_to_hide();
+                let to_tray = matches!(away, Away::Tray);
+                let cover = live.shown && !live.hidden() && live.shell.cover_to_hide(to_tray);
                 live.full_present |= cover;
                 cover
             },

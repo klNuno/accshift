@@ -100,6 +100,7 @@ impl AppModel {
             &mut effects,
         );
         self.running_game = Some((ticket, game.to_string(), held));
+        self.undo.refused.clear();
         self.apply_effects(ctx, effects);
         true
     }
@@ -153,6 +154,7 @@ impl AppModel {
 
     /// The refusal as a toast, where the question cannot be asked.
     pub(super) fn report_running_game(&mut self, game: &str) {
+        self.undo.refused.clear();
         self.toasts.push_sticky(
             Toast::new(
                 Text::with("toast.switchSteamGame", [("game", game)]),
