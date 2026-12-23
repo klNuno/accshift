@@ -5,25 +5,49 @@ use super::RealBackend;
 use crate::error::BackendResult;
 use crate::types::RiotGame;
 
-/// Opening the client and confirming a capture are separate user actions.
+/// Backs `Backend::riot_open_client`: the client opened to sign in to the
+/// profile, after the account in place was saved. Confirming the capture is a
+/// separate user action, [`reconnect`].
 #[cfg(windows)]
-pub(super) fn reconnect(backend: &RealBackend, profile_id: Option<&str>) -> BackendResult<()> {
-    use accshift_core::error::PlatformError;
-    use accshift_core::platforms::riot;
-    Ok(super::runtime::locked(&backend.ctx, |c| {
-        backend.pin.ensure_unlocked(&*c)?;
-        match profile_id {
-            None => riot::open_client_for_reconnect(c),
-            Some(id) => riot::reconnect_profile(c, id),
-        }
-        .map_err(PlatformError::from)
+pub(super) fn open_client(backend: &RealBackend, profile_id: &str) -> BackendResult<()> {
+    reconnect_step(backend, |c| {
+        accshift_core::platforms::riot::open_client_for_reconnect(c, profile_id.to_string())
     })
-    .inspect_err(|error| backend.note_failure("riot", "setup", error))?)
 }
 
+/// Off Windows the command does not exist.
 #[cfg(not(windows))]
-pub(super) fn reconnect(_backend: &RealBackend, _profile_id: Option<&str>) -> BackendResult<()> {
+pub(super) fn open_client(_backend: &RealBackend, _profile_id: &str) -> BackendResult<()> {
+    Err(super::not_registered("riot_open_client"))
+}
+
+/// Backs `Backend::riot_reconnect_profile`: saves the session once the client
+/// says it is the profile's.
+#[cfg(windows)]
+pub(super) fn reconnect(backend: &RealBackend, profile_id: &str) -> BackendResult<()> {
+    reconnect_step(backend, |c| {
+        accshift_core::platforms::riot::reconnect_profile(c, profile_id)
+    })
+}
+
+/// Off Windows the command does not exist.
+#[cfg(not(windows))]
+pub(super) fn reconnect(_backend: &RealBackend, _profile_id: &str) -> BackendResult<()> {
     Err(super::not_registered("riot_reconnect_profile"))
+}
+
+/// The PIN check, then one step of a reconnect, under the operation lock.
+#[cfg(windows)]
+fn reconnect_step(
+    backend: &RealBackend,
+    step: impl FnOnce(accshift_core::AppCtx) -> Result<(), String>,
+) -> BackendResult<()> {
+    use accshift_core::error::PlatformError;
+    Ok(super::runtime::locked(&backend.ctx, |c| {
+        backend.pin.ensure_unlocked(&*c)?;
+        step(c).map_err(PlatformError::from)
+    })
+    .inspect_err(|error| backend.note_failure("riot", "setup", error))?)
 }
 
 /// Backs `Backend::riot_capture_profile`: saves the signed-in Riot
