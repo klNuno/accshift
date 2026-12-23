@@ -390,6 +390,7 @@ mod tests {
     use super::*;
 
     use super::super::events::UpdateStage;
+    use std::collections::BTreeSet;
     use std::time::UNIX_EPOCH;
 
     fn ctx_with_locale(locale: Option<&str>) -> TelemetryContext {
@@ -604,6 +605,48 @@ mod tests {
         assert_eq!(v["pin_enabled"], false);
         // A user-named custom theme has no field to travel in.
         assert!(v.get("theme").is_none());
+    }
+
+    #[test]
+    fn the_public_page_lists_every_setting_that_is_sent() {
+        let page = include_str!("../../../../docs/analytics.md");
+        let (_, after) = page
+            .split_once("`settings_snapshot` reports")
+            .expect("docs/analytics.md no longer introduces the settings list");
+        // The first list after it: `- `key`, `key`: what they say`.
+        let documented: BTreeSet<&str> = after
+            .lines()
+            .skip_while(|line| !line.starts_with("- "))
+            .take_while(|line| !line.trim().is_empty())
+            .filter(|line| line.starts_with("- "))
+            .filter_map(|line| line.split_once(':'))
+            .flat_map(|(keys, _)| keys.split('`').skip(1).step_by(2))
+            .collect();
+
+        let ctx = ctx_with_locale(Some("fr-FR"));
+        let common = event_to_json(&Event::Ping { dropped_events: 0 }, &ctx, at(0));
+        let snapshot = event_to_json(
+            &Event::SettingsSnapshot {
+                ui_language: "en".into(),
+                enabled_platforms: vec![],
+                personas_enabled: true,
+                pin_enabled: true,
+                cli_enabled: true,
+                deep_links_enabled: true,
+                streamer_mode: "auto".into(),
+                animations: "system".into(),
+            },
+            &ctx,
+            at(0),
+        );
+        let sent: BTreeSet<&str> = snapshot
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|key| common.get(*key).is_none())
+            .collect();
+        assert_eq!(documented, sent);
     }
 
     #[test]
