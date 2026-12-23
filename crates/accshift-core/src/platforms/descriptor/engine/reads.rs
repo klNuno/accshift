@@ -57,6 +57,7 @@ impl DescriptorService {
                 let id = self.normalise_id(&account.account_id);
                 (!id.is_empty() && seen.insert(id.clone())).then(|| DescriptorAccount {
                     snapshot_saved: self.has_snapshot_in(snapshots.as_deref(), &id),
+                    previous_session: self.has_previous_in(snapshots.as_deref(), &id),
                     account_id: id,
                     label: account.label.clone(),
                     last_used_at: account.last_used_at,
@@ -107,6 +108,7 @@ impl DescriptorService {
             }
             accounts.push(DescriptorAccount {
                 snapshot_saved: self.has_snapshot_in(view.snapshots.as_deref(), &id),
+                previous_session: self.has_previous_in(view.snapshots.as_deref(), &id),
                 account_id: id,
                 label: account.label.clone(),
                 last_used_at: account.last_used_at,
@@ -124,6 +126,7 @@ impl DescriptorService {
                 label: String::new(),
                 last_used_at: None,
                 snapshot_saved: self.has_snapshot_in(view.snapshots.as_deref(), id),
+                previous_session: self.has_previous_in(view.snapshots.as_deref(), id),
             });
         }
 

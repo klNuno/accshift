@@ -127,9 +127,13 @@ impl DescriptorService {
             }
         };
         // The descriptor may have changed since. Nothing outside its roots is
-        // touched, whatever the file says.
+        // touched, whatever the file says, nor outside the account folders.
         let runtime = self.runtime(app)?;
-        let allowed = |path: &Path| runtime.sandbox.ensure_allowed(path).is_ok();
+        let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
+        let allowed = |path: &Path| {
+            path.parent() == Some(snapshots.as_path())
+                || runtime.sandbox.ensure_allowed(path).is_ok()
+        };
         journal.steps.retain(|step| step.live().is_none_or(allowed));
         journal.staging.retain(|path| allowed(path));
 

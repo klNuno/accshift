@@ -143,6 +143,11 @@ signed in to another account from the launcher. That session is captured under i
 own id, and listed, before a switch or an add replaces it. An account the user
 forgot is remembered as such and is not captured again until they add it back.
 
+With `synthetic`, nothing says whose session is live, and a session signed in from
+the launcher is captured under the account accshift last put in place. The capture
+it replaces is therefore kept, once, inside the account's snapshot, and the account's
+menu offers to bring it back. An identical capture replaces nothing.
+
 ### `state`: what is captured and restored
 
 `files`, `directories` and `registryValues` each pair a `live` location with a

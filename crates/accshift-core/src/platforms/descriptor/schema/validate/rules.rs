@@ -79,7 +79,8 @@ pub(super) fn validate_snapshot_name(
         && name == name.trim()
         && !name.contains(['/', '\\'])
         && name != "."
-        && name != "..";
+        && name != ".."
+        && !name.eq_ignore_ascii_case(crate::snapshot_crypto::PREVIOUS_CAPTURE_DIR);
     if ok {
         validate_segments(source, field, name)
     } else {

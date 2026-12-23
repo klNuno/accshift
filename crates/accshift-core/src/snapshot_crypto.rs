@@ -12,6 +12,7 @@
 
 use crate::secrets;
 use crate::AppContext;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,6 +108,9 @@ pub fn delete_encrypted_file_secret(path: &Path) {
 const CAPTURE_TMP_SUFFIX: &str = ".accshift-capture-tmp";
 const CAPTURE_OLD_SUFFIX: &str = ".accshift-capture-old";
 
+/// Folder of an account's capture that holds the capture it replaced.
+pub const PREVIOUS_CAPTURE_DIR: &str = ".accshift-previous";
+
 fn capture_sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
@@ -138,6 +142,39 @@ pub fn duplicate_snapshot(source: &Path, dest: &Path) -> Result<(), String> {
             crate::storage::write_bytes_atomic(dest, &raw)
         }
     }
+}
+
+/// Whether two snapshot items, files or trees, decrypt to the same content.
+/// `false` when either cannot be read.
+pub fn same_content(left: &Path, right: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (files_under(left), files_under(right)) else {
+        return false;
+    };
+    left.keys().eq(right.keys())
+        && left.values().zip(right.values()).all(|(left, right)| {
+            read_decrypted_bytes(left)
+                .is_ok_and(|data| read_decrypted_bytes(right).is_ok_and(|other| other == data))
+        })
+}
+
+/// Every file of a snapshot item, by its path inside it.
+fn files_under(item: &Path) -> std::io::Result<BTreeMap<PathBuf, PathBuf>> {
+    fn walk(path: &Path, name: &Path, out: &mut BTreeMap<PathBuf, PathBuf>) -> std::io::Result<()> {
+        if !path.is_dir() {
+            out.insert(name.to_path_buf(), path.to_path_buf());
+            return Ok(());
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            walk(&entry.path(), &name.join(entry.file_name()), out)?;
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    if item.exists() {
+        walk(item, Path::new(""), &mut out)?;
+    }
+    Ok(out)
 }
 
 fn discard_dir(dir: &Path) {

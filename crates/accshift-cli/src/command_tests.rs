@@ -364,6 +364,7 @@ fn descriptor_payload(account_id: &str, label: &str) -> Value {
         label: label.to_string(),
         last_used_at: Some(1_700_000_000_000),
         snapshot_saved: true,
+        previous_session: false,
     }])
     .expect("serialize descriptor account")
 }

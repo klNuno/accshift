@@ -5,25 +5,71 @@ use super::*;
 
 impl DescriptorService {
     pub(super) fn switch(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
+        self.switch_to(app, account_id, Capture::Latest)
+    }
+
+    /// Brings back the session the account's latest capture replaced, and
+    /// keeps the replaced one in its place: a second call undoes the first.
+    pub(super) fn restore_previous(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
+        let account_id = self.validate_account_id(account_id)?;
+        if self.current_account_id(app).as_ref() == Some(&account_id) {
+            return self.switch_to(app, &account_id, Capture::Previous);
+        }
+        // Another account is signed in: only what is stored changes.
+        let source = format!("{}.restore_previous_session", self.descriptor.id);
+        let mut closed = false;
+        let result = self
+            .settle_before(app, &mut closed)
+            .and_then(|()| self.restore_previous_snapshot(app, &account_id, false));
+        if closed {
+            self.relaunch_after_failure(app, &source);
+        }
+        let details = format!("target={}", redact_id(&account_id));
+        match &result {
+            Ok(()) => log_platform_info(app, &source, "Previous session restored", details),
+            Err(error) => log_platform_error(
+                app,
+                &source,
+                "Previous session not restored",
+                format!("{details}; error={error}"),
+            ),
+        }
+        result
+    }
+
+    fn switch_to(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+        capture: Capture,
+    ) -> Result<(), String> {
         let account_id = self.validate_account_id(account_id)?;
         let source = format!("{}.switch_account", self.descriptor.id);
         log_platform_info(
             app,
             &source,
             &format!("{} switch requested", self.descriptor.short_name),
-            format!("target={}", redact_id(&account_id)),
+            format!(
+                "target={}; previous={}",
+                redact_id(&account_id),
+                capture == Capture::Previous
+            ),
         );
 
         // Nothing is closed and no marker touched until the target is known
         // to be restorable: failing later leaves the launcher closed and, on
         // a platform we track ourselves, nobody recorded as signed in.
-        {
-            let runtime = self.runtime(app)?;
-            self.require_snapshot(app, &runtime, &account_id)?;
-        }
+        match capture {
+            Capture::Latest => self.require_snapshot(app, &self.runtime(app)?, &account_id)?,
+            Capture::Previous => self.require_previous(app, &account_id)?,
+        };
 
         let mut closed = false;
-        let result = match self.switch_steps(app, &account_id, &mut closed) {
+        let result = match self.switch_steps(app, &account_id, capture, &mut closed) {
             Ok(()) => self.launch(app),
             Err(error) => {
                 if closed {
@@ -56,6 +102,7 @@ impl DescriptorService {
         &self,
         app: &dyn AppContext,
         account_id: &str,
+        capture: Capture,
         closed: &mut bool,
     ) -> Result<(), String> {
         let close_first = self.closes_before_capture();
@@ -68,7 +115,13 @@ impl DescriptorService {
 
         // Snapshot the outgoing account first. Aborting here is the point:
         // going further would overwrite its live session with the target's.
-        self.capture_current_account(app)?;
+        match capture {
+            Capture::Latest => self.capture_current_account(app)?,
+            Capture::Previous if self.capture_worth_running(app) => {
+                self.refresh_snapshot(app, account_id)?
+            }
+            Capture::Previous => {}
+        }
 
         if !close_first {
             self.quit_and_wait(app, closed)?;
@@ -85,7 +138,10 @@ impl DescriptorService {
             config_bridge::set_current_account(app, &self.descriptor.id, "")?;
         }
 
-        self.restore_snapshot(app, account_id)?;
+        match capture {
+            Capture::Latest => self.restore_snapshot(app, account_id)?,
+            Capture::Previous => self.restore_previous_snapshot(app, account_id, true)?,
+        }
         self.clear_caches(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())?;
         if uses_config_marker {

@@ -9,10 +9,33 @@ impl DescriptorService {
     /// Copies the live session into the account's snapshot, all of it or none:
     /// a capture that fails leaves the previous one whole, and nothing at all
     /// when the account had none.
+    ///
+    /// Without an id to read, the session may be someone else's: the player
+    /// can sign in to another account in the launcher. The capture it replaces
+    /// is then kept as the account's previous one, unless nothing changed.
     pub(super) fn save_snapshot(
         &self,
         app: &dyn AppContext,
         account_id: &str,
+    ) -> Result<(), String> {
+        self.capture(app, account_id, true)
+    }
+
+    /// [`Self::save_snapshot`] just before the previous capture comes back: it
+    /// stays the previous one.
+    pub(super) fn refresh_snapshot(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
+        self.capture(app, account_id, false)
+    }
+
+    fn capture(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+        replaces_previous: bool,
     ) -> Result<(), String> {
         let runtime = self.runtime(app)?;
         let cache_dir = self.snapshot_root(app, account_id)?;
@@ -29,8 +52,61 @@ impl DescriptorService {
                     snapshot_crypto::duplicate_snapshot(&cache_dir.join(item.snapshot()), &dest)?;
                 }
             }
-            Ok(())
+            if !keeps_previous(runtime.profile) {
+                return Ok(());
+            }
+            let kept = staged.join(PREVIOUS_CAPTURE_DIR);
+            let changed = || {
+                StateItem::all(&runtime.profile.state).any(|item| {
+                    let name = item.snapshot();
+                    !snapshot_crypto::same_content(&cache_dir.join(name), &staged.join(name))
+                })
+            };
+            if replaces_previous && self.is_restorable(&cache_dir) && changed() {
+                for item in StateItem::all(&runtime.profile.state) {
+                    let name = item.snapshot();
+                    snapshot_crypto::duplicate_snapshot(&cache_dir.join(name), &kept.join(name))?;
+                }
+                return Ok(());
+            }
+            snapshot_crypto::duplicate_snapshot(&cache_dir.join(PREVIOUS_CAPTURE_DIR), &kept)
         })
+    }
+
+    /// Whether a capture holds something to put back.
+    ///
+    /// A folder holding none of what the descriptor marks as proof of a
+    /// session restores nothing: the launcher would come back on the account
+    /// that was already there.
+    fn is_restorable(&self, capture: &Path) -> bool {
+        if self.declares_snapshot_marker() {
+            self.markers_have_content(capture)
+        } else {
+            capture.exists()
+        }
+    }
+
+    /// Whether the account still has the capture its latest one replaced.
+    pub(super) fn has_previous_in(&self, snapshots: Option<&Path>, account_id: &str) -> bool {
+        self.profile().is_ok_and(keeps_previous)
+            && snapshots.is_some_and(|dir| {
+                self.is_restorable(&dir.join(account_id).join(PREVIOUS_CAPTURE_DIR))
+            })
+    }
+
+    /// The account's folder, or an error when it holds no previous capture.
+    pub(super) fn require_previous(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<PathBuf, String> {
+        let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
+        if self.has_previous_in(Some(&snapshots), account_id) {
+            return Ok(snapshots.join(account_id));
+        }
+        Err(format!(
+            "No previous session is kept for account {account_id}."
+        ))
     }
 
     /// The account's snapshot directory, or the error naming the way out when
@@ -42,15 +118,7 @@ impl DescriptorService {
         account_id: &str,
     ) -> Result<PathBuf, String> {
         let cache_dir = self.snapshot_root(app, account_id)?;
-        // A folder holding none of what the descriptor marks as proof of a
-        // session restores nothing: the launcher would come back on the
-        // account that was already there.
-        let restorable = if self.declares_snapshot_marker() {
-            self.markers_have_content(&cache_dir)
-        } else {
-            cache_dir.exists()
-        };
-        if restorable {
+        if self.is_restorable(&cache_dir) {
             return Ok(cache_dir);
         }
         let hint = runtime.profile.setup.missing_snapshot_hint.trim();
@@ -82,14 +150,44 @@ impl DescriptorService {
     ) -> Result<(), String> {
         let runtime = self.runtime(app)?;
         let cache_dir = self.require_snapshot(app, &runtime, account_id)?;
+        self.run_restore(app, &runtime, account_id, Some(&cache_dir), None)
+    }
 
-        let mut journal = RestoreJournal::new(
-            &self.descriptor.id,
-            account_id,
-            self.staging_paths(&runtime)?,
-        );
+    /// Makes the account's previous capture its latest one, and the other way
+    /// round. When the account is the one signed in, that capture also takes
+    /// the place of the live session, in the same restore: both happen or
+    /// neither does.
+    pub(super) fn restore_previous_snapshot(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+        signed_in: bool,
+    ) -> Result<(), String> {
+        let runtime = self.runtime(app)?;
+        let cache_dir = self.require_previous(app, account_id)?;
+        let previous = cache_dir.join(PREVIOUS_CAPTURE_DIR);
+        let source = signed_in.then_some(previous.as_path());
+        self.run_restore(app, &runtime, account_id, source, Some(&cache_dir))
+    }
+
+    /// Puts the capture `source` in place of the live session, and swaps the
+    /// two captures of the account folder `swapped`.
+    fn run_restore(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+        source: Option<&Path>,
+        swapped: Option<&Path>,
+    ) -> Result<(), String> {
+        let mut staging = match source {
+            Some(_) => self.staging_paths(runtime)?,
+            None => Vec::new(),
+        };
+        staging.extend(swapped.map(staging_path));
+        let mut journal = RestoreJournal::new(&self.descriptor.id, account_id, staging);
         self.write_journal(app, &journal)?;
-        let applied = self.apply_restore(app, &runtime, &cache_dir, &mut journal);
+        let applied = self.apply_restore(app, runtime, source, swapped, &mut journal);
         self.close_restore(app, journal, applied)
     }
 
@@ -98,11 +196,17 @@ impl DescriptorService {
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
-        cache_dir: &Path,
+        source: Option<&Path>,
+        swapped: Option<&Path>,
         journal: &mut RestoreJournal,
     ) -> Result<(), String> {
         let mut steps = Vec::new();
-        self.stage_restore(runtime, cache_dir, &mut steps)?;
+        if let Some(source) = source {
+            self.stage_restore(runtime, source, &mut steps)?;
+        }
+        if let Some(cache_dir) = swapped {
+            steps.push(stage_swap(cache_dir)?);
+        }
         journal.steps = steps.iter().map(Undo::of).collect::<Result<_, _>>()?;
         self.write_journal(app, journal)?;
         for (index, (step, undo)) in steps.iter().zip(&journal.steps).enumerate() {
@@ -236,23 +340,31 @@ impl DescriptorService {
         Ok(())
     }
 
-    /// Frees the keyring entries the snapshot files point at, then removes the
-    /// account's snapshot directory.
+    /// Frees the keyring entries of every capture of the account, then removes
+    /// them: the latest, the previous one, and the copies an operation cut
+    /// halfway left beside its folder.
     pub(super) fn delete_snapshot(&self, app: &dyn AppContext, account_id: &str) {
-        let Ok(profile) = self.profile() else {
-            return;
-        };
         let Ok(cache_dir) = self.snapshot_root(app, account_id) else {
             return;
         };
-        for item in StateItem::all(&profile.state) {
-            let snapshot = cache_dir.join(item.snapshot());
-            match item {
-                StateItem::Dir(_) => free_dir_secrets(&snapshot),
-                StateItem::File(_) | StateItem::Value(_) => delete_encrypted_file_secret(&snapshot),
-            }
+        let copy_prefix = format!("{account_id}.accshift-");
+        let copies = cache_dir
+            .parent()
+            .and_then(|snapshots| fs::read_dir(snapshots).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&copy_prefix)
+            })
+            .map(|entry| entry.path());
+        for dir in copies.chain([cache_dir.clone()]) {
+            free_dir_secrets(&dir);
+            let _ = fs::remove_dir_all(&dir);
         }
-        let _ = fs::remove_dir_all(&cache_dir);
     }
 
     /// Records usage of the signed-in account and refreshes its snapshot
@@ -355,6 +467,28 @@ impl DescriptorService {
             .iter()
             .all(|condition| self.condition_holds(&runtime, condition, ConditionInput::default()))
     }
+}
+
+/// Builds an account's folder with its two captures the other way round, next
+/// to the current one.
+///
+/// The files are copied as they are. On Linux and macOS both folders then
+/// point at the same keyring entries, so whichever goes in the end goes
+/// without freeing any.
+fn stage_swap(cache_dir: &Path) -> Result<RestoreStep, String> {
+    let staging = staging_path(cache_dir);
+    remove(&staging)?;
+    let copy = crate::fs_utils::copy_dir_recursive;
+    copy(&cache_dir.join(PREVIOUS_CAPTURE_DIR), &staging, &[])?;
+    copy(
+        cache_dir,
+        &staging.join(PREVIOUS_CAPTURE_DIR),
+        &[PREVIOUS_CAPTURE_DIR],
+    )?;
+    Ok(RestoreStep::Dir {
+        staging,
+        live: cache_dir.to_path_buf(),
+    })
 }
 
 /// Encrypts one live item into `dest`. `false` when the machine has none.
