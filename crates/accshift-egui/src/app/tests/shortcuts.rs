@@ -587,8 +587,10 @@ fn restoring_the_live_session_counts_as_a_switch() {
         app.menu_switch.as_ref().map(|(name, _)| name.as_str()),
         Some("Riot Games")
     );
-    // A second one waits for nothing: it is refused while the first runs.
+    // A second one waits for nothing: it is refused while the first runs, and
+    // so is one of another account.
     app.apply_effects(&ctx, restore(true));
+    app.apply_effects(&ctx, restore(false));
     held.release(command);
     assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
     settle(&mut app, &ctx);

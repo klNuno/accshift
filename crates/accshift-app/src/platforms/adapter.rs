@@ -37,6 +37,7 @@ use crate::platforms::api::PlatformApi;
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
 use crate::text::Text;
+use accshift_core::platforms::descriptor::restored_without_launcher;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
@@ -809,6 +810,14 @@ impl PlatformAdapter {
                 ..
             } => {
                 if let Err(error) = self.api(backend).restore_previous_session(account_id) {
+                    if restored_without_launcher(&error.message) {
+                        outcome.push(TaskEffect::Toast(Text::with(
+                            "platform.previousRestoredNotStarted",
+                            [("display", display_name.as_str())],
+                        )));
+                        outcome.push(TaskEffect::RefreshAccounts);
+                        return Ok(());
+                    }
                     let Some(toast) = generic::still_running_toast(&error.message) else {
                         return Err(error);
                     };

@@ -191,7 +191,9 @@ impl AppModel {
             ),
             _ => None,
         };
-        if platform.is_some()
+        // A switch under way may be the one that puts that account in place.
+        let waits = matches!(task, PlatformTask::RestorePreviousSession { .. });
+        if (platform.is_some() || waits)
             && (self.menu_switch.is_some()
                 || b.personas.switching()
                 || b.accounts.loading.switching_platform().is_some())

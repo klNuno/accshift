@@ -409,10 +409,12 @@ fn the_dialog_says_whether_the_launcher_restarts_now() {
     let now = restore_entry(&jagex_account(true), Some("j1")).unwrap();
     assert_eq!(now.on_confirm, task(true));
     assert_eq!(en(&now.title), "Restore the previous session of \"Anna\"?");
-    assert!(en(&now.message).contains("the launcher restarts"));
+    assert!(en(&now.message).contains("the launcher reopens"));
+    assert!(en(&now.message).contains("kept until your next account switch"));
     let later = restore_entry(&jagex_account(true), Some("j2")).unwrap();
     assert_eq!(later.on_confirm, task(false));
     assert!(en(&later.message).contains("the next switch to this account"));
+    assert!(en(&later.message).contains("kept until you switch from this account"));
 }
 
 #[test]
@@ -451,5 +453,22 @@ fn restoring_the_previous_session_reloads_the_accounts() {
     assert_eq!(
         outcome.toasts()[0].key_str(),
         Some("toast.launcherStillRunning")
+    );
+
+    // Swapped, but the launcher is closed: a second try would swap back.
+    backend.push(
+        command,
+        Err("The previous session is back, but its launcher did not start: Could not launch Jagex Launcher"),
+    );
+    let outcome = jagex.run_task(&task, &backend, &settings);
+    assert_eq!(
+        outcome.effects,
+        [
+            TaskEffect::Toast(Text::with(
+                "platform.previousRestoredNotStarted",
+                [("display", "Anna")]
+            )),
+            TaskEffect::RefreshAccounts,
+        ]
     );
 }
