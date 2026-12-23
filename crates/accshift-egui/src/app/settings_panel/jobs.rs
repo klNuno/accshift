@@ -398,10 +398,12 @@ impl SettingsPanel {
         match result {
             Err(error) => {
                 self.descriptor_notice.clear();
-                self.descriptor_error = if error.message == CHANGED_SINCE_PREVIEW {
-                    // The dialog shows what the file no longer holds, and
-                    // covers the message.
+                if matches!(task, DescriptorTask::Install { .. }) {
+                    // The dialog covers the message, and may show what the
+                    // file no longer holds.
                     self.descriptor_preview = None;
+                }
+                self.descriptor_error = if error.message == CHANGED_SINCE_PREVIEW {
                     translate(self.draft.language, "descriptor.changedSincePreview")
                 } else {
                     error.message

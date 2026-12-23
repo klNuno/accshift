@@ -58,6 +58,39 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A cache a program still holds is not a session, and the last deletion must
+/// not stop on it before the session is gone.
+#[cfg(windows)]
+#[test]
+fn a_held_file_the_captures_leave_out_stops_no_add() {
+    let _config = config_guard();
+    let root = scratch("held-cache");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let mut json: Value = serde_json::from_str(&fixture(&live)).unwrap();
+    for os in json["os"].as_object_mut().unwrap().values_mut() {
+        os["state"]["directories"][0]["ignoredNames"] = serde_json::json!(["Cache"]);
+    }
+    let service = DescriptorService::new(
+        Descriptor::parse("test", &json.to_string()).unwrap(),
+        DescriptorOrigin::Embedded,
+    );
+    seed_live_session(&live, b"account-one");
+    let auth = live.join("auth");
+    let cached = auth.join("Cache").join("data_0");
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::write(&cached, b"pictures").unwrap();
+    service.save_snapshot(&*ctx, "aaaa1111").unwrap();
+
+    let held = hold(&cached);
+    let result = service.begin_setup(ctx.clone(), Value::Null);
+    drop(held);
+
+    result.unwrap();
+    assert!(!auth.join("nested").exists(), "part of the session is left");
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// The log platform, with every file cleared by an add.
 fn clearing_log_service(live: &Path) -> DescriptorService {
     let mut json: Value = serde_json::from_str(&log_fixture(live)).unwrap();

@@ -769,13 +769,27 @@ fn a_restore_naming_eight_platforms_stays_in_the_window_and_scrolls() {
 #[test]
 fn a_descriptor_changed_since_its_preview_says_to_add_it_again() {
     let changed = accshift_core::platforms::descriptor::library::CHANGED_SINCE_PREVIEW;
+    let (message, language) = refused_install(changed);
+    let asked = translate(language, "descriptor.changedSincePreview");
+    assert_eq!(message, asked);
+}
+
+#[test]
+fn a_descriptor_that_cannot_be_read_any_more_says_so() {
+    let gone = "Could not read acme.json";
+    assert_eq!(refused_install(gone).0, gone);
+}
+
+/// Installs a previewed descriptor that the backend refuses with `error`: the
+/// preview closes. The message shown, and its language.
+fn refused_install(error: &str) -> (String, Locale) {
     let ctx = Context::default();
     let (mut app, mock) = restore_app_with(&ctx, |commands| {
         commands["descriptor_preview_file"][0]["result"]["digest"] = json!("ab12");
         // Answers only the digest the preview gave.
         let path = commands["descriptor_select_file"][0]["result"].clone();
         commands["descriptor_install_file"] =
-            json!([{ "args": { "path": path, "digest": "ab12" }, "error": changed }]);
+            json!([{ "args": { "path": path, "digest": "ab12" }, "error": error }]);
     });
     frame(&mut app, &ctx);
     app.toggle_settings_panel();
@@ -794,10 +808,7 @@ fn a_descriptor_changed_since_its_preview_says_to_add_it_again() {
     // The dialog would hide the message, and shows what is no longer there.
     assert!(!shown(&app), "the old preview stayed open");
     let panel = app.settings_panel.as_ref().unwrap();
-    assert_eq!(
-        panel.descriptor_error,
-        translate(panel.draft.language, "descriptor.changedSincePreview")
-    );
+    (panel.descriptor_error.clone(), panel.draft.language)
 }
 
 #[test]

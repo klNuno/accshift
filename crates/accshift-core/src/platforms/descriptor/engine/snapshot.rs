@@ -1,5 +1,6 @@
 //! Per-account snapshots: capture, restore staging and markers.
 
+use super::clearing::remove_captured;
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
@@ -250,6 +251,7 @@ impl DescriptorService {
         let state = &runtime.profile.state;
         enum Live<'a> {
             Path(PathBuf),
+            Dir(PathBuf, &'a DirItem),
             Value(&'a RegistryItem),
         }
         // Every path before the first deletion: a list whose first path is
@@ -259,7 +261,7 @@ impl DescriptorService {
             .map(|item| {
                 Ok(match item {
                     StateItem::File(file) => Live::Path(runtime.spec_path(&file.live)?),
-                    StateItem::Dir(dir) => Live::Path(runtime.spec_path(&dir.live)?),
+                    StateItem::Dir(dir) => Live::Dir(runtime.spec_path(&dir.live)?, dir),
                     StateItem::Value(value) => Live::Value(value),
                 })
             })
@@ -268,6 +270,7 @@ impl DescriptorService {
         for item in live {
             let removed = match item {
                 Live::Path(path) => remove(&path),
+                Live::Dir(path, dir) => remove_captured(&path, dir),
                 Live::Value(value) => {
                     reg::delete(value.root, &value.key, &value.value);
                     match reg::read_raw(value.root, &value.key, &value.value) {
