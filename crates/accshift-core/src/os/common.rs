@@ -87,10 +87,17 @@ fn is_own(system: &System, process: &sysinfo::Process) -> bool {
     #[cfg(windows)]
     return same_owner(
         process.session_id(),
-        own.and_then(sysinfo::Process::session_id),
+        user_session(own.and_then(sysinfo::Process::session_id)),
     );
     #[cfg(not(windows))]
     return same_owner(process.user_id(), own.and_then(sysinfo::Process::user_id));
+}
+
+/// The session to compare with. A service has no desktop, nor has what one
+/// starts, a shell over ssh for one: from there every process counts.
+#[cfg(any(windows, test))]
+fn user_session(own: Option<Pid>) -> Option<Pid> {
+    own.filter(|session| session.as_u32() != 0)
 }
 
 /// A process that does not say belongs to the system or to another user: the
@@ -492,6 +499,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_process_of_another_session_does_not_count() {
+        let me = super::Pid::from_u32(std::process::id());
+        let session = super::with_refreshed_system(|system| system.process(me)?.session_id());
+        if super::user_session(session).is_none() {
+            // Run by a service: every session counts.
+            return;
+        }
         let found = super::own_live_matches(&[super::NameMatcher::new("services.exe")]);
         assert!(found.is_empty(), "{found:?}");
         assert!(super::is_process_running("services.exe"));
@@ -505,6 +518,16 @@ mod tests {
         // Refused by the OS: the system's, or another user's.
         assert!(!same_owner(None, Some(1)));
         assert!(same_owner::<u32>(Some(2), None));
+    }
+
+    // Regression: a CLI run over ssh did not see the launcher open on the
+    // desktop, and wrote session files under it.
+    #[test]
+    fn from_the_session_of_the_services_every_process_counts() {
+        use super::{same_owner, user_session, Pid};
+        let desktop = Some(Pid::from_u32(1));
+        assert!(same_owner(desktop, user_session(Some(Pid::from_u32(0)))));
+        assert!(!same_owner(desktop, user_session(Some(Pid::from_u32(2)))));
     }
 
     // Regression: a Linux profile naming a process longer than 15 bytes
