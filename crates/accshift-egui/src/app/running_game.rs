@@ -105,7 +105,12 @@ impl AppModel {
     }
 
     /// A settled confirm: starts what the game held back, on a yes.
-    pub(super) fn settle_running_game(&mut self, ticket: ConfirmTicket, allowed: bool) {
+    pub(super) fn settle_running_game(
+        &mut self,
+        ctx: &Context,
+        ticket: ConfirmTicket,
+        allowed: bool,
+    ) {
         let Some((_, game, held)) = self
             .running_game
             .take_if(|(pending, ..)| *pending == ticket)
@@ -113,6 +118,7 @@ impl AppModel {
             return;
         };
         if !allowed {
+            self.settle_link_game(ctx, false);
             return;
         }
         let Some(b) = self.booted.as_mut() else {
@@ -146,6 +152,7 @@ impl AppModel {
                         .apply_closing_game(&self.jobs, edit, close_game, current)
                 }
             };
+        self.settle_link_game(ctx, started);
         if !started {
             self.report_running_game(&game);
         }

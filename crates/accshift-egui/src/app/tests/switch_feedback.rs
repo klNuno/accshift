@@ -265,6 +265,75 @@ fn a_card_clicked_over_a_waiting_link_answers_the_link() {
     assert_eq!(loader.current_account_id(), Some(clicked.as_str()));
 }
 
+/// A deck press for `OTHER` that a running game held back, its question open.
+fn deck_press_over_a_game(ctx: &Context) -> AppModel {
+    let mut app = fixture(ctx);
+    app.mock.as_ref().unwrap().run_steam_game("Hades");
+    deck_press(&mut app, ctx, OTHER);
+    pump::until(&mut app, ctx, frame, |app| {
+        app.running_game.is_some() && app.confirm_mount.is_some()
+    });
+    app
+}
+
+fn answer(app: &mut AppModel, ctx: &Context, event: DialogEvent) {
+    let mount = app.confirm_mount.unwrap();
+    app.apply_confirm_dialog(ctx, mount, event);
+}
+
+#[test]
+fn a_link_waits_for_the_answer_about_a_running_game() {
+    // Regression: the key was told of a failure while the question was open,
+    // then the yes switched.
+    let ctx = Context::default();
+    let mut app = deck_press_over_a_game(&ctx);
+    let mock = app.mock.clone().unwrap();
+    assert!(app.deep_links.replies.is_empty(), "GAME_LINK: answered");
+    assert!(app.deep_links.controller.is_busy());
+
+    // Another game by then: the key waits for that answer too.
+    mock.run_steam_game("Portal 2");
+    answer(&mut app, &ctx, DialogEvent::Confirm);
+    pump::until(&mut app, &ctx, frame, |app| {
+        mock.seen(SWITCH) == 2 && app.running_game.is_some() && app.confirm_mount.is_some()
+    });
+    assert!(app.deep_links.replies.is_empty());
+
+    answer(&mut app, &ctx, DialogEvent::Confirm);
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.deep_links.controller.is_busy()
+    });
+    assert_eq!(mock.seen(SWITCH), 3);
+    assert!(app.deep_links.replies.is_empty());
+    assert!(
+        toast_keys(&app).contains(&"toast.deckSteamUnverified".to_string()),
+        "{:?}",
+        toast_keys(&app)
+    );
+}
+
+#[test]
+fn a_link_whose_game_stays_answers_that_it_did_not_switch() {
+    use accshift_app::lifecycle::deep_link::DeckResult;
+    for moved in [false, true] {
+        let ctx = Context::default();
+        let mut app = deck_press_over_a_game(&ctx);
+        let mock = app.mock.clone().unwrap();
+        let event = if moved {
+            // The yes comes too late: its account is no longer shown.
+            app.apply_one(&ctx, Action::TabChange("roblox".into()));
+            DialogEvent::Confirm
+        } else {
+            DialogEvent::Cancel
+        };
+        answer(&mut app, &ctx, event);
+        frames(&mut app, &ctx);
+        assert_eq!(app.deep_links.replies, [DeckResult::Failed]);
+        assert!(!app.deep_links.controller.is_busy());
+        assert_eq!(mock.seen(SWITCH), 1);
+    }
+}
+
 fn failed_switch(ctx: &Context, error: &str) -> AppModel {
     let mut app = fixture(ctx);
     let mock = app.mock.clone().unwrap();
