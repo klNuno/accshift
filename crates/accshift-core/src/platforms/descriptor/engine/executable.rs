@@ -134,35 +134,33 @@ impl DescriptorService {
         })
     }
 
-    pub(super) fn process_names(&self) -> Vec<String> {
-        self.profile()
-            .map(|profile| profile.close.processes.clone())
-            .unwrap_or_default()
-    }
-
     pub(super) fn is_running(&self, app: &dyn AppContext) -> bool {
-        let names = self.process_names();
-        let folders = self.launcher_folders(app);
-        !names.is_empty() && self.any_running(&names, folders.as_ref())
+        let Ok(profile) = self.profile() else {
+            return false;
+        };
+        let names = &profile.close.processes;
+        !names.is_empty() && self.any_running(names, self.launcher_folders(app, profile).as_ref())
     }
 
-    /// Where the launcher's processes run from, `None` when their names are
+    /// Where the processes of `profile` run from, `None` when their names are
     /// enough to tell them.
-    pub(super) fn launcher_folders(&self, app: &dyn AppContext) -> Option<LauncherFolders> {
-        let profile = self.profile().ok()?;
-        let executable = profile
-            .executable
-            .as_ref()
-            .filter(|_| profile.close.inside_install_dir)?;
+    pub(super) fn launcher_folders(
+        &self,
+        app: &dyn AppContext,
+        profile: &OsProfile,
+    ) -> Option<LauncherFolders> {
+        let names = &profile.close.inside_install_dir;
+        let executable = profile.executable.as_ref().filter(|_| !names.is_empty())?;
+        let by_hand = config_bridge::path_override(app, &self.descriptor.id);
         let resolver = self.base_resolver();
         // Each place it is found at: any of them may be the one that runs.
         let binaries = fixed_places(executable, &resolver)
             .filter_map(|place| locate_binary(&place, executable))
             .filter(|found| !in_windows_directory(&resolver, found))
-            .chain(self.resolve_executable(app))
+            .chain(self.locate_executable_of(profile, &by_hand))
             .filter(|binary| package_of(executable, binary).is_none());
         let mut folders: Vec<PathBuf> = binaries
-            .filter_map(|binary| binary.parent().map(PathBuf::from))
+            .filter_map(|binary| folder_of(&binary))
             .chain(executable.packages().flat_map(packages::folders))
             // Everything is inside a drive.
             .filter(|folder| folder.parent().is_some())
@@ -175,6 +173,7 @@ impl DescriptorService {
                 .filter_map(|folder| fs::canonicalize(folder).ok())
                 .collect(),
             folders,
+            names: names.clone(),
             packages: executable.packages().cloned().collect(),
         })
     }
@@ -185,11 +184,9 @@ impl DescriptorService {
             return names.contains(open);
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let picks = folders.map(|folders| |exe: &Path| folders.hold(exe));
-        crate::os::own_process_running(
-            &refs,
-            picks.as_ref().map(|picks| picks as &dyn Fn(&Path) -> _),
-        )
+        with_picks(folders, |picks| {
+            crate::os::own_process_running(&refs, picks)
+        })
     }
 
     /// Closes the launcher and waits for it to actually exit, so nothing races
@@ -203,22 +200,20 @@ impl DescriptorService {
         app: &dyn AppContext,
         closed: &mut bool,
     ) -> Result<(), String> {
-        let close = &self.profile()?.close;
+        let profile = self.profile()?;
+        let close = &profile.close;
         let Some(launcher) = close.processes.first() else {
             return Ok(());
         };
-        let folders = self.launcher_folders(app);
+        let folders = self.launcher_folders(app, profile);
         // The launcher itself comes first in the list.
         let was_open = self.any_running(std::slice::from_ref(launcher), folders.as_ref());
-        let picks = folders.map(|folders| move |exe: &Path| folders.hold(exe));
         let refs: Vec<&str> = close.processes.iter().map(String::as_str).collect();
         #[allow(unused_mut)]
-        let mut stuck = crate::os::quit_processes_and_wait(
-            &refs,
-            picks.as_ref().map(|picks| picks as &dyn Fn(&Path) -> _),
-            close.timeout_ms,
-            Duration::from_millis(close.settle_ms),
-        );
+        let mut stuck = with_picks(folders.as_ref(), |picks| {
+            let settle = Duration::from_millis(close.settle_ms);
+            crate::os::quit_processes_and_wait(&refs, picks, close.timeout_ms, settle)
+        });
         #[cfg(test)]
         stuck.extend(self.probes.stuck.lock().unwrap().iter().cloned());
         if stuck.is_empty() {
@@ -238,8 +233,34 @@ impl DescriptorService {
     }
 }
 
+/// Runs `look` with what tells the launcher's processes from others.
+fn with_picks<R>(
+    folders: Option<&LauncherFolders>,
+    look: impl FnOnce(Option<crate::os::Picks<'_>>) -> R,
+) -> R {
+    let Some(folders) = folders else {
+        return look(None);
+    };
+    let names: Vec<&str> = folders.names.iter().map(String::as_str).collect();
+    look(Some(crate::os::Picks {
+        names: &names,
+        is_launcher: &|exe| folders.hold(exe),
+    }))
+}
+
+/// The folder a binary runs from. That of a link is often one that any program
+/// may be in, and the system names what the link points to.
+fn folder_of(binary: &Path) -> Option<PathBuf> {
+    let is_link = fs::symlink_metadata(binary).is_ok_and(|meta| meta.is_symlink());
+    let target = is_link.then(|| fs::canonicalize(binary).ok()).flatten();
+    let binary = target.as_deref().unwrap_or(binary);
+    binary.parent().map(PathBuf::from)
+}
+
 /// The folders the launcher's processes run from.
 pub(super) struct LauncherFolders {
+    /// The processes this is about.
+    pub(super) names: Vec<String>,
     pub(super) folders: Vec<PathBuf>,
     /// The same ones, past any link.
     real: Vec<PathBuf>,

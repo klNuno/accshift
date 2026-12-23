@@ -46,25 +46,23 @@ impl DescriptorService {
             ),
         }
 
-        let only = self.launcher_folders(app).map_or(String::new(), |places| {
-            let folders: Vec<_> = places
-                .folders
-                .iter()
-                .map(|folder| folder.display().to_string())
-                .collect();
-            if folders.is_empty() {
-                "only from the launcher's folder, not found here".to_string()
-            } else {
-                format!("only from {}", folders.join(", "))
-            }
-        });
+        let places = self.launcher_folders(app, runtime.profile);
         for name in &runtime.profile.close.processes {
-            plan.simple_step(
-                PlanAction::Close,
-                PlanTargetKind::Process,
-                name,
-                only.as_str(),
-            );
+            let shared = |n: &String| n.eq_ignore_ascii_case(name);
+            let places = places.as_ref().filter(|p| p.names.iter().any(shared));
+            let only = places.map_or(String::new(), |places| {
+                let folders: Vec<_> = places
+                    .folders
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect();
+                if folders.is_empty() {
+                    "only from the launcher's folder, not found here".to_string()
+                } else {
+                    format!("only from {}", folders.join(", "))
+                }
+            });
+            plan.simple_step(PlanAction::Close, PlanTargetKind::Process, name, only);
         }
 
         self.plan_restore(&runtime, &mut plan, &cache_dir);

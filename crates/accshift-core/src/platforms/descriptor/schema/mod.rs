@@ -761,10 +761,10 @@ pub struct Close {
     /// on exit are captured empty otherwise.
     #[serde(default)]
     pub before_capture: bool,
-    /// Only the processes that run from the launcher's install folder, or from
-    /// its package, are the launcher's. For a name other programs have too.
-    #[serde(default)]
-    pub inside_install_dir: bool,
+    /// Those of `processes` that other programs are named like: only one that
+    /// runs from the launcher's install folder, or from its package, counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inside_install_dir: Vec<String>,
 }
 
 impl Default for Close {
@@ -774,7 +774,7 @@ impl Default for Close {
             timeout_ms: default_quit_timeout_ms(),
             settle_ms: default_settle_ms(),
             before_capture: false,
-            inside_install_dir: false,
+            inside_install_dir: Vec::new(),
         }
     }
 }

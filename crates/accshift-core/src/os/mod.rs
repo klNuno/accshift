@@ -79,7 +79,7 @@ pub fn package_command(app_user_model_id: &str) -> std::process::Command {
 }
 
 /// Whether any of `process_names` runs in the current user's own session.
-pub fn own_process_running(process_names: &[&str], picks: Picks<'_>) -> bool {
+pub fn own_process_running(process_names: &[&str], picks: Option<Picks<'_>>) -> bool {
     common::own_process_running(process_names, picks)
 }
 
@@ -89,7 +89,7 @@ pub fn own_process_running(process_names: &[&str], picks: Picks<'_>) -> bool {
 /// session counts, and what `picks` rules out is left alone.
 pub fn quit_processes_and_wait(
     process_names: &[&str],
-    picks: Picks<'_>,
+    picks: Option<Picks<'_>>,
     timeout_ms: u32,
     settle: Duration,
 ) -> Vec<String> {

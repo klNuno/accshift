@@ -212,7 +212,17 @@ impl OsProfile {
             }
         }
 
-        if self.close.inside_install_dir && self.executable.is_none() {
+        for (index, name) in self.close.inside_install_dir.iter().enumerate() {
+            let mut processes = self.close.processes.iter();
+            if !processes.any(|process| process.eq_ignore_ascii_case(name)) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{field}.close.insideInstallDir[{index}]"),
+                    format!("expected one of the names in `close.processes`, found `{name}`"),
+                ));
+            }
+        }
+        if !self.close.inside_install_dir.is_empty() && self.executable.is_none() {
             return Err(DescriptorError::new(
                 source,
                 format!("{field}.executable"),

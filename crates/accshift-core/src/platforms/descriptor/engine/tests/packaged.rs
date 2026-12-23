@@ -37,7 +37,7 @@ fn pc(tag: &str, exe: &str, adapt: impl Fn(&mut Value)) -> Pc {
         }],
     });
     profile["close"] = serde_json::json!({
-        "processes": [exe], "settleMs": 0, "insideInstallDir": true,
+        "processes": [exe], "settleMs": 0, "insideInstallDir": [exe],
     });
     profile["launch"] = serde_json::json!({});
     adapt(profile);
@@ -231,4 +231,70 @@ fn a_launcher_that_is_not_found_leaves_its_namesakes_alone_and_stops_there() {
         launcher_still_running(&error).map(|(_, names)| names),
         Some(exe.as_str())
     );
+}
+
+// Some launchers have a helper in a folder their publisher shares.
+#[test]
+fn only_the_named_processes_are_told_apart_by_their_folder() {
+    let exe = format!("accshift-main-{}.exe", std::process::id());
+    let helper_exe = format!("accshift-help-{}.exe", std::process::id());
+    let pc = pc("package-helper", &exe, |profile| {
+        profile["close"]["processes"] = serde_json::json!([exe, helper_exe]);
+    });
+    pc.install("1.0.0.0", &exe);
+    let helper = start(&pc.root.join("shared"), &helper_exe);
+    let tool = start(&pc.root.join("bin"), &exe);
+
+    let was_running = pc.service.is_running(&*pc.ctx);
+    let plan = pc.service.plan_switch(&*pc.ctx, "aaaa1111").unwrap();
+    let quit = pc.service.quit_and_wait(&*pc.ctx, &mut false);
+    let (helper_lived, tool_lived) = (end(helper), end(tool));
+
+    assert!(was_running);
+    assert_eq!(quit, Ok(()));
+    assert!(!helper_lived, "the helper was taken for another program");
+    assert!(tool_lived, "the tool was killed with the launcher");
+    let mut close = plan.steps.iter().filter(|s| s.action == PlanAction::Close);
+    assert!(close.next().unwrap().note.starts_with("only from "));
+    assert_eq!(close.next().unwrap().note, "");
+}
+
+// Regression: the names came from one look at the launcher, and the folders
+// from another. In between, a package may be gone while it updates.
+#[test]
+fn a_package_gone_during_a_close_leaves_its_namesakes_alone() {
+    let exe = format!("accshift-gone-{}.exe", std::process::id());
+    let pc = pc("package-gone", &exe, |profile| {
+        let mut next = profile.clone();
+        for list in ["files", "directories"] {
+            for item in next["state"][list].as_array_mut().into_iter().flatten() {
+                let name = format!("next-{}", item["snapshot"].as_str().unwrap());
+                item["snapshot"] = name.into();
+            }
+        }
+        profile["executable"]["candidates"] = serde_json::json!([
+            { "kind": "path", "template": "${LOCALAPPDATA}/AccshiftAbsent/Chat.exe" },
+        ]);
+        profile["close"] = serde_json::json!({ "processes": [exe], "settleMs": 0 });
+        profile["successor"] = next;
+    });
+    pc.install("1.0.0.0", &exe);
+    let tool = start(&pc.root.join("bin"), &exe);
+    let gone_at_the_second_look = || {
+        let probes = &pc.service.probes;
+        probes.looks.store(0, std::sync::atomic::Ordering::SeqCst);
+        *probes.at_look.lock().unwrap() = Some(Box::new(|look| {
+            if look == 1 {
+                fake::install(&[]);
+            }
+        }));
+    };
+    gone_at_the_second_look();
+    let running = pc.service.is_running(&*pc.ctx);
+    pc.install("1.0.0.0", &exe);
+    gone_at_the_second_look();
+    let quit = pc.service.quit_and_wait(&*pc.ctx, &mut false);
+    assert!(end(tool), "the tool was killed with the launcher");
+    assert!(!running, "the tool was taken for the launcher");
+    assert_eq!(quit, Ok(()));
 }

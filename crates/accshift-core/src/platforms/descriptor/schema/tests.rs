@@ -799,7 +799,7 @@ fn closing_inside_the_install_folder_needs_a_launcher_to_look_for() {
     let err = with_windows(|v| {
         let profile = &mut v["os"]["windows"];
         profile["close"] = serde_json::json!({
-            "processes": ["Demo.exe"], "insideInstallDir": true,
+            "processes": ["Demo.exe"], "insideInstallDir": ["demo.exe"],
         });
         profile["detect"] = serde_json::json!({ "pathExists": ["${LOCALAPPDATA}/Demo"] });
         let profile = profile.as_object_mut().unwrap();
@@ -808,4 +808,12 @@ fn closing_inside_the_install_folder_needs_a_launcher_to_look_for() {
     })
     .unwrap_err();
     assert_eq!(err.field, "os.windows.executable");
+
+    let err = with_windows(|v| {
+        v["os"]["windows"]["close"] = serde_json::json!({
+            "processes": ["Demo.exe"], "insideInstallDir": ["Demo.exe", "Other.exe"],
+        });
+    })
+    .unwrap_err();
+    assert_eq!(err.field, "os.windows.close.insideInstallDir[1]");
 }

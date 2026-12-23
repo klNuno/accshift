@@ -12,6 +12,7 @@ mod file_identity;
 mod interrupted;
 mod journal_writes;
 mod json_members;
+mod linked_binary;
 #[cfg(windows)]
 mod packaged;
 mod previous;

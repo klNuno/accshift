@@ -342,13 +342,18 @@ pub fn kill_processes(process_names: &[&str]) {
     }
 }
 
-/// Tells the launcher from another program with the same process name, by the
-/// path of its executable. `None` when nobody can say: it then counts as the
-/// launcher, and is never killed. Without a pick, the name is enough.
-pub type Picks<'a> = Option<&'a dyn Fn(&Path) -> Option<bool>>;
+/// Tells the launcher from other programs named like one of its processes.
+#[derive(Clone, Copy)]
+pub struct Picks<'a> {
+    /// The names other programs have too. Any other name is enough.
+    pub names: &'a [&'a str],
+    /// Whether an executable is the launcher's, by its path. `None` when nobody
+    /// can say: it then counts as the launcher, and is never killed.
+    pub is_launcher: &'a dyn Fn(&Path) -> Option<bool>,
+}
 
 /// Whether any of `process_names` runs in the current user's own session.
-pub fn own_process_running(process_names: &[&str], picks: Picks<'_>) -> bool {
+pub fn own_process_running(process_names: &[&str], picks: Option<Picks<'_>>) -> bool {
     let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
     !own_live_matches(&matchers, picks).is_empty()
 }
@@ -361,7 +366,7 @@ pub fn own_process_running(process_names: &[&str], picks: Picks<'_>) -> bool {
 /// `picks` rules out is left alone.
 pub fn quit_processes_and_wait(
     process_names: &[&str],
-    picks: Picks<'_>,
+    picks: Option<Picks<'_>>,
     timeout_ms: u32,
     settle: Duration,
 ) -> Vec<String> {
@@ -409,7 +414,7 @@ fn is_own_match(
     system: &System,
     process: &sysinfo::Process,
     matchers: &[NameMatcher],
-    picks: Picks<'_>,
+    picks: Option<Picks<'_>>,
 ) -> bool {
     is_live(process)
         && matchers.iter().any(|m| m.matches(process))
@@ -418,19 +423,20 @@ fn is_own_match(
 }
 
 /// See [`Picks`]. Windows may not say what a process runs.
-fn picked(process: &sysinfo::Process, picks: Picks<'_>) -> Option<bool> {
-    let Some(picks) = picks else {
+fn picked(process: &sysinfo::Process, picks: Option<Picks<'_>>) -> Option<bool> {
+    let shared = |name: &&str| NameMatcher::new(name).matches(process);
+    let Some(picks) = picks.filter(|picks| picks.names.iter().any(shared)) else {
         return Some(true);
     };
     process
         .exe()
         .filter(|exe| !exe.as_os_str().is_empty())
-        .and_then(picks)
+        .and_then(picks.is_launcher)
 }
 
 /// A look at every process, with their executables when `picks` asks for them:
 /// the shared system does not read those.
-fn scan<R>(picks: Picks<'_>, f: impl FnOnce(&System) -> R) -> R {
+fn scan<R>(picks: Option<Picks<'_>>, f: impl FnOnce(&System) -> R) -> R {
     if picks.is_some() {
         f(&system_with_owners())
     } else {
@@ -440,7 +446,7 @@ fn scan<R>(picks: Picks<'_>, f: impl FnOnce(&System) -> R) -> R {
 
 /// The entry of `matchers` behind every live process of this session: the name
 /// as the caller wrote it, which the system may cut short.
-fn own_live_matches(matchers: &[NameMatcher], picks: Picks<'_>) -> Vec<String> {
+fn own_live_matches(matchers: &[NameMatcher], picks: Option<Picks<'_>>) -> Vec<String> {
     scan(picks, |system| {
         system
             .processes()
@@ -640,7 +646,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_program_of_the_same_name_elsewhere_is_left_alone() {
-        use super::{own_process_running, quit_processes_and_wait};
+        use super::{own_process_running, quit_processes_and_wait, Picks};
         use std::os::windows::process::CommandExt;
         use std::path::Path;
         use std::time::{Duration, Instant};
@@ -668,15 +674,22 @@ mod tests {
         let inside = |exe: &Path| Some(exe.starts_with(&app));
         let names = [name.to_uppercase()];
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        assert!(own_process_running(&names, Some(&inside)));
-        let stuck = quit_processes_and_wait(&names, Some(&inside), 8_000, Duration::ZERO);
+        let inside = Some(Picks {
+            names: &names,
+            is_launcher: &inside,
+        });
+        assert!(own_process_running(&names, inside));
+        let stuck = quit_processes_and_wait(&names, inside, 8_000, Duration::ZERO);
         let tool_lives = tool.try_wait().unwrap().is_none();
-        let launcher_gone = !own_process_running(&names, Some(&inside));
+        let launcher_gone = !own_process_running(&names, inside);
 
         // One nobody can place is reported, and neither killed nor waited for.
-        let unsure = |_: &Path| None;
+        let unsure = Some(Picks {
+            names: &names,
+            is_launcher: &|_| None,
+        });
         let asked = Instant::now();
-        let doubtful = quit_processes_and_wait(&names, Some(&unsure), 8_000, Duration::ZERO);
+        let doubtful = quit_processes_and_wait(&names, unsure, 8_000, Duration::ZERO);
         let waited = asked.elapsed();
         let tool_still_lives = tool.try_wait().unwrap().is_none();
 
