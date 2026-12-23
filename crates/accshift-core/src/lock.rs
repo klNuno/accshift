@@ -32,9 +32,9 @@ use fs4::{FileExt, TryLockError};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,22 +55,12 @@ thread_local! {
 }
 
 /// The lock files this process holds, whatever the thread: tells contention
-/// between two operations of one app from another instance's.
+/// between two operations of one app from another instance's. Locked around
+/// every step on the file lock, so the two never disagree.
 static HELD_HERE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-fn held_here(run: impl FnOnce(&mut Vec<PathBuf>)) {
-    run(&mut HELD_HERE.lock().unwrap_or_else(|e| e.into_inner()));
-}
-
-/// Why the lock at `path` stayed out of reach.
-fn contention(path: &Path) -> LockError {
-    let mut here = false;
-    held_here(|held| here = held.iter().any(|p| p == path));
-    if here {
-        LockError::Busy
-    } else {
-        LockError::Contended
-    }
+fn held_here() -> MutexGuard<'static, Vec<PathBuf>> {
+    HELD_HERE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,12 +88,12 @@ pub struct LockGuard {
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        held_here(|held| {
-            if let Some(at) = held.iter().position(|p| *p == self.path) {
-                held.swap_remove(at);
-            }
-        });
+        let mut held = held_here();
+        if let Some(at) = held.iter().position(|p| *p == self.path) {
+            held.swap_remove(at);
+        }
         let _ = FileExt::unlock(&self.file);
+        drop(held);
         GUARDS_HELD.with(|c| c.set(c.get().saturating_sub(1)));
     }
 }
@@ -154,10 +144,11 @@ pub fn acquire_exclusive(ctx: &dyn AppContext, timeout: Duration) -> Result<Lock
 
     let deadline = Instant::now() + timeout;
     loop {
+        let mut held = held_here();
         match FileExt::try_lock(&file) {
             Ok(()) => {
                 GUARDS_HELD.with(|c| c.set(c.get() + 1));
-                held_here(|held| held.push(path.clone()));
+                held.push(path.clone());
                 return Ok(LockGuard {
                     file,
                     path,
@@ -170,8 +161,14 @@ pub fn acquire_exclusive(ctx: &dyn AppContext, timeout: Duration) -> Result<Lock
             Err(TryLockError::Error(e)) => return Err(LockError::Io(e.to_string())),
             Err(TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
-                    return Err(contention(&path));
+                    let here = held.contains(&path);
+                    return Err(if here {
+                        LockError::Busy
+                    } else {
+                        LockError::Contended
+                    });
                 }
+                drop(held);
                 thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
             }
         }
@@ -247,6 +244,43 @@ mod tests {
         assert!(!message.contains("instance"), "{message}");
         drop(first);
         cleanup(&ctx.root);
+    }
+
+    #[test]
+    fn contention_between_threads_never_names_another_instance() {
+        // Regression: the file lock and the list of what this process holds
+        // moved one after the other, so a thread looking in between took
+        // its own app for another instance.
+        let ctx = tmp_ctx("own-contention");
+        let end = Instant::now() + Duration::from_secs(2);
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let ctx = Arc::clone(&ctx);
+                thread::spawn(move || {
+                    let (mut busy, mut wrong) = (0, 0);
+                    while Instant::now() < end {
+                        match acquire_exclusive(&*ctx, Duration::ZERO) {
+                            Err(LockError::Busy) => busy += 1,
+                            Err(LockError::Contended) => wrong += 1,
+                            _ => {}
+                        }
+                    }
+                    (busy, wrong)
+                })
+            })
+            .collect();
+        let (busy, wrong) = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .fold((0, 0), |(b, w), (busy, wrong)| (b + busy, w + wrong));
+        cleanup(&ctx.root);
+        assert!(busy > 0, "the threads never met");
+        assert_eq!(
+            wrong,
+            0,
+            "OTHER_INSTANCE: {wrong} of {} refusals",
+            busy + wrong
+        );
     }
 
     #[test]
