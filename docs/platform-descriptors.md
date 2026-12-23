@@ -220,8 +220,8 @@ sign back in when that is already done, rather than replace it with no copy kept
 
 ### `state`: what is captured and restored
 
-`files`, `directories` and `registryValues` each pair a `live` location with a
-`snapshot` name inside the account's encrypted snapshot directory. `credentials`
+`files`, `directories`, `jsonMembers` and `registryValues` each pair a `live` location
+with a `snapshot` name inside the account's encrypted snapshot directory. `credentials`
 does the same for a whole entry of the Windows Credential Manager, named by its
 `target`: `{ "target": "acme.session", "snapshot": "credential.json" }`. A
 registry value may be of any type, and comes back with the same type and the same
