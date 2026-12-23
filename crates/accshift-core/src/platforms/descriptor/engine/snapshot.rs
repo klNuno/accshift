@@ -94,27 +94,37 @@ impl DescriptorService {
     /// An item the snapshot does not hold is one the capture dropped because
     /// the account had none. When the descriptor clears it at capture, the
     /// live one belongs to the outgoing account and is removed.
-    pub(super) fn restore_snapshot(
+    pub(super) fn restore_snapshot_in(
         &self,
         app: &dyn AppContext,
+        runtime: &Runtime<'_>,
         account_id: &str,
     ) -> Result<(), String> {
-        let runtime = self.runtime(app)?;
-        let cache_dir = self.require_snapshot(app, &runtime, account_id)?;
+        let cache_dir = self.require_snapshot(app, runtime, account_id)?;
 
         let mut journal = RestoreJournal::new(
             &self.descriptor.id,
             account_id,
             self.capture_target(app),
             self.live_in_doubt(app),
-            self.staging_paths(app, &runtime)?,
+            self.staging_paths(app, runtime)?,
             StateItem::all(&runtime.profile.state)
-                .map(|item| Place::of(item, &runtime))
+                .map(|item| Place::of(item, runtime))
                 .collect::<Result<_, _>>()?,
         );
         self.write_journal(app, &journal)?;
-        let applied = self.apply_restore(app, &runtime, &cache_dir, account_id, &mut journal);
+        let applied = self.apply_restore(app, runtime, &cache_dir, account_id, &mut journal);
         self.close_restore(app, journal, applied)
+    }
+
+    /// [`Self::restore_snapshot_in`] for the tests, which hold no runtime.
+    #[cfg(test)]
+    pub(super) fn restore_snapshot(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
+        self.restore_snapshot_in(app, &self.runtime(app)?, account_id)
     }
 
     /// Both phases. `journal` always says how to take back what was done.
@@ -256,8 +266,7 @@ impl DescriptorService {
     /// Clears the live session so a fresh sign-in starts from the login screen.
     /// Only the setup path calls this; a switch restores over the live state
     /// instead.
-    pub(super) fn clear_live_state(&self, app: &dyn AppContext) -> Result<(), String> {
-        let runtime = self.runtime(app)?;
+    pub(super) fn clear_live_state(&self, runtime: &Runtime<'_>) -> Result<(), String> {
         let state = &runtime.profile.state;
         for item in StateItem::all(state).filter(|item| item.clear_on_setup()) {
             match item {

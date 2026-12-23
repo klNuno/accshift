@@ -16,7 +16,14 @@ impl DescriptorService {
     }
 
     pub(super) fn locate_executable(&self, override_path: &str) -> Result<PathBuf, String> {
-        let profile = self.profile()?;
+        self.locate_executable_of(self.profile()?, override_path)
+    }
+
+    fn locate_executable_of(
+        &self,
+        profile: &OsProfile,
+        override_path: &str,
+    ) -> Result<PathBuf, String> {
         let executable = profile
             .executable
             .as_ref()
@@ -63,6 +70,11 @@ impl DescriptorService {
     /// The registry is read once. A generation installed while the app runs is
     /// found where the descriptor's own paths say.
     pub(super) fn has_successor(&self, next: &OsProfile) -> bool {
+        #[cfg(test)]
+        if let Some(hook) = self.probes.at_look.lock().unwrap().as_ref() {
+            use std::sync::atomic::Ordering::SeqCst;
+            hook(self.probes.looks.fetch_add(1, SeqCst));
+        }
         next.executable.as_ref().is_some_and(|executable| {
             self.successor_places
                 .get_or_init(|| candidate_places(executable, &self.base_resolver()).collect())
@@ -76,14 +88,15 @@ impl DescriptorService {
         self.locate_executable("")
     }
 
-    pub(super) fn launch(&self, app: &dyn AppContext) -> Result<(), String> {
+    /// Starts the launcher the operation began on, never the other one.
+    pub(super) fn launch(&self, app: &dyn AppContext, profile: &OsProfile) -> Result<(), String> {
         #[cfg(test)]
         probe(&self.probes.launches);
-        let profile = self.profile()?;
         let Some(launch) = profile.launch.as_ref() else {
             return Ok(());
         };
-        let executable = self.resolve_executable(app)?;
+        let by_hand = config_bridge::path_override(app, &self.descriptor.id);
+        let executable = self.locate_executable_of(profile, &by_hand)?;
         let mut command = Command::new(&executable);
         if launch.working_directory_is_install_dir {
             if let Some(install_dir) = executable.parent() {

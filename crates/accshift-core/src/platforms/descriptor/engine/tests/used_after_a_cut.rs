@@ -365,9 +365,10 @@ fn an_added_account_ends_the_doubt() {
     let _config = config_guard();
     let machine = in_doubt();
     let [outgoing, incoming, unknown] = machine.launcher.ids;
+    let start = machine.service.generation().unwrap();
     let BeginOutcome::AwaitSignIn(_) = machine
         .service
-        .begin_steps(&machine.ctx, &mut false)
+        .begin_steps(&machine.ctx, &start, &mut false)
         .unwrap()
     else {
         panic!("adopted an account that is already listed");

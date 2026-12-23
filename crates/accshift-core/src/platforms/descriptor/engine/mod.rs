@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,8 @@ pub struct DescriptorService {
     jobs: SetupJobs<SetupJob>,
     /// Where the launcher's next generation may be installed, there or not.
     successor_places: OnceLock<Vec<PathBuf>>,
+    /// Whether the last look found it, and how often that changed.
+    successor_seen: Mutex<(bool, usize)>,
     /// Overrides the environment templates resolve against, so tests run
     /// against a fabricated machine.
     #[cfg(test)]
@@ -145,6 +147,9 @@ struct TestProbes {
     power_cut_at: std::sync::Mutex<Option<usize>>,
     /// Runs before each step of a restore.
     at_restore_step: std::sync::Mutex<Option<StepHook>>,
+    /// Looks for the launcher's next generation, and what runs before each.
+    looks: std::sync::atomic::AtomicUsize,
+    at_look: std::sync::Mutex<Option<StepHook>>,
 }
 
 #[cfg(test)]
@@ -167,6 +172,7 @@ impl DescriptorService {
             origin,
             jobs: SetupJobs::new(label, DEFAULT_SETUP_TTL_MS),
             successor_places: OnceLock::new(),
+            successor_seen: Mutex::default(),
             #[cfg(test)]
             env_override: None,
             #[cfg(test)]
@@ -208,10 +214,39 @@ impl DescriptorService {
                 self.descriptor.name
             )
         })?;
-        let next = profile.successor.as_deref();
-        Ok(next
-            .filter(|next| self.has_successor(next))
-            .unwrap_or(profile))
+        let Some(next) = profile.successor.as_deref() else {
+            return Ok(profile);
+        };
+        let found = self.has_successor(next);
+        let mut seen = self.successor_seen();
+        if seen.0 != found {
+            *seen = (found, seen.1 + 1);
+        }
+        Ok(if found { next } else { profile })
+    }
+
+    fn successor_seen(&self) -> MutexGuard<'_, (bool, usize)> {
+        self.successor_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The launcher an operation starts on, for [`Self::still_on`].
+    fn generation(&self) -> Result<Generation<'_>, String> {
+        let profile = self.profile()?;
+        let changes = self.successor_seen().1;
+        Ok(Generation { profile, changes })
+    }
+
+    /// Stops an operation before it writes, when any look since its start
+    /// found the other launcher: a launcher that updates itself is gone for a
+    /// moment. One would be captured and the session of the other replaced.
+    fn still_on(&self, start: &Generation<'_>) -> Result<(), String> {
+        self.profile()?;
+        if self.successor_seen().1 == start.changes {
+            return Ok(());
+        }
+        Err(format!("{}{LAUNCHER_REPLACED}", self.descriptor.name))
     }
 
     /// Every generation of the launcher the descriptor knows on this system.
@@ -276,6 +311,12 @@ struct ReadView<'a> {
     /// The account signed in now, from whichever source the descriptor names.
     current: Option<String>,
     snapshots: Option<PathBuf>,
+}
+
+/// See [`DescriptorService::generation`].
+struct Generation<'a> {
+    profile: &'a OsProfile,
+    changes: usize,
 }
 
 /// One operation's resolved view of a descriptor.
@@ -481,6 +522,16 @@ const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so i
 /// replace a session it could not name, `None` for any other error.
 pub fn unnamed_session(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_SESSION)
+}
+
+/// What follows the name of a launcher that was replaced during an operation.
+const LAUNCHER_REPLACED: &str =
+    " is being updated, so its session was left as it was. Wait until it is done, then try again.";
+
+/// The launcher named by the error of an operation that stopped because the
+/// launcher was replaced meanwhile, `None` for any other error.
+pub fn launcher_replaced(message: &str) -> Option<&str> {
+    message.strip_suffix(LAUNCHER_REPLACED)
 }
 
 /// The engine works on plain messages; the one a caller can act on is typed.

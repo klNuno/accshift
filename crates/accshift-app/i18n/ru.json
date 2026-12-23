@@ -392,6 +392,7 @@
   "toast.steamFolderNotFound": "Папка Steam не найдена. Укажите её вручную в «Настройки > Папка Steam».",
   "toast.steamElevated": "Steam запущен от админа. Включите «Запускать Steam от админа» в «Настройки > Steam».",
   "toast.launcherStillRunning": "{launcher} всё ещё запущен, закрыть его не удалось ({process}). Закройте его и повторите попытку.",
+  "toast.launcherReplaced": "{launcher} обновляется, поэтому его сессия осталась без изменений. Дождитесь окончания и повторите попытку.",
   "toast.unnamedSession": "{launcher}: Accshift не может определить, какой аккаунт сейчас используется, поэтому не может сохранить его сессию. Выйдите из него там и повторите попытку.",
   "toast.noRiotProfilesFound": "Профилей Riot пока нет. Нажмите +, чтобы добавить.",
   "toast.noBattleNetAccountsFound": "Аккаунты Battle.net не найдены. Войдите в Battle.net хотя бы один раз, затем обновите.",

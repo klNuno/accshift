@@ -14,6 +14,7 @@ impl DescriptorService {
             format!("target={}", redact_id(&account_id)),
         );
 
+        let start = self.generation()?;
         // Nothing is closed and no marker touched until the target is known
         // to be restorable: failing later leaves the launcher closed and, on
         // a platform we track ourselves, nobody recorded as signed in.
@@ -23,11 +24,11 @@ impl DescriptorService {
         }
 
         let mut closed = false;
-        let result = match self.switch_steps(app, &account_id, &mut closed) {
-            Ok(()) => self.launch(app),
+        let result = match self.switch_steps(app, &account_id, &start, &mut closed) {
+            Ok(()) => self.launch(app, start.profile),
             Err(error) => {
                 if closed {
-                    self.relaunch_after_failure(app, &source);
+                    self.relaunch_after_failure(app, &start, &source);
                 }
                 Err(error)
             }
@@ -56,6 +57,7 @@ impl DescriptorService {
         &self,
         app: &dyn AppContext,
         account_id: &str,
+        start: &Generation<'_>,
         closed: &mut bool,
     ) -> Result<(), String> {
         let close_first = self.closes_before_capture();
@@ -68,13 +70,16 @@ impl DescriptorService {
 
         // Snapshot the outgoing account first. Aborting here is the point:
         // going further would overwrite its live session with the target's.
+        self.still_on(start)?;
         self.capture_current_account(app)?;
 
         if !close_first {
             self.quit_and_wait(closed)?;
         }
 
-        self.restore_snapshot(app, account_id)?;
+        let runtime = self.runtime(app)?;
+        self.still_on(start)?;
+        self.restore_snapshot_in(app, &runtime, account_id)?;
         self.clear_caches(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
     }
@@ -82,8 +87,8 @@ impl DescriptorService {
     /// Starts the launcher again after an operation closed it and then
     /// failed, so the user is not left without it. The operation's own error
     /// is the one reported; a failed start is only logged.
-    pub(super) fn relaunch_after_failure(&self, app: &dyn AppContext, source: &str) {
-        if let Err(error) = self.launch(app) {
+    fn relaunch_after_failure(&self, app: &dyn AppContext, start: &Generation<'_>, source: &str) {
+        if let Err(error) = self.launch(app, start.profile) {
             log_platform_error(
                 app,
                 source,
@@ -105,19 +110,20 @@ impl DescriptorService {
             "",
         );
 
+        let start = self.generation()?;
         let mut closed = false;
-        let setup_id = match self.begin_steps(app, &mut closed) {
+        let setup_id = match self.begin_steps(app, &start, &mut closed) {
             Ok(BeginOutcome::Adopted(status)) => return Ok(status),
             Ok(BeginOutcome::AwaitSignIn(setup_id)) => setup_id,
             Err(error) => {
                 if closed {
-                    self.relaunch_after_failure(app, &source);
+                    self.relaunch_after_failure(app, &start, &source);
                 }
                 return Err(error);
             }
         };
 
-        self.launch(app).inspect_err(|e| {
+        self.launch(app, start.profile).inspect_err(|e| {
             log_platform_error(
                 app,
                 &source,
@@ -140,6 +146,7 @@ impl DescriptorService {
     pub(super) fn begin_steps(
         &self,
         app: &dyn AppContext,
+        start: &Generation<'_>,
         closed: &mut bool,
     ) -> Result<BeginOutcome, String> {
         let was_running = self.is_running();
@@ -175,9 +182,10 @@ impl DescriptorService {
             .filter(|found| tracked.as_ref().is_some_and(|id| *id != found.id))
             .map(|found| found.id.clone());
 
+        self.still_on(start)?;
         if runtime.profile.setup.adopt_signed_in {
             let unknown = live.filter(|found| !blocked.contains(&found.id) && tracked.is_none());
-            if let Some(status) = self.try_adopt(app, unknown, was_running)? {
+            if let Some(status) = self.try_adopt(app, unknown, start, was_running)? {
                 return Ok(BeginOutcome::Adopted(status));
             }
         }
@@ -187,6 +195,7 @@ impl DescriptorService {
         if !close_first {
             self.quit_and_wait(closed)?;
         }
+        self.still_on(start)?;
 
         let setup_id = format!("{}-setup-{}", self.descriptor.id, Uuid::new_v4());
         self.jobs.insert(
@@ -199,7 +208,7 @@ impl DescriptorService {
             },
         )?;
 
-        self.clear_live_state(app)?;
+        self.clear_live_state(&runtime)?;
         self.end_doubt(app);
         if self
             .profile()
@@ -223,6 +232,7 @@ impl DescriptorService {
         &self,
         app: &dyn AppContext,
         unknown: Option<HookIdentity>,
+        start: &Generation<'_>,
         was_running: bool,
     ) -> Result<Option<SetupStatus>, String> {
         let Some(found) = unknown else {
@@ -249,7 +259,7 @@ impl DescriptorService {
 
         // Put the client back the way we found it: same session, no sign-in.
         if was_running {
-            let _ = self.launch(app).inspect_err(|e| {
+            let _ = self.launch(app, start.profile).inspect_err(|e| {
                 log_platform_error(
                     app,
                     &format!("{}.begin_account_setup", self.descriptor.id),
@@ -320,6 +330,7 @@ impl DescriptorService {
         setup_id: &str,
     ) -> Result<SetupStatus, String> {
         let job = self.jobs.touch(setup_id)?;
+        let start = self.generation()?;
         let runtime = self.runtime(app)?;
         let setup = &runtime.profile.setup;
 
@@ -400,7 +411,7 @@ impl DescriptorService {
         // Every way back to waiting starts the launcher again: the user
         // cannot finish signing in with it closed.
         let keep_waiting = || {
-            self.relaunch_after_failure(app, &source);
+            self.relaunch_after_failure(app, &start, &source);
             make_setup_status(setup_id, "waiting_for_login", "", "", "")
         };
 
@@ -408,7 +419,7 @@ impl DescriptorService {
             .confirm
             .iter()
             .all(|condition| self.condition_holds(&runtime, condition, input));
-        if !still_holds {
+        if !still_holds || self.still_on(&start).is_err() {
             return Ok(keep_waiting());
         }
 
@@ -432,7 +443,7 @@ impl DescriptorService {
             }
         };
         if let Err(error) = self.save_snapshot(app, &key) {
-            self.relaunch_after_failure(app, &source);
+            self.relaunch_after_failure(app, &start, &source);
             return Err(error);
         }
         if self.declares_snapshot_marker() && !self.snapshot_has_content(app, &key) {

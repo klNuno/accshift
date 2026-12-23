@@ -578,6 +578,137 @@ fn an_add_never_files_one_account_under_another() {
     assert_eq!(poll(), ("ready".to_string(), TWO.to_string()));
 }
 
+/// What the player asks for while the launcher is replaced.
+#[derive(Clone, Copy, Debug)]
+enum Asked {
+    Switch,
+    Add,
+}
+
+/// `TWO` captured in both launchers, then `ONE` signed in to the new one and
+/// not captured yet. The old one is still there, and names `ONE` too.
+fn both_launchers(tag: &str) -> Machine {
+    let pc = machine(tag);
+    put(&pc.old_launcher(), "binary");
+    pc.capture_old(TWO, "Alt");
+    pc.sign_in_old(ONE);
+    put(&pc.new_launcher(), "binary");
+    pc.capture_new(TWO, Session::InFile);
+    pc.sign_in_new(ONE, Session::InFile);
+    pc
+}
+
+impl Machine {
+    fn ask(&self, asked: Asked) -> Result<(), String> {
+        match asked {
+            Asked::Switch => self.switch(TWO),
+            Asked::Add => self.service.begin(&*self.ctx).map(|_| ()),
+        }
+    }
+
+    /// The new launcher's binary goes at look `from` and is back at look `to`,
+    /// as while it updates itself.
+    fn binary_gone(&self, from: usize, to: usize) {
+        let binary = self.new_launcher();
+        let aside = binary.with_extension("old");
+        let probes = &self.service.probes;
+        probes.looks.store(0, std::sync::atomic::Ordering::SeqCst);
+        *probes.at_look.lock().unwrap() = Some(Box::new(move |look| {
+            if look == from {
+                fs::rename(&binary, &aside).unwrap();
+            } else if look == to {
+                fs::rename(&aside, &binary).unwrap();
+            }
+        }));
+    }
+
+    /// Puts the binary back if it is still gone. Returns the looks there were.
+    fn binary_back(&self) -> usize {
+        *self.service.probes.at_look.lock().unwrap() = None;
+        let aside = self.new_launcher().with_extension("old");
+        let _ = fs::rename(aside, self.new_launcher());
+        count(&self.service.probes.looks)
+    }
+}
+
+#[test]
+fn a_launcher_replaced_during_an_operation_loses_no_session() {
+    for asked in [Asked::Switch, Asked::Add] {
+        let mut pc = both_launchers("epic-replaced");
+        // Each look for the binary in turn misses it.
+        for from in 0.. {
+            pc.binary_gone(from, from + 1);
+            let done = pc.ask(asked);
+            if pc.binary_back() <= from {
+                break;
+            }
+            let live = pc.signed_in() == files_only(ONE);
+            let captured = pc.snapshot(ONE).join("auth.json").exists();
+            assert!(live || captured, "{asked:?}, look {from} missed: {done:?}");
+            if captured || done.is_ok() {
+                drop(pc);
+                pc = both_launchers("epic-replaced");
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_is_written_once_the_launcher_is_gone() {
+    for asked in [Asked::Switch, Asked::Add] {
+        let pc = both_launchers("epic-gone");
+        // A switch checks the id before it starts.
+        pc.binary_gone(usize::MAX, usize::MAX);
+        pc.service.validate_account_id(TWO).unwrap();
+        let checks = pc.binary_back();
+        pc.binary_gone(checks + 1, usize::MAX);
+        let stopped = pc.ask(asked);
+        assert!(!pc.snapshot(ONE).exists(), "{asked:?}: {stopped:?}");
+        assert_eq!(
+            crate::platforms::descriptor::launcher_replaced(&stopped.unwrap_err()),
+            Some("Epic Games Launcher")
+        );
+        assert_eq!(pc.signed_in(), files_only(ONE));
+
+        pc.binary_back();
+        pc.ask(asked).unwrap();
+        assert!(pc.snapshot(ONE).join("auth.json").exists());
+    }
+}
+
+#[test]
+fn an_add_waits_for_the_launcher_to_be_back() {
+    let pc = both_launchers("epic-add-gone");
+    pc.sign_in_new(TWO, Session::InFile);
+    let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
+    pc.sign_in_new(ONE, Session::InFile);
+    let poll = || {
+        let status = pc.service.setup_status(&*pc.ctx, &started.setup_id);
+        status.unwrap().state
+    };
+
+    pc.binary_gone(1, usize::MAX);
+    assert_eq!(poll(), "waiting_for_login");
+    assert!(!pc.snapshot(ONE).exists());
+    pc.binary_back();
+    assert_eq!(poll(), "ready");
+    assert!(pc.snapshot(ONE).join("auth.json").exists());
+}
+
+#[test]
+fn an_operation_never_starts_the_other_launcher() {
+    let mut pc = both_launchers("epic-start");
+    with_every_profile(&mut pc.service.descriptor, |profile| {
+        profile.launch = serde_json::from_str("{}").ok();
+    });
+    let start = pc.service.generation().unwrap();
+    fs::remove_file(pc.new_launcher()).unwrap();
+    assert_eq!(
+        pc.service.launch(&*pc.ctx, start.profile).unwrap_err(),
+        "Could not locate Epic Games Launcher executable"
+    );
+}
+
 #[test]
 fn a_forgotten_account_does_not_come_back_from_the_launcher_cache() {
     let pc = machine("epic-forget");

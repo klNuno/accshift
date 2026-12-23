@@ -392,6 +392,7 @@
   "toast.steamFolderNotFound": "未找到 Steam 文件夹。请在设置 > Steam 文件夹中手动指定。",
   "toast.steamElevated": "Steam 正在以管理员身份运行。请在设置 > Steam 中启用「以管理员身份运行 Steam」。",
   "toast.launcherStillRunning": "{launcher} 仍在运行，无法关闭（{process}）。请将其关闭后重试。",
+  "toast.launcherReplaced": "{launcher} 正在更新，因此其会话保持不变。请等待更新完成后重试。",
   "toast.unnamedSession": "{launcher}：Accshift 无法确定当前登录的是哪个账号，因此无法保存其会话。请在其中退出登录后重试。",
   "toast.noRiotProfilesFound": "还没有 Riot 档案。点击 + 添加一个。",
   "toast.noBattleNetAccountsFound": "未找到 Battle.net 账号。请先登录一次 Battle.net，然后刷新。",

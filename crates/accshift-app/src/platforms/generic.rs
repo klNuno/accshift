@@ -256,14 +256,15 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
 }
 
 /// The toast for an operation that stopped before it changed anything: the
-/// launcher stayed open, or nobody can say whose session it holds.
+/// launcher stayed open or was replaced, or nobody can say whose session it
+/// holds.
 pub fn stopped_toast(message: &str) -> Option<Text> {
+    use accshift_core::platforms::descriptor::{launcher_replaced, unnamed_session};
     still_running_text("toast.launcherStillRunning", message).or_else(|| {
-        let launcher = accshift_core::platforms::descriptor::unnamed_session(message)?;
-        Some(Text::with(
-            "toast.unnamedSession",
-            [("launcher", launcher.to_string())],
-        ))
+        let (key, launcher) = unnamed_session(message)
+            .map(|launcher| ("toast.unnamedSession", launcher))
+            .or_else(|| Some(("toast.launcherReplaced", launcher_replaced(message)?)))?;
+        Some(Text::with(key, [("launcher", launcher.to_string())]))
     })
 }
 
@@ -310,6 +311,18 @@ mod tests {
         assert_eq!(
             toast,
             Text::with("toast.unnamedSession", [("launcher", "Epic Games")])
+        );
+    }
+
+    #[test]
+    fn a_launcher_that_updates_itself_has_its_own_toast() {
+        let toast = stopped_toast(
+            "Epic Games is being updated, so its session was left as it was. Wait until it is done, then try again.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with("toast.launcherReplaced", [("launcher", "Epic Games")])
         );
     }
 }

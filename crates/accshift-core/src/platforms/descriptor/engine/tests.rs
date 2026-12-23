@@ -512,7 +512,9 @@ fn clearing_the_live_state_removes_exactly_what_setup_declares() {
     seed_live_session(&live, b"session");
     fs::write(live.join("keep-me.txt"), b"preferences").unwrap();
 
-    service.clear_live_state(&ctx).unwrap();
+    service
+        .clear_live_state(&service.runtime(&ctx).unwrap())
+        .unwrap();
 
     assert!(!live.join("session.json").exists());
     assert!(!live.join("auth").exists());

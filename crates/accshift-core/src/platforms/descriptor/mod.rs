@@ -38,7 +38,9 @@ use crate::context::AppContext;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub use engine::{launcher_still_running, unnamed_session, DescriptorOrigin, DescriptorService};
+pub use engine::{
+    launcher_replaced, launcher_still_running, unnamed_session, DescriptorOrigin, DescriptorService,
+};
 pub use schema::{Descriptor, DescriptorError};
 
 /// The descriptors shipped with the app, as `(source name, body)`.
