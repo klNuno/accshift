@@ -100,9 +100,11 @@ pub fn read_for_boot(ctx: &dyn AppContext, identifier: &str) -> Option<LegacyRea
 /// would read the WebView storage again.
 pub const READ_MARKER: &str = "legacy-web-storage.read";
 
-/// [`read_for_boot`] with the reader given. The marker is written once a
-/// read finds no value for any missing store: the stores it did fill are
-/// saved by this boot, and a save that failed is retried on the next one.
+/// [`read_for_boot`] with the reader given. The marker is written once no
+/// store is missing, or a read finds no value for any missing one: the stores
+/// it did fill are saved by this boot, and a save that failed is retried on
+/// the next one. A store deleted by hand later, as for a forgotten PIN, never
+/// comes back from the WebView storage.
 pub fn read_for_boot_with(
     ctx: &dyn AppContext,
     read: impl FnOnce() -> LegacyRead,
@@ -112,12 +114,11 @@ pub fn read_for_boot_with(
         return None;
     }
     let snapshot = accshift_core::storage::load_client_storage_snapshot(ctx).ok()?;
-    if !needs_read(&snapshot) {
-        return None;
-    }
-    let legacy = read();
-    let migrates_more = missing_stores(&snapshot)
-        .any(|id| crate::storage::read_legacy_value(id, &legacy.storage).is_some());
+    let legacy = needs_read(&snapshot).then(read);
+    let migrates_more = legacy.as_ref().is_some_and(|legacy| {
+        missing_stores(&snapshot)
+            .any(|id| crate::storage::read_legacy_value(id, &legacy.storage).is_some())
+    });
     if !migrates_more {
         let _ = marker
             .parent()
@@ -125,7 +126,7 @@ pub fn read_for_boot_with(
             .transpose()
             .and_then(|_| std::fs::write(&marker, b""));
     }
-    Some(legacy)
+    legacy
 }
 
 fn missing_stores(snapshot: &ClientStorageSnapshot) -> impl Iterator<Item = StoreId> + '_ {

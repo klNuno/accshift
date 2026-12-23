@@ -273,7 +273,7 @@ pub(super) fn draw(app: &mut AppModel, ui: &mut Ui, now: f64) -> Vec<Action> {
     let restart = restart_modal(app, fv.locale);
     let tour_open = app.onboarding.view.is_some() && !suspended && restart.is_none();
     let modal = covers_panel(app, tour_open, bulk_step);
-    let secure = SecureView::read(booted);
+    let secure = SecureView::read(booted, app.backend.as_ref());
     let pin_focus = std::mem::take(&mut app.pin_focus);
     let streaming = secure.streamer.active;
     let tour_names =

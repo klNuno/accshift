@@ -338,7 +338,7 @@ fn title_style(v: &Vars) -> TextStyle {
 }
 
 /// Height of `text` wrapped to `width` in `style`.
-fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> f32 {
+pub(super) fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f32) -> f32 {
     let one = style.line_box(ctx).map_or(style.size * 1.5, |l| l.height);
     text::layout(
         ctx,

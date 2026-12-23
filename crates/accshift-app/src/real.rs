@@ -318,6 +318,12 @@ impl Backend for RealBackend {
     fn open_logs_folder(&self) -> BackendResult<()> {
         utility::open_logs_folder(&self.ctx)
     }
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        utility::settings_dir(&self.ctx).ok()
+    }
+    fn open_settings_folder(&self) -> BackendResult<()> {
+        utility::open_settings_folder(&self.ctx)
+    }
     /// Captures on the calling thread (a job thread): see `real/wallpaper.rs`.
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>> {
         Ok(wallpaper::desktop_wallpaper())
