@@ -30,6 +30,12 @@ pub(super) fn css_field(
     let response = ui
         .interact(boxed, id, Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::Text);
+    let name = i18n::translate(props.locale, "themeEditor.customCss");
+    response.widget_info(|| egui::WidgetInfo::text_edit(true, &*text, &*text, ""));
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_role(egui::accesskit::Role::MultilineTextInput);
+        node.set_label(name);
+    });
     let focused = take_focus(ui, &response);
     field_menu::on_response(&ctx, id, &response);
     let b = snap::border_width(1.0, ppp);

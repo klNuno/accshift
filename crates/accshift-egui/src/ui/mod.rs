@@ -2,6 +2,7 @@
 //! Chromium ([`paint`]) on its device-pixel grid ([`snap`]), the CSS values
 //! that describe them ([`css`]) and CSS animation timing ([`anim`]).
 
+pub mod a11y;
 pub mod anim;
 pub mod backdrop_filter;
 pub mod components;

@@ -302,6 +302,7 @@ pub fn theme_editor_dialog(
         props,
         id,
         &title,
+        None,
         width,
         &[(body_h, 0.0), (actions_h, 0.0)],
         |ui, column| {

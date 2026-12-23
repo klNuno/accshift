@@ -18,6 +18,7 @@ use egui::{pos2, vec2, Context, Id, Rect, Ui};
 use super::{CardSpec, Ctx, Item as CardItem, View};
 use crate::app::platforms::{PlatformDef, RuntimeOs};
 use crate::app::settings_panel::{SettingsAction, SettingsPanel};
+use crate::app::vars::Vars;
 use crate::theme::Rgba;
 use crate::ui::components::controls::button::{self, ButtonProps};
 use crate::ui::components::controls::text_input::{self, InputKind, TextInputProps};
@@ -28,8 +29,10 @@ use crate::ui::text::{self, LineHeight, TextStyle};
 pub(super) const ROW_GAP: f32 = 8.0;
 /// `.field { gap: 8px }` under its 18 px label.
 const LABEL_H: f32 = 18.0 + 8.0;
-/// `.status.error { color: #fca5a5 }`.
-pub(super) const ERROR: Rgba = Rgba::hex(0xfca5a5, 1.0);
+/// `.status.error { color: #fca5a5 }`, in a dark theme.
+const ERROR: Rgba = Rgba::hex(0xfca5a5, 1.0);
+/// The tone `ERROR` is a light shade of.
+pub(super) const RED: Rgba = Rgba::hex(0xef4444, 1.0);
 
 /// The tab's own children of a card.
 pub enum Item {
@@ -293,10 +296,15 @@ pub(super) fn cards(
     ]
 }
 
-pub(super) fn error_style() -> TextStyle {
+/// The colour of an error's text in the settings.
+pub(super) fn error_color(v: &Vars) -> Rgba {
+    v.tone_text(RED, ERROR)
+}
+
+pub(super) fn error_style(v: &Vars) -> TextStyle {
     TextStyle::new(11.0, 400)
         .line_height(LineHeight::Number(1.5))
-        .color(ERROR.to_color32())
+        .color(error_color(v).to_color32())
 }
 
 fn toggle_props<'a>(
@@ -341,11 +349,13 @@ pub(super) fn height(ctx: &Context, c: &Ctx, item: &Item, width: f32) -> f32 {
             LABEL_H
                 + text_input::height(ppp)
                 + error.as_ref().map_or(0.0, |e| {
-                    ROW_GAP + super::wrapped_height(ctx, e, &error_style(), width)
+                    ROW_GAP + super::wrapped_height(ctx, e, &error_style(&c.view.vars), width)
                 })
         }
         Item::Cookie { .. } => text_input::height(ppp),
-        Item::Error(message) => super::wrapped_height(ctx, message, &error_style(), width),
+        Item::Error(message) => {
+            super::wrapped_height(ctx, message, &error_style(&c.view.vars), width)
+        }
     }
 }
 
@@ -451,7 +461,7 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
                         vec2(r.width(), 0.0),
                     ),
                     e,
-                    &error_style(),
+                    &error_style(&c.view.vars),
                 );
             }
         }
@@ -492,7 +502,7 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
                 ui.painter(),
                 Rect::from_min_size(r.min, vec2(r.width(), 0.0)),
                 message,
-                &error_style(),
+                &error_style(&c.view.vars),
             );
         }
     }

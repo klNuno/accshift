@@ -1204,6 +1204,66 @@ fn the_settings_rail_reveals_a_focused_tab() {
     assert!(crate::screens::settings::rail_offset(&run.ctx) > 0.0);
 }
 
+/// Under 720 px the rail is a column of icons and dots: each one shows its
+/// name beside it under the pointer and on keyboard focus.
+#[test]
+fn the_narrow_settings_rail_names_its_icons() {
+    fn wait(run: &mut Run, ms: u64) -> egui::FullOutput {
+        let until = Instant::now() + Duration::from_millis(ms);
+        loop {
+            let out = run.frame();
+            if Instant::now() >= until {
+                return out;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn drawn(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+    }
+    let mut run = Run::with_scene("settings-epic-fr-light-100", 1.0, |scene| {
+        scene.viewport.width = 560.0;
+    });
+    run.settle();
+    wait(&mut run, 600);
+    run.click(pos2(87.0, 18.0));
+    run.send(Event::PointerMoved(pos2(300.0, 5.0)));
+    let out = wait(&mut run, 700);
+    assert!(
+        drawn(&out, "Raccourcis").is_none(),
+        "no pointer on the rail"
+    );
+
+    let rect = |run: &Run, id: &str| {
+        run.ctx
+            .read_response(egui::Id::unique(("settings-tab", id)))
+            .expect("the tab is on screen")
+            .rect
+    };
+    let shortcuts = rect(&run, "shortcuts");
+    run.send(Event::PointerMoved(shortcuts.center()));
+    let out = wait(&mut run, 700);
+    let name = drawn(&out, "Raccourcis").expect("the hovered icon shows its name");
+    assert!(name.left() > shortcuts.right() && shortcuts.y_range().contains(name.center().y));
+
+    run.send(Event::PointerMoved(pos2(300.0, 5.0)));
+    wait(&mut run, 300);
+    let steam = egui::Id::unique(("settings-tab", "platform:steam"));
+    for _ in 0..40 {
+        if run.ctx.memory(|m| m.has_focus(steam)) {
+            break;
+        }
+        run.key(Key::Tab);
+    }
+    let out = wait(&mut run, 700);
+    let dot = rect(&run, "platform:steam");
+    let name = drawn(&out, "Steam").expect("the focused dot shows its name");
+    assert!(name.left() > dot.right() && dot.y_range().contains(name.center().y));
+}
+
 /// A Riot setup panel taller than its card, on the grid's last row of a
 /// short window, stayed cut at the bottom even scrolled all the way down:
 /// the scroll stopped at the grid's height.

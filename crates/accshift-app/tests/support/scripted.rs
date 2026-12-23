@@ -417,6 +417,16 @@ impl Backend for Scripted {
         }
         self.inner.open_logs_folder()
     }
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        self.inner.settings_dir()
+    }
+    fn open_settings_folder(&self) -> BackendResult<()> {
+        self.record("open_settings_folder", String::new());
+        if let Some(answer) = self.next("open_settings_folder") {
+            return answer;
+        }
+        self.inner.open_settings_folder()
+    }
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>> {
         self.record("get_desktop_wallpaper", String::new());
         if let Some(answer) = self.next("get_desktop_wallpaper") {

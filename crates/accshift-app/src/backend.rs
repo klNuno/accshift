@@ -184,6 +184,11 @@ pub trait Backend: Send + Sync {
 
     fn open_url(&self, url: &str) -> BackendResult<()>;
     fn open_logs_folder(&self) -> BackendResult<()>;
+    /// The folder of `settings.json`, for the lock screen to show.
+    fn settings_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn open_settings_folder(&self) -> BackendResult<()>;
     /// `None` when there is nothing to capture (and always from the mock).
     fn get_desktop_wallpaper(&self) -> BackendResult<Option<WallpaperSnapshot>>;
 
