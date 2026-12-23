@@ -371,7 +371,7 @@ impl Backend for RealBackend {
         from_steam_id: &str,
         to_steam_id: &str,
         app_id: &str,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<GameSettingsCopy> {
         steam::copy_game_settings(self, from_steam_id, to_steam_id, app_id)
     }
     fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>> {

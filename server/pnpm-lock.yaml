@@ -16,10 +16,10 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(vite@8.3.4(esbuild@0.28.2))
+        version: 5.1.2(vite@8.3.8(esbuild@0.28.2))
       wrangler:
         specifier: ^4.169.0
-        version: 4.169.0(@cloudflare/workers-types@5.20261128.1)(vitest@5.1.2(vite@8.3.4(esbuild@0.28.2)))
+        version: 4.169.0(@cloudflare/workers-types@5.20261128.1)(vitest@5.1.2(vite@8.3.8(esbuild@0.28.2)))
 
 packages:
 
@@ -1070,13 +1070,13 @@ packages:
   unenv@2.0.0-rc.24:
     resolution: {integrity: sha512-i7qRCmY42zmCwnYlh9H2SvLEypEFGye5iRmEMKjcGi7zk9UquigRjFtTLz0TYqr0ZGLZhaMHl/foy1bZR+Cwlw==}
 
-  vite@8.3.4:
-    resolution: {integrity: sha512-IftLE8phJhdNRIGNEV4JCCvfNScoZQVfcXaN8TQropWGJtOHcu+iAB9pHcuGvmEb/kddw0LBe/jS8ztdC6xdiQ==}
+  vite@8.3.8:
+    resolution: {integrity: sha512-LzOn3h9rG/0vhLdXrV4yJ4QFA9eEoqCl+Yx+kGJd7aB9w6nfNgVHKSYwLPZUHrz4ZGa+t+kXjV9itvcHDLQouA==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
       '@types/node': ^20.19.0 || >=22.12.0
-      '@vitejs/devtools': ^0.7.1
+      '@vitejs/devtools': ^0.7.1 || ^0.8.0
       esbuild: ^0.27.0 || ^0.28.0
       jiti: '>=1.21.0'
       less: ^4.0.0
@@ -1229,14 +1229,14 @@ snapshots:
 
   '@cloudflare/workers-types@5.20261128.1': {}
 
-  '@cloudflare/workers-utils@0.58.0(vitest@5.1.2(vite@8.3.4(esbuild@0.28.2)))':
+  '@cloudflare/workers-utils@0.58.0(vitest@5.1.2(vite@8.3.8(esbuild@0.28.2)))':
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
       undici: 7.30.2
     optionalDependencies:
-      vitest: 5.1.2(vite@8.3.4(esbuild@0.28.2))
+      vitest: 5.1.2(vite@8.3.8(esbuild@0.28.2))
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -1629,14 +1629,14 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@vitest/mocker@5.1.2(vite@8.3.4(esbuild@0.28.2))':
+  '@vitest/mocker@5.1.2(vite@8.3.8(esbuild@0.28.2))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 8.3.4(esbuild@0.28.2)
+      vite: 8.3.8(esbuild@0.28.2)
 
   '@vitest/spy@5.1.2': {}
 
@@ -2016,7 +2016,7 @@ snapshots:
     dependencies:
       pathe: 2.0.3
 
-  vite@8.3.4(esbuild@0.28.2):
+  vite@8.3.8(esbuild@0.28.2):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -2027,10 +2027,10 @@ snapshots:
       esbuild: 0.28.2
       fsevents: 2.3.3
 
-  vitest@5.1.2(vite@8.3.4(esbuild@0.28.2)):
+  vitest@5.1.2(vite@8.3.8(esbuild@0.28.2)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.3.4(esbuild@0.28.2))
+      '@vitest/mocker': 5.1.2(vite@8.3.8(esbuild@0.28.2))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -2041,7 +2041,7 @@ snapshots:
       tinybench: 6.2.5
       tinyexec: 1.4.0
       tinyglobby: 0.2.17
-      vite: 8.3.4(esbuild@0.28.2)
+      vite: 8.3.8(esbuild@0.28.2)
       why-is-node-running: 3.2.1
     transitivePeerDependencies:
       - msw
@@ -2065,11 +2065,11 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261127.1
       '@cloudflare/workerd-windows-64': 1.20261127.1
 
-  wrangler@4.169.0(@cloudflare/workers-types@5.20261128.1)(vitest@5.1.2(vite@8.3.4(esbuild@0.28.2))):
+  wrangler@4.169.0(@cloudflare/workers-types@5.20261128.1)(vitest@5.1.2(vite@8.3.8(esbuild@0.28.2))):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261127.1)
-      '@cloudflare/workers-utils': 0.58.0(vitest@5.1.2(vite@8.3.4(esbuild@0.28.2)))
+      '@cloudflare/workers-utils': 0.58.0(vitest@5.1.2(vite@8.3.8(esbuild@0.28.2)))
       '@cspotcode/source-map-support': 0.8.1
       '@types/yargs': 17.0.24
       cloudflare: 5.2.0

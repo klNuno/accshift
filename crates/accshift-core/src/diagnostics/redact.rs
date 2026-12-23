@@ -5,8 +5,9 @@
 //! `fields`, so both go through this module.
 //!
 //! The rule this module encodes: a log line never carries a token, a
-//! password, a cookie, a `.maFile` body, a SteamID64, or a filesystem path
-//! that still contains an OS account name. What it cannot recognise by shape (Steam
+//! password, a cookie, a `.maFile` body, a SteamID64, the query or the
+//! credentials of a URL, or a filesystem path that still contains an OS
+//! account name. What it cannot recognise by shape (Steam
 //! login names, persona names) is kept out at the call sites instead, which
 //! is why nothing here tries to guess free-form words.
 
@@ -33,13 +34,14 @@ pub fn sanitize_value(value: &Value) -> Value {
 }
 
 pub fn sanitize_log_text(value: &str) -> String {
-    // Order matters: collapse emails first (they can contain digits/hex), then
+    // Order matters: URL secrets first (`user:password@host.com` holds what
+    // reads as an email), then emails (they can contain digits/hex), then
     // BattleTags, then UUID/PUUID, and home folders before SteamID64s. We
     // deliberately do NOT try to redact Steam login names or persona names
     // here: they're free-form words with no stable shape, so any heuristic
     // broad enough to catch them would also redact ordinary log text (verbs,
     // product names). Those stay out of the log layer at the call sites.
-    let mut sanitized = redact_email_like_tokens(value);
+    let mut sanitized = redact_email_like_tokens(&redact_url_secrets(value));
     sanitized = redact_battletags(&sanitized);
     sanitized = redact_uuid_like_tokens(&sanitized);
 
@@ -47,9 +49,60 @@ pub fn sanitize_log_text(value: &str) -> String {
         sanitized = replace_case_insensitive(&sanitized, &path, placeholder);
     }
 
-    redact_steam_ids(&redact_unix_home_dirs(&redact_windows_user_dirs(
-        &sanitized,
+    redact_steam_userdata_dirs(&redact_steam_ids(&redact_unix_home_dirs(
+        &redact_windows_user_dirs(&sanitized),
     )))
+}
+
+/// Replace what can hold a key in an `http(s)` URL: the credentials before
+/// its host and its whole query. The host and the path stay readable.
+fn redact_url_secrets(value: &str) -> String {
+    const USERINFO: &str = "<userinfo>";
+    const QUERY: &str = "<query>";
+    const SCHEMES: [&[u8]; 2] = [b"http", b"https"];
+    let bytes = value.as_bytes();
+    // None of these is legal in a URL; `<` also keeps a placeholder as it is.
+    let ends_url = |b: u8| matches!(b, b'"' | b'<' | b'>') || b.is_ascii_whitespace();
+
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(found) = value[i..].find("://") {
+        let scheme = &bytes[..i + found];
+        i += found + "://".len();
+        let is_http = SCHEMES.iter().any(|name| {
+            scheme.len() >= name.len()
+                && scheme[scheme.len() - name.len()..].eq_ignore_ascii_case(name)
+        });
+        if !is_http {
+            continue;
+        }
+        // Every offset below sits beside an ASCII byte: a char boundary.
+        let end = skip_bytes(bytes, i, |b| !ends_url(b));
+        let host_end = skip_bytes(&bytes[..end], i, |b| {
+            !matches!(b, b'/' | b'\\' | b'?' | b'#')
+        });
+        if let Some(at) = value[i..host_end].rfind('@').filter(|at| *at > 0) {
+            out.push_str(&value[copied..i]);
+            out.push_str(USERINFO);
+            copied = i + at;
+        }
+        if let Some(mark) = value[host_end..end].find('?') {
+            let query = host_end + mark + 1;
+            // Prose closes a URL with punctuation a query may also hold.
+            let kept = value[query..end]
+                .trim_end_matches([')', ']', '}', '\'', '`', ',', '.', ';', ':', '\\'])
+                .len();
+            if kept > 0 {
+                out.push_str(&value[copied..query]);
+                out.push_str(QUERY);
+                copied = query + kept;
+            }
+        }
+        i = end;
+    }
+    out.push_str(&value[copied..]);
+    out
 }
 
 /// Replace the account name in any `/home/<name>` or `/Users/<name>` path the
@@ -126,6 +179,31 @@ fn redact_steam_ids(value: &str) -> String {
             copied = i;
         } else {
             i += 1;
+        }
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
+/// Replace the account id Steam names a `userdata/<id>` folder after: adding
+/// a constant to it gives the SteamID64 back.
+fn redact_steam_userdata_dirs(value: &str) -> String {
+    const PLACEHOLDER: &str = "<steamid>";
+    const FOLDER: &str = "userdata";
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    // Same length, so its offsets are those of `value`.
+    let lowered = value.to_ascii_lowercase();
+    while let Some(found) = lowered[i..].find(FOLDER) {
+        let name = i + found + FOLDER.len();
+        let id = skip_bytes(bytes, name, |b| matches!(b, b'/' | b'\\'));
+        i = skip_bytes(bytes, id, |b| b.is_ascii_digit());
+        if id > name && i > id {
+            out.push_str(&value[copied..id]);
+            out.push_str(PLACEHOLDER);
+            copied = i;
         }
     }
     out.push_str(&value[copied..]);
