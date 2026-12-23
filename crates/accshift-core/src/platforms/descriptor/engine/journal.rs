@@ -367,7 +367,8 @@ impl DescriptorService {
 
     /// The restore the last journal tells of. The descriptor may have changed
     /// since: nothing outside its roots is touched, whatever the file says. The
-    /// launcher may have been replaced too: both generations have their roots.
+    /// launcher may have been replaced too: both generations have their roots,
+    /// when the one that is not installed still has folders here.
     fn read_journal(&self, app: &dyn AppContext) -> Result<Option<RestoreJournal>, String> {
         let path = self.journal_path(app)?;
         let bytes = match fs::read(&path) {
@@ -392,8 +393,8 @@ impl DescriptorService {
         let runtime = self.runtime(app)?;
         let sandboxes = self
             .generations()
-            .map(|profile| Sandbox::new(&profile.roots, &runtime.resolver))
-            .collect::<Result<Vec<_>, _>>()?;
+            .filter_map(|profile| Sandbox::new(&profile.roots, &runtime.resolver).ok())
+            .collect::<Vec<_>>();
         let allowed = |path: &Path| {
             sandboxes
                 .iter()
