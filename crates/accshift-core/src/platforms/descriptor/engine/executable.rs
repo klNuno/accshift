@@ -75,6 +75,14 @@ impl DescriptorService {
         self.locate_executable("")
     }
 
+    /// Whether [`Self::launch`] would find its binary.
+    pub(super) fn require_launcher(&self, app: &dyn AppContext) -> Result<(), String> {
+        if self.profile()?.launch.is_some() {
+            self.resolve_executable(app)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn launch(&self, app: &dyn AppContext) -> Result<(), String> {
         #[cfg(test)]
         probe(&self.probes.launches);

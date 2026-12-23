@@ -476,7 +476,8 @@ impl DescriptorService {
     }
 
     /// The startup pass. A running launcher holds the files, so its restore
-    /// waits for the next operation, which closes it.
+    /// waits for the next operation, which closes it. A swap of two captures
+    /// touches none of them, and the account has no capture until it is undone.
     pub(crate) fn settle_at_startup(&self, app: &dyn AppContext) -> Result<(), String> {
         let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
         remove(&snapshots.join(IDENTITY_SCRATCH_DIR))?;
@@ -485,7 +486,10 @@ impl DescriptorService {
         for account in fs::read_dir(&snapshots).into_iter().flatten().flatten() {
             snapshot_crypto::settle_interrupted_captures(&account.path())?;
         }
-        if !self.journal_path(app)?.exists() || self.is_running() {
+        let swap_only = |journal: RestoreJournal| !journal.done && journal.places.is_empty();
+        if !self.journal_path(app)?.exists()
+            || self.is_running() && !self.read_journal(app)?.is_some_and(swap_only)
+        {
             return Ok(());
         }
         self.undo_interrupted_restore(app)

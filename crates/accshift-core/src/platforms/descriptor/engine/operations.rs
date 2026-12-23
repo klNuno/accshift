@@ -66,7 +66,11 @@ impl DescriptorService {
         // a platform we track ourselves, nobody recorded as signed in.
         match capture {
             Capture::Latest => self.require_snapshot(app, &self.runtime(app)?, &account_id),
-            Capture::Previous => self.require_previous(app, &account_id),
+            // Checked here too: found missing only once the captures are
+            // swapped, a second try would swap them back.
+            Capture::Previous => self
+                .require_launcher(app)
+                .and_then(|()| self.require_previous(app, &account_id)),
         }
         .inspect_err(|_| {
             if closed {
@@ -75,7 +79,10 @@ impl DescriptorService {
         })?;
 
         let result = match self.switch_steps(app, &account_id, capture, &mut closed) {
-            Ok(()) => self.launch(app),
+            Ok(()) => self.launch(app).map_err(|error| match capture {
+                Capture::Latest => error,
+                Capture::Previous => format!("{RESTORED_NOT_STARTED}{error}"),
+            }),
             Err(error) => {
                 if closed {
                     self.relaunch_after_failure(app, &source);
@@ -138,6 +145,20 @@ impl DescriptorService {
         }
         self.clear_caches(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
+            .or_else(|error| match capture {
+                Capture::Latest => Err(error),
+                // Only the date of last use is lost. Told that the restore
+                // failed, the user would try again and swap the sessions back.
+                Capture::Previous => {
+                    log_platform_error(
+                        app,
+                        &format!("{}.restore_previous_session", self.descriptor.id),
+                        "Last use not recorded",
+                        error,
+                    );
+                    Ok(())
+                }
+            })
     }
 
     /// Starts the launcher again after an operation closed it and then

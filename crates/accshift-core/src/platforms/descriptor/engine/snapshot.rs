@@ -3,7 +3,7 @@
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
-use crate::platforms::descriptor::schema::{DirItem, FileItem};
+use crate::platforms::descriptor::schema::{DirItem, FileItem, State};
 
 /// Where a test cuts a restore that has decrypted everything and has not said
 /// so in its journal yet.
@@ -16,7 +16,8 @@ impl DescriptorService {
     ///
     /// Without an id to read, the session may be someone else's: the player
     /// can sign in to another account in the launcher. The capture it replaces
-    /// is then kept as the account's previous one, unless nothing changed.
+    /// is then kept as the account's previous one, unless the session is the
+    /// same.
     pub(super) fn save_snapshot(
         &self,
         app: &dyn AppContext,
@@ -60,13 +61,20 @@ impl DescriptorService {
                 return Ok(());
             }
             let kept = staged.join(PREVIOUS_CAPTURE_DIR);
+            let state = &runtime.profile.state;
             let changed = || {
-                StateItem::all(&runtime.profile.state).any(|item| {
+                session_items(state).iter().any(|item| {
                     let name = item.snapshot();
                     !snapshot_crypto::same_content(&cache_dir.join(name), &staged.join(name))
                 })
             };
-            if replaces_previous && self.is_restorable(&cache_dir) && changed() {
+            // A signed-out launcher has no session to put in exchange for one
+            // that is already kept.
+            let has_room = || {
+                holds_session(state, staged)
+                    || !holds_session(state, &cache_dir.join(PREVIOUS_CAPTURE_DIR))
+            };
+            if replaces_previous && holds_session(state, &cache_dir) && changed() && has_room() {
                 for item in StateItem::all(&runtime.profile.state) {
                     let name = item.snapshot();
                     snapshot_crypto::duplicate_snapshot(&cache_dir.join(name), &kept.join(name))?;
@@ -81,25 +89,15 @@ impl DescriptorService {
         Ok(())
     }
 
-    /// Whether a capture holds something to put back.
-    ///
-    /// A folder holding none of what the descriptor marks as proof of a
-    /// session restores nothing: the launcher would come back on the account
-    /// that was already there.
-    fn is_restorable(&self, capture: &Path) -> bool {
-        if self.declares_snapshot_marker() {
-            self.markers_have_content(capture)
-        } else {
-            capture.exists()
-        }
-    }
-
-    /// Whether the account still has the capture its latest one replaced.
+    /// Whether the account still has the session its latest capture replaced.
     pub(super) fn has_previous_in(&self, snapshots: Option<&Path>, account_id: &str) -> bool {
-        self.profile().is_ok_and(keeps_previous)
-            && snapshots.is_some_and(|dir| {
-                self.is_restorable(&dir.join(account_id).join(PREVIOUS_CAPTURE_DIR))
-            })
+        self.profile().is_ok_and(|profile| {
+            keeps_previous(profile)
+                && snapshots.is_some_and(|dir| {
+                    let previous = dir.join(account_id).join(PREVIOUS_CAPTURE_DIR);
+                    holds_session(&profile.state, &previous)
+                })
+        })
     }
 
     /// The account's folder, or an error when it holds no previous capture.
@@ -126,7 +124,15 @@ impl DescriptorService {
         account_id: &str,
     ) -> Result<PathBuf, String> {
         let cache_dir = self.snapshot_root(app, account_id)?;
-        if self.is_restorable(&cache_dir) {
+        // A folder holding none of what the descriptor marks as proof of a
+        // session restores nothing: the launcher would come back on the
+        // account that was already there.
+        let restorable = if self.declares_snapshot_marker() {
+            self.markers_have_content(&cache_dir)
+        } else {
+            cache_dir.exists()
+        };
+        if restorable {
             return Ok(cache_dir);
         }
         let hint = runtime.profile.setup.missing_snapshot_hint.trim();
@@ -514,6 +520,27 @@ impl DescriptorService {
             .iter()
             .all(|condition| self.condition_holds(&runtime, condition, ConditionInput::default()))
     }
+}
+
+/// The items that tell one session from another: the marked ones a setup
+/// clears to reach the login screen. A marker it leaves alone, such as a
+/// settings file, outlives a sign-out. A descriptor that declares none is
+/// judged on its markers, or on everything it captures.
+pub(super) fn session_items(state: &State) -> Vec<StateItem<'_>> {
+    let mut items: Vec<_> = StateItem::all(state).collect();
+    for proof in [StateItem::snapshot_marker, StateItem::clear_on_setup] {
+        if items.iter().any(|item| proof(*item)) {
+            items.retain(|item| proof(*item));
+        }
+    }
+    items
+}
+
+/// Whether a capture holds a session.
+fn holds_session(state: &State, capture: &Path) -> bool {
+    session_items(state)
+        .iter()
+        .any(|item| path_has_content(&capture.join(item.snapshot()), true))
 }
 
 /// Builds an account's folder with its two captures the other way round, next

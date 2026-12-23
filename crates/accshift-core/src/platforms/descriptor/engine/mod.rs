@@ -445,6 +445,16 @@ pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
         .split_once(STILL_RUNNING)
 }
 
+/// Opens the error of a restore that went through and only left the launcher
+/// closed.
+const RESTORED_NOT_STARTED: &str = "The previous session is back, but its launcher did not start: ";
+
+/// Whether the error of a restore only says that the launcher did not start.
+/// The sessions are swapped: asking again would swap them back.
+pub fn restored_without_launcher(message: &str) -> bool {
+    message.starts_with(RESTORED_NOT_STARTED)
+}
+
 /// The engine works on plain messages; the one a caller can act on is typed.
 fn typed_error(message: String) -> PlatformError {
     if launcher_still_running(&message).is_some() {

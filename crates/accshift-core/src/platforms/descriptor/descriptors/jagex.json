@@ -52,7 +52,8 @@
       "close": {
         "processes": ["JagexLauncher.exe"],
         "timeoutMs": 8000,
-        "settleMs": 500
+        "settleMs": 500,
+        "beforeCapture": true
       },
       "launch": {},
       "setup": {
