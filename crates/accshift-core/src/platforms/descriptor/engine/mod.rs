@@ -21,7 +21,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::config::{self, AppConfig};
-use crate::error::PlatformError;
+use crate::error::{PlatformError, PlatformErrorKind};
 use crate::platforms::setup_jobs::{SetupJobs, DEFAULT_SETUP_TTL_MS};
 use crate::platforms::{
     log_platform_error, log_platform_info, make_setup_status, now_unix_ms, redact_id,
@@ -125,6 +125,9 @@ struct TestProbes {
     launches: std::sync::atomic::AtomicUsize,
     runtimes: std::sync::atomic::AtomicUsize,
     log_reads: std::sync::atomic::AtomicUsize,
+    /// Processes that refuse to close, as [`crate::os::quit_processes_and_wait`]
+    /// reports them.
+    stuck: std::sync::Mutex<Vec<crate::os::StuckProcess>>,
 }
 
 #[cfg(test)]
@@ -401,6 +404,27 @@ fn locate_binary(base: &Path, executable: &Executable) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// What stands around the process names when a launcher could not be closed.
+const STILL_RUNNING: &str = " is still running and could not be closed (";
+const STILL_RUNNING_END: &str = "). Close it, then try again.";
+
+/// The launcher and the processes named by the error of an operation that
+/// stopped because the launcher stayed open, `None` for any other error.
+pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
+    message
+        .strip_suffix(STILL_RUNNING_END)?
+        .split_once(STILL_RUNNING)
+}
+
+/// The engine works on plain messages; the one a caller can act on is typed.
+fn typed_error(message: String) -> PlatformError {
+    if launcher_still_running(&message).is_some() {
+        PlatformError::new(PlatformErrorKind::ClientRunning, message)
+    } else {
+        message.into()
+    }
+}
+
 /// What a condition is allowed to know beyond the machine itself.
 #[derive(Clone, Copy, Default)]
 struct ConditionInput<'a> {
@@ -453,7 +477,7 @@ impl PlatformService for DescriptorService {
         account_id: &str,
         _params: Value,
     ) -> Result<(), PlatformError> {
-        self.switch(&app, account_id).map_err(Into::into)
+        self.switch(&app, account_id).map_err(typed_error)
     }
 
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {
@@ -461,11 +485,11 @@ impl PlatformService for DescriptorService {
     }
 
     fn begin_setup(&self, app: AppCtx, _params: Value) -> Result<SetupStatus, PlatformError> {
-        self.begin(&app).map_err(Into::into)
+        self.begin(&app).map_err(typed_error)
     }
 
     fn get_setup_status(&self, app: AppCtx, setup_id: &str) -> Result<SetupStatus, PlatformError> {
-        self.setup_status(&app, setup_id).map_err(Into::into)
+        self.setup_status(&app, setup_id).map_err(typed_error)
     }
 
     fn cancel_setup(&self, _app: AppCtx, setup_id: &str) -> Result<(), PlatformError> {

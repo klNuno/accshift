@@ -1,5 +1,6 @@
-//! Finding the launcher's executable on disk.
+//! Finding the launcher's executable on disk, starting it and closing it.
 
+use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
 
@@ -117,19 +118,68 @@ impl DescriptorService {
 
     /// Closes the launcher and waits for it to actually exit, so nothing races
     /// its exit-time flush of the session files to disk.
-    pub(super) fn quit_and_wait(&self) {
-        let Ok(profile) = self.profile() else {
-            return;
-        };
-        if profile.close.processes.is_empty() {
-            return;
+    ///
+    /// `Err` when it is still there: it would go on with the session it holds
+    /// in memory and may write it over whatever comes next. `closed` is set
+    /// when something did close, so the caller knows to start it again.
+    ///
+    /// A Windows service among the declared processes cannot be ended by an
+    /// ordinary user, so it only counts while it holds a session file.
+    pub(super) fn quit_and_wait(
+        &self,
+        app: &dyn AppContext,
+        closed: &mut bool,
+    ) -> Result<(), String> {
+        let close = &self.profile()?.close;
+        if close.processes.is_empty() {
+            return Ok(());
         }
-        let refs: Vec<&str> = profile.close.processes.iter().map(String::as_str).collect();
-        crate::os::quit_processes_and_wait(
+        let refs: Vec<&str> = close.processes.iter().map(String::as_str).collect();
+        #[allow(unused_mut)]
+        let mut stuck = crate::os::quit_processes_and_wait(
             &refs,
-            profile.close.timeout_ms,
-            Duration::from_millis(profile.close.settle_ms),
+            close.timeout_ms,
+            Duration::from_millis(close.settle_ms),
         );
+        #[cfg(test)]
+        stuck.extend(self.probes.stuck.lock().unwrap().iter().cloned());
+        if stuck.iter().all(|process| process.service) {
+            if stuck.is_empty() || !self.session_files_held(app)? {
+                *closed = true;
+                return Ok(());
+            }
+        } else {
+            stuck.retain(|process| !process.service);
+        }
+        // The launcher itself comes first in the list. While it runs there is
+        // nothing to start again.
+        *closed = !stuck
+            .iter()
+            .any(|process| process.name.eq_ignore_ascii_case(refs[0]));
+        let mut names: Vec<String> = stuck.into_iter().map(|process| process.name).collect();
+        names.sort();
+        names.dedup();
+        Err(format!(
+            "{}{STILL_RUNNING}{}{STILL_RUNNING_END}",
+            self.descriptor.name,
+            names.join(", ")
+        ))
+    }
+
+    /// Whether another process holds one of the session files.
+    fn session_files_held(&self, app: &dyn AppContext) -> Result<bool, String> {
+        let runtime = self.runtime(app)?;
+        for item in StateItem::all(&runtime.profile.state) {
+            let live = match item {
+                StateItem::File(file) => runtime.spec_path(&file.live)?,
+                StateItem::Dir(dir) => runtime.spec_path(&dir.live)?,
+                StateItem::Value(_) => continue,
+            };
+            if is_held(&live) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

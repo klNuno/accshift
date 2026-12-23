@@ -302,32 +302,105 @@ pub fn kill_processes(process_names: &[&str]) {
     }
 }
 
+/// A process that outlived [`quit_processes_and_wait`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckProcess {
+    pub name: String,
+    /// Started by the Windows service manager. An ordinary user cannot end
+    /// one, whatever the launcher they are trying to close.
+    pub service: bool,
+}
+
 /// Shut a client down before touching its files: kill every process in
-/// `process_names`, wait up to `timeout_ms` for each to actually exit, then
+/// `process_names`, wait up to `timeout_ms` for them to actually exit, then
 /// sleep `settle` so exit-time flushes (config files, leveldb, ...) land on
-/// disk. No-op when none of the processes is running.
-pub fn quit_processes_and_wait(process_names: &[&str], timeout_ms: u32, settle: Duration) {
+/// disk. Returns what is still alive. No-op when none of the processes is
+/// running.
+///
+/// A service that refuses the kill is reported without waiting for it.
+pub fn quit_processes_and_wait(
+    process_names: &[&str],
+    timeout_ms: u32,
+    settle: Duration,
+) -> Vec<StuckProcess> {
     let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
-    // One snapshot: kill every live matching process across all names.
-    let killed_any = with_refreshed_system(|system| {
-        let mut killed = false;
-        for p in system.processes().values() {
-            if is_live(p) && matchers.iter().any(|m| m.matches(p)) {
-                kill_live_process(p);
-                killed = true;
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    let mut closed_any = false;
+    // Scanned again after each round: a helper may start another one while
+    // the client goes down.
+    let stuck = loop {
+        let mut watched: Vec<Pid> = Vec::new();
+        let found = with_refreshed_system(|system| {
+            let mut found = Vec::new();
+            for process in system.processes().values() {
+                if !is_live(process) || !matchers.iter().any(|m| m.matches(process)) {
+                    continue;
+                }
+                let service = is_windows_service(system, process);
+                if kill_live_process(process) || !service {
+                    watched.push(process.pid());
+                }
+                found.push(StuckProcess {
+                    name: process.name().to_string_lossy().into_owned(),
+                    service,
+                });
             }
+            found
+        });
+        if watched.is_empty() {
+            break found;
         }
-        killed
-    });
-    if !killed_any {
-        return;
-    }
-    for process_name in process_names {
-        wait_for_process_exit(process_name, timeout_ms);
-    }
-    if !settle.is_zero() {
+        closed_any = true;
+        while pids_alive(&watched) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
+        }
+        if Instant::now() >= deadline {
+            break live_matches(&matchers);
+        }
+    };
+    if closed_any && !settle.is_zero() {
         std::thread::sleep(settle);
     }
+    stuck
+}
+
+/// Every live process one of `matchers` names.
+fn live_matches(matchers: &[NameMatcher]) -> Vec<StuckProcess> {
+    with_refreshed_system(|system| {
+        system
+            .processes()
+            .values()
+            .filter(|p| is_live(p) && matchers.iter().any(|m| m.matches(p)))
+            .map(|p| StuckProcess {
+                name: p.name().to_string_lossy().into_owned(),
+                service: is_windows_service(system, p),
+            })
+            .collect()
+    })
+}
+
+/// True for a direct child of `services.exe`: the service manager starts every
+/// Windows service itself, and nothing else.
+fn is_windows_service(system: &System, process: &sysinfo::Process) -> bool {
+    cfg!(windows)
+        && process
+            .parent()
+            .and_then(|parent| system.process(parent))
+            .is_some_and(|parent| {
+                parent
+                    .name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("services.exe")
+            })
+}
+
+/// A pid is gone once it drops out of the table or stops being live
+/// (zombie/dead, see `is_live`).
+fn pids_alive(pids: &[Pid]) -> bool {
+    with_refreshed_pids(pids, |system| {
+        pids.iter()
+            .any(|pid| system.process(*pid).is_some_and(is_live))
+    })
 }
 
 pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
@@ -341,14 +414,7 @@ pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
 
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     loop {
-        // A pid is gone once it drops out of the table or stops being live
-        // (zombie/dead, see `is_live`).
-        let still_alive = with_refreshed_pids(&tracked, |system| {
-            tracked
-                .iter()
-                .any(|pid| system.process(*pid).is_some_and(is_live))
-        });
-        if !still_alive {
+        if !pids_alive(&tracked) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -390,6 +456,55 @@ pub fn open_folder(path: &Path) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::{is_allowed_url, is_streaming_process_name, name_matches};
+
+    #[cfg(windows)]
+    #[test]
+    fn quitting_reports_only_what_is_still_alive() {
+        use super::quit_processes_and_wait;
+        use std::os::windows::process::CommandExt;
+        use std::time::Duration;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let name = format!("accshift-quit-test-{}.exe", std::process::id());
+        let exe = std::env::temp_dir().join(&name);
+        let ping = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("PING.EXE");
+        std::fs::copy(ping, &exe).unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+
+        let stuck = quit_processes_and_wait(&[&name], 8_000, Duration::ZERO);
+        assert!(stuck.is_empty(), "{stuck:?}");
+        assert!(!child.wait().unwrap().success());
+        assert!(quit_processes_and_wait(&[&name], 8_000, Duration::ZERO).is_empty());
+        let _ = std::fs::remove_file(&exe);
+    }
+
+    // A pid whose parent is the service manager is a service; this test is
+    // not one.
+    #[cfg(windows)]
+    #[test]
+    fn a_service_is_told_from_an_ordinary_process() {
+        super::with_refreshed_system(|system| {
+            let find = |name: &str| {
+                system
+                    .processes()
+                    .values()
+                    .find(|p| p.name().to_string_lossy().eq_ignore_ascii_case(name))
+            };
+            let service = find("svchost.exe").expect("Windows runs svchost");
+            assert!(super::is_windows_service(system, service));
+            let own = system
+                .process(sysinfo::Pid::from_u32(std::process::id()))
+                .unwrap();
+            assert!(!super::is_windows_service(system, own));
+        });
+    }
 
     // Regression: a Linux profile naming a process longer than 15 bytes
     // never matched, so the engine wrote session files under a running

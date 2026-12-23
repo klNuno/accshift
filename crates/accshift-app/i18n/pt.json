@@ -390,6 +390,7 @@
   "toast.accountsRefreshed.multiple": "{count} contas atualizadas",
   "toast.steamFolderNotFound": "A pasta do Steam não foi encontrada. Define-a manualmente em Definições > Pasta do Steam.",
   "toast.steamElevated": "O Steam está a correr como administrador. Ativa 'Executar o Steam como administrador' em Definições > Steam.",
+  "toast.launcherStillRunning": "{launcher} ainda está aberto e não foi possível fechá-lo ({process}). Fecha-o e tenta de novo.",
   "toast.noRiotProfilesFound": "Ainda não há perfis Riot. Clica em + para adicionar um.",
   "toast.noBattleNetAccountsFound": "Nenhuma conta Battle.net encontrada. Inicia sessão no Battle.net pelo menos uma vez e atualiza.",
   "toast.noUbisoftAccountsFound": "Nenhuma conta Ubisoft encontrada. Inicia sessão no Ubisoft Connect pelo menos uma vez e atualiza.",

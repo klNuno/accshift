@@ -168,3 +168,38 @@ pub(super) fn dir_has_nonempty_file(dir: &Path) -> bool {
     }
     false
 }
+
+/// Whether a file, or any file below a directory, is open in another process.
+/// Asked again for a short while: an antivirus or an indexer lets go quickly.
+#[cfg(windows)]
+pub(super) fn is_held(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`.
+    const HELD: [i32; 2] = [32, 33];
+
+    if path.is_dir() {
+        return fs::read_dir(path)
+            .is_ok_and(|entries| entries.flatten().any(|entry| is_held(&entry.path())));
+    }
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .is_err_and(|e| e.raw_os_error().is_some_and(|code| HELD.contains(&code)));
+        if !held {
+            return false;
+        }
+    }
+    true
+}
+
+/// Open files are replaced freely elsewhere.
+#[cfg(not(windows))]
+pub(super) fn is_held(_path: &Path) -> bool {
+    false
+}

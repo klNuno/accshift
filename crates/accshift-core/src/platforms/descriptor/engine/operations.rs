@@ -62,13 +62,16 @@ impl DescriptorService {
         if close_first {
             // This client holds its session in memory and writes it out as it
             // exits, so capturing it while it runs would store nothing.
-            self.quit_and_wait();
-            *closed = true;
+            self.quit_and_wait(app, closed)?;
         }
 
         // Snapshot the outgoing account first. Aborting here is the point:
         // going further would overwrite its live session with the target's.
         self.capture_current_account(app)?;
+
+        if !close_first {
+            self.quit_and_wait(app, closed)?;
+        }
 
         let uses_config_marker = self
             .profile()
@@ -81,10 +84,6 @@ impl DescriptorService {
             config_bridge::set_current_account(app, &self.descriptor.id, "")?;
         }
 
-        if !close_first {
-            self.quit_and_wait();
-            *closed = true;
-        }
         self.restore_snapshot(app, account_id)?;
         self.clear_caches(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())?;
@@ -161,8 +160,7 @@ impl DescriptorService {
         let was_running = self.is_running();
         let close_first = self.closes_before_capture();
         if close_first {
-            self.quit_and_wait();
-            *closed = true;
+            self.quit_and_wait(app, closed)?;
         }
 
         // Everything that already exists, so the flow can tell the account the
@@ -204,6 +202,10 @@ impl DescriptorService {
 
         self.capture_current_account(app)?;
 
+        if !close_first {
+            self.quit_and_wait(app, closed)?;
+        }
+
         let setup_id = format!("{}-setup-{}", self.descriptor.id, Uuid::new_v4());
         self.jobs.insert(
             setup_id.clone(),
@@ -213,10 +215,6 @@ impl DescriptorService {
             },
         )?;
 
-        if !close_first {
-            self.quit_and_wait();
-            *closed = true;
-        }
         self.clear_live_state(app)?;
         if self
             .profile()
@@ -364,8 +362,14 @@ impl DescriptorService {
         // A trigger only says the user got through the login screen. The
         // launcher may still hold the session in memory, so it is closed
         // and the conditions re-checked before anything is captured.
-        self.quit_and_wait();
         let source = format!("{}.get_setup_status", self.descriptor.id);
+        let mut closed = false;
+        if let Err(error) = self.quit_and_wait(app, &mut closed) {
+            if closed {
+                self.relaunch_after_failure(app, &source);
+            }
+            return Err(error);
+        }
         // Every way back to waiting starts the launcher again: the user
         // cannot finish signing in with it closed.
         let keep_waiting = || {

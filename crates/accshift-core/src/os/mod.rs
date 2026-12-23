@@ -54,9 +54,16 @@ pub fn kill_processes(process_names: &[&str]) {
     common::kill_processes(process_names)
 }
 
-/// Kill `process_names`, wait up to `timeout_ms` for each to exit, then sleep
-/// `settle` so exit-time file flushes complete. No-op when nothing is running.
-pub fn quit_processes_and_wait(process_names: &[&str], timeout_ms: u32, settle: Duration) {
+pub use common::StuckProcess;
+
+/// Kill `process_names`, wait up to `timeout_ms` for them to exit, then sleep
+/// `settle` so exit-time file flushes complete. Returns what is still alive.
+/// No-op when nothing is running.
+pub fn quit_processes_and_wait(
+    process_names: &[&str],
+    timeout_ms: u32,
+    settle: Duration,
+) -> Vec<StuckProcess> {
     common::quit_processes_and_wait(process_names, timeout_ms, settle)
 }
 
