@@ -15,8 +15,13 @@ const HZ: f64 = 120.0;
 
 /// A booted shell left on the screen `name`, and its clock.
 fn shell_on(ctx: &Context, name: &str) -> (Shell, f64) {
+    shell_at(ctx, name, SIZE, "on")
+}
+
+/// `shell_on` in a window of `size`, with the `animations` setting.
+fn shell_at(ctx: &Context, name: &str, size: [f32; 2], animations: &str) -> (Shell, f64) {
     let onboarding = ["welcome", "tour", "deal"].contains(&name);
-    let mut patch = json!({ "animations": "on", "inactivityBlurSeconds": 0 });
+    let mut patch = json!({ "animations": animations, "inactivityBlurSeconds": 0 });
     match name {
         "afk" => patch["inactivityBlurSeconds"] = json!(1),
         "streamer" => patch["streamerMode"] = json!("auto"),
@@ -28,7 +33,7 @@ fn shell_on(ctx: &Context, name: &str) -> (Shell, f64) {
     }
     let mut shell = demo_shell(ctx, patch, name == "streamer", onboarding);
     let mut t = 1.0;
-    settle(&mut shell, ctx, SIZE, &mut t, |app| {
+    settle(&mut shell, ctx, size, &mut t, |app| {
         app.booted().is_some_and(|b| {
             b.accounts.settled()
                 && !b.accounts.avatars.busy()
@@ -55,7 +60,7 @@ fn shell_on(ctx: &Context, name: &str) -> (Shell, f64) {
     // Every one-shot animation ends.
     for _ in 0..80 {
         t += 0.25;
-        step_shell(&mut shell, ctx, SIZE, t, Vec::new());
+        step_shell(&mut shell, ctx, size, t, Vec::new());
     }
     (shell, t)
 }
@@ -145,4 +150,39 @@ fn covers_rest_while_the_window_is_out_of_sight() {
             assert!(rate <= 5.0, "{name}, {window:?}: {rate:.0} fps");
         }
     }
+}
+
+/// The low window has no clip to draw frames for: the refused deal still
+/// fades and closes on time.
+#[test]
+fn refused_deal_moves_on_without_anything_drawing() {
+    const LOW: [f32; 2] = [860.0, 440.0];
+    let ctx = Context::default();
+    let (mut shell, start) = shell_at(&ctx, "deal", LOW, "off");
+    let Screen::App(app) = &mut shell.screen else {
+        panic!("expected Screen::App");
+    };
+    let refuse = OnboardingEvent::Enough(None);
+    let effects = app.onboarding.apply(&app.jobs, refuse, start, "steam");
+    app.apply_effects(&ctx, effects);
+
+    let (mut t, mut fades, mut saves) = (start, None, None);
+    while saves.is_none() && t < start + 10.0 {
+        let out = step_shell(&mut shell, &ctx, LOW, t, Vec::new());
+        let Screen::App(app) = &shell.screen else {
+            panic!("expected Screen::App");
+        };
+        let view = app.onboarding.view.as_ref().unwrap();
+        if view.fading && fades.is_none() {
+            fades = Some(t - start);
+        }
+        if view.submitting || view.persist_error {
+            saves = Some(t - start);
+        }
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        t += delay.as_secs_f64().clamp(1.0 / HZ, 10.0);
+    }
+    let (fades, saves) = (fades.unwrap_or(f64::MAX), saves.unwrap_or(f64::MAX));
+    assert!((1.2..1.5).contains(&fades), "fades after {fades:.1} s");
+    assert!((2.0..2.3).contains(&saves), "saves after {saves:.1} s");
 }
