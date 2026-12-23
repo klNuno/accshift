@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   APPIMAGE_DLOPEN_LIBS,
   appImageFiles,
+  checkSha256,
   clearPackageDirs,
   currentPackages,
   debDepends,
@@ -165,6 +166,15 @@ function withTemp(name, bytes, run) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("a downloaded tool with other bytes stops the build", () => {
+  const abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  checkSha256(Buffer.from("abc"), abc, "AppRun");
+  assert.throws(
+    () => checkSha256(Buffer.from("abd"), abc, "AppRun"),
+    /^Error: AppRun has SHA-256 [0-9a-f]{64}, expected ba7816bf/,
+  );
+});
 
 test("setDebDepends rewrites Depends alone and keeps the payload bytes", () => {
   const payload = Buffer.from("data.tar.gz bytes \u0000\u0001 kept as is");

@@ -23,6 +23,7 @@ use super::platform::{
     context_menu_key, frame_interval, geometry, hwnd, is_shortcut_press, take_content_lost,
 };
 use super::present::{backdrop_op, Canvas, Faults};
+use super::window_ops::close_shell;
 use super::{Live, Runner, UserEvent};
 
 impl ApplicationHandler<UserEvent> for Runner {
@@ -290,9 +291,7 @@ impl ApplicationHandler<UserEvent> for Runner {
     /// normal close it already ran, and [`crate::Shell::close`] runs once.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(live) = &mut self.live {
-            let geometry = geometry(&live.window);
-            let window = &live.window;
-            live.shell.close(geometry, || window.set_visible(false));
+            close_shell(live);
         }
     }
 

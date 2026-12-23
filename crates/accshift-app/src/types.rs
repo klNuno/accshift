@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub use accshift_core::platforms::descriptor::library::DescriptorPreview;
 pub use accshift_core::platforms::descriptor::plan::DryRunPlan;
-pub use accshift_core::platforms::steam::accounts::{CopyableGame, SteamAccount};
+pub use accshift_core::platforms::steam::accounts::{CopyableGame, GameSettingsCopy, SteamAccount};
 pub use accshift_core::platforms::steam::bans::BanInfo;
 pub use accshift_core::platforms::steam::bulk_edit::{
     BulkEditFailure, BulkEditRequest, BulkEditResult, LaunchOptionEdit,

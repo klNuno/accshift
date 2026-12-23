@@ -345,7 +345,13 @@ export function resignPackage(file, updater, sign) {
   if (!existsSync(sig)) throw new Error(`no updater signature for ${file}`);
 }
 
-// --- AppImage: the libraries the app opens at run time
+// --- AppImage: a downloaded tool, and the libraries the app opens at run time
+
+/** Throws when `bytes` are not the ones `expected` (hex SHA-256) was taken from. */
+export function checkSha256(bytes, expected, name) {
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (actual !== expected) throw new Error(`${name} has SHA-256 ${actual}, expected ${expected}`);
+}
 
 /**
  * The libraries winit opens with dlopen (xkbcommon-dl, wayland-sys, x11-dl)

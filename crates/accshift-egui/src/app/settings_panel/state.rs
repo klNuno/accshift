@@ -54,6 +54,9 @@ pub struct SettingsPanel {
     pub telemetry_error: bool,
     pub(super) telemetry_job: Option<Pending<BackendResult<TelemetryUiState>>>,
     pub mode_b_busy: bool,
+    /// Where a failed mode B switch was going, until the state read after it
+    /// tells which toast it raises.
+    pub(super) mode_b_failed: Option<bool>,
     pub export_busy: bool,
     pub(super) calls: Vec<(Pending<BackendResult<Value>>, Followup)>,
     pub api_key: String,
@@ -235,6 +238,7 @@ impl SettingsPanel {
             telemetry_error: false,
             telemetry_job: None,
             mode_b_busy: false,
+            mode_b_failed: None,
             export_busy: false,
             calls: Vec::new(),
             api_key: String::new(),

@@ -9,18 +9,20 @@ Worker name did not.
 Open source so anyone can verify what happens to data sent by the app.
 
 Analytics are stored in [PostHog](https://posthog.com) EU Cloud. This Worker is
-the privacy layer in front of it: it stores nothing itself, strips the client IP
-before anything leaves Cloudflare, and holds the API key that makes deletion and
-export possible.
+the privacy layer in front of it: it has no storage of its own, strips the client
+IP before anything leaves Cloudflare, and holds the API key that makes deletion
+and export possible.
 
 ## What the Worker does
 
 - `POST /track` accepts Mode A or Mode B event batches and forwards them to
   PostHog; their identifier behavior is detailed below
 - `POST /consent` records one aggregate onboarding-choice event carrying no
-  installation identifier
+  installation identifier. The app calls it for the basic and enhanced choices
+  only
 - `POST /forget` deletes the PostHog person tied to an `install_id` and queues
-  deletion of their events (Mode B, GDPR art. 17)
+  deletion of their events (Mode B, GDPR art. 17). `deleted` in the answer says
+  whether there was a person to delete
 - `POST /export` returns the PostHog events tied to an `install_id`
   (Mode B, GDPR art. 20)
 
@@ -53,10 +55,14 @@ The app could POST to PostHog itself. It does not, for four reasons:
 
 ## Data handling
 
-- Raw IP addresses are never stored and never leave Cloudflare. They are
-  processed in memory to derive `country` and, for Mode A events, a daily HMAC
-  of the IP address and User-Agent; Cloudflare also uses the IP as a 60-second
-  rate-limit key. The only address PostHog could observe is this Worker's, and
+- This Worker never writes a raw IP address anywhere, and none leaves
+  Cloudflare. Addresses are processed in memory to derive `country` and, for
+  Mode A events, a daily HMAC of the IP address and User-Agent; Cloudflare also
+  uses the IP as a 60-second rate-limit key. Workers Logs keep the error lines
+  the code prints, with UUIDs masked in what PostHog answers. The invocation
+  logs, which hold the headers of every request and so `cf-connecting-ip`, are
+  off in `wrangler.toml` (`invocation_logs = false`), and a test keeps them off.
+  The only address PostHog could observe is this Worker's, and
   every forwarded event overwrites `$ip` with `0.0.0.0` and carries
   `$geoip_disable`, so no address is recorded and no location is inferred.
 
@@ -67,14 +73,21 @@ The app could POST to PostHog itself. It does not, for four reasons:
 
 - Mode A keeps a random UUID locally and creates no PostHog person profile
   (`$process_person_profile: false`). Usage events use a hash that rotates
-  daily and are therefore unlinkable across days. The single exception is the
+  daily, so no identifier links them across days. The single exception is the
   `ping` event, which uses a stable purpose-bound HMAC of the local UUID,
   because unique-installation counts are impossible with an identifier that
   changes every night.
+
+  A ping leaves in the same batch as the usage events of its launch, so it is
+  stripped of what they would have in common: it is dated to the UTC day,
+  carries no `os_version` and no `locale`, and gets a random event id instead of
+  the time-ordered one PostHog would mint. It keeps the country, the OS, the
+  architecture (one per OS in the released builds) and the app version. See
+  "Limits" for what this does not cover.
 - Mode B uses the `install_id` as the PostHog distinct id. That is what makes
   retention metrics, cohorts and per-installation deletion possible, and it is
   why it is a separate opt-in.
-- Country is stored as an event property.
+- Country is stored as an event property, and in Mode B on the person too.
 - Every property is validated in `buildBatch` before it is forwarded, and any
   property not written there cannot reach PostHog at all. Codes must match
   `[a-z0-9_]{1,40}`, platform ids `[a-z0-9_-]{1,32}`, versions
@@ -85,9 +98,10 @@ The app could POST to PostHog itself. It does not, for four reasons:
   machine, when it parses and sits within 24 hours of the Worker's clock.
   Otherwise they fall back to arrival time. A batch covers up to five minutes,
   so stamping it all at arrival used to flatten that window onto one point and
-  lose the ordering inside it.
-- Onboarding choices store no identifier at all. Even a refusal is recorded
-  against a single shared aggregate id, never one tied to an installation.
+  lose the ordering inside it. The Mode A `ping` is the exception, see above.
+- Onboarding choices store no identifier at all: they land on a single shared
+  aggregate id, never one tied to an installation. The app does not send a
+  refusal. The endpoint still accepts one, because older versions sent it.
 - Anti-abuse rate limiting masks IPs (/24 v4, /48 v6) in alert emails.
 - Cloudflare processes telemetry in transit. PostHog Inc. stores it, in the EU
   region. Resend receives operational alert emails only, including a masked IP
@@ -187,10 +201,11 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... npx wrangler deploy
 A successful run prints `Deployed accshift-telemetry triggers` followed by the
 custom domain, which is the line proving the zone permission resolved.
 
-Deploying by hand stays available for a fork or an emergency:
+Deploying by hand stays available for a fork or an emergency (`run` matters:
+`pnpm deploy` alone is a pnpm command of its own):
 
 ```bash
-pnpm deploy
+pnpm run deploy
 ```
 
 Whichever route it takes, verify the deploy landed rather than trusting a green
@@ -216,7 +231,16 @@ rather than the production one, since `wrangler dev` writes real events.
   "already gone", and the public privacy documentation says so.
 - That job only sweeps events captured **before** the request. The app closes
   its queue before calling `/forget`, so the residual window is a batch already
-  on the wire, but it is not zero. A second `/forget` clears any residue.
+  on the wire, but it is not zero.
+- `/forget` finds the events through the PostHog person. Right after a first
+  batch the person may not exist yet: the answer is then `deleted: false` with
+  `reason: "not_found"`, and nothing was deleted. The same call made later finds
+  the person and clears it.
+- Mode A is hard to link across days, not impossible. PostHog dates the arrival
+  of every event on its side, and this Worker has no say in that. Someone with
+  access to the project can still compare the arrival of a ping with the usage
+  events received at the same moment, and the fewer installations share a
+  country, an OS and a version, the better the guess.
 - `/export` covers Mode B only. Mode A events carry no `install_id` and cannot
   be attributed to an installation, which is the entire point of that mode.
 - `/export` is capped at 10000 events per installation.
@@ -232,10 +256,10 @@ rather than the production one, since `wrangler dev` writes real events.
   the PostHog project billing limit.
 - A 200 from PostHog's ingestion endpoint means the batch was accepted, not
   that every event in it was valid. Ingestion errors are not visible here.
-- A `/track` batch is rejected with 502 when PostHog is unreachable. The client
-  drops its in-memory buffer on error and does not retry, so those events are
-  lost rather than queued. This is deliberate: nothing about telemetry is worth
-  persisting to a user's disk.
+- A `/track` batch is rejected with 502 when PostHog is unreachable. The app
+  keeps up to 200 events in memory and retries, waiting longer after each
+  failure, up to an hour. What is still unsent when it closes is lost. This is
+  deliberate: nothing about telemetry is worth persisting to a user's disk.
 
 ## Licence
 
