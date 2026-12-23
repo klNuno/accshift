@@ -244,7 +244,7 @@ fn wave_clock(ctx: &Context, id: Id, active: bool, delay: f64) -> Option<f64> {
     });
     let t = now - start?;
     if t >= delay {
-        ctx.request_repaint();
+        anim::request_slow_frame(ctx);
         Some(t)
     } else {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - t));

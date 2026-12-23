@@ -102,6 +102,7 @@ trait Maintenance {
     type Lock;
     /// The cross-process write lock, or `None` (logged) on a timeout.
     fn lock(&mut self, step: &str) -> Option<Self::Lock>;
+    fn settle_interrupted(&mut self);
     fn upgrade(&mut self, platform_id: &str);
     fn report_upgrade(&mut self);
     fn purge_backups(&mut self);
@@ -113,6 +114,10 @@ trait Maintenance {
 /// A lock that times out skips its own step only: the steps are
 /// independent and each one takes the lock again.
 fn run_maintenance<M: Maintenance>(maintenance: &mut M, platform_ids: &[&str]) {
+    // First: it puts back a session the last run left in pieces.
+    if let Some(_operation) = maintenance.lock("interrupted operations") {
+        maintenance.settle_interrupted();
+    }
     for platform_id in platform_ids {
         let Some(_operation) = maintenance.lock("snapshot upgrade") else {
             continue;
@@ -154,6 +159,20 @@ impl Maintenance for SystemMaintenance {
                 );
                 None
             }
+        }
+    }
+
+    fn settle_interrupted(&mut self) {
+        let failures =
+            accshift_core::platforms::descriptor::settle_interrupted_operations(&self.ctx);
+        if !failures.is_empty() {
+            let _ = logging::append_app_log(
+                &self.ctx,
+                "warn",
+                "backend.interrupted-operations",
+                "Could not settle an interrupted operation",
+                Some(&failures.join("; ")),
+            );
         }
     }
 
@@ -325,6 +344,10 @@ mod tests {
             Some(())
         }
 
+        fn settle_interrupted(&mut self) {
+            self.steps.push("interrupted".into());
+        }
+
         fn upgrade(&mut self, platform_id: &str) {
             self.steps.push(format!("upgrade {platform_id}"));
         }
@@ -353,7 +376,7 @@ mod tests {
     #[test]
     fn a_busy_lock_skips_only_its_own_maintenance_step() {
         let mut recorder = Recorder {
-            busy: vec![0, 3],
+            busy: vec![1, 4],
             locks: 0,
             steps: Vec::new(),
         };
@@ -361,6 +384,7 @@ mod tests {
         assert_eq!(
             recorder.steps,
             [
+                "interrupted",
                 "skipped snapshot upgrade",
                 "upgrade epic",
                 "report",

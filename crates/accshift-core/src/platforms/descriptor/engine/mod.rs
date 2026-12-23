@@ -10,18 +10,18 @@
 //! template and checks it against the descriptor's roots. There is no other
 //! way to obtain one, so a step added later cannot skip the sandbox.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::config::{self, AppConfig};
-use crate::error::PlatformError;
+use crate::error::{PlatformError, PlatformErrorKind};
 use crate::platforms::setup_jobs::{SetupJobs, DEFAULT_SETUP_TTL_MS};
 use crate::platforms::{
     log_platform_error, log_platform_info, make_setup_status, now_unix_ms, redact_id,
@@ -47,6 +47,7 @@ mod dry_run;
 mod executable;
 mod fs_probe;
 mod identity;
+mod journal;
 mod operations;
 mod reads;
 mod restore;
@@ -57,6 +58,7 @@ mod state_item;
 #[allow(unused_imports)]
 use self::fs_probe::*;
 #[allow(unused_imports)]
+use self::journal::*;
 use self::restore::*;
 
 /// Where a descriptor came from. Shipped descriptors are read-only; a user
@@ -102,6 +104,8 @@ struct SetupJob {
     known_account_ids: HashSet<String>,
     /// When the flow began, for the conditions that hold only after a delay.
     started_at: u64,
+    /// The user signed in, and the launcher has yet to close.
+    closing: bool,
 }
 
 pub struct DescriptorService {
@@ -125,7 +129,20 @@ struct TestProbes {
     launches: std::sync::atomic::AtomicUsize,
     runtimes: std::sync::atomic::AtomicUsize,
     log_reads: std::sync::atomic::AtomicUsize,
+    /// Processes that refuse to close, as [`crate::os::quit_processes_and_wait`]
+    /// reports them.
+    stuck: std::sync::Mutex<Vec<String>>,
+    /// The one process that runs, `None` to look at the machine.
+    open: std::sync::Mutex<Option<String>>,
+    /// Panics before this step of a restore, which stops it with nothing
+    /// cleaned up, as a power cut would.
+    power_cut_at: std::sync::Mutex<Option<usize>>,
+    /// Runs before each step of a restore.
+    at_restore_step: std::sync::Mutex<Option<StepHook>>,
 }
+
+#[cfg(test)]
+type StepHook = Box<dyn Fn(usize) + Send>;
 
 #[cfg(test)]
 fn probe(counter: &std::sync::atomic::AtomicUsize) {
@@ -295,6 +312,26 @@ fn generate_account_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
+/// True for an id [`generate_account_id`] could have made.
+fn is_minted_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Holds the decrypted copy [`DescriptorService::captured_identity`] reads,
+/// beside the account folders. No account id can start with a dot.
+const IDENTITY_SCRATCH_DIR: &str = ".accshift-identity-tmp";
+
+/// Whether the platform is tracked through the config while its launcher can
+/// also say who is signed in: the live session may then belong to an account
+/// nobody recorded.
+fn reads_untracked_sessions(profile: &OsProfile) -> bool {
+    profile.identity.current == CurrentSource::Config
+        && !matches!(profile.identity.source, IdentitySource::Synthetic)
+}
+
 /// How far back from an id a log line is searched for the word that says the
 /// id belongs to an account, rather than being any other identifier on the line.
 const NEAR_WORD_WINDOW: usize = 10;
@@ -381,6 +418,27 @@ fn locate_binary(base: &Path, executable: &Executable) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// What stands around the process names when a launcher could not be closed.
+const STILL_RUNNING: &str = " is still running and could not be closed (";
+const STILL_RUNNING_END: &str = "). Close it, then try again.";
+
+/// The launcher and the processes named by the error of an operation that
+/// stopped because the launcher stayed open, `None` for any other error.
+pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
+    message
+        .strip_suffix(STILL_RUNNING_END)?
+        .split_once(STILL_RUNNING)
+}
+
+/// The engine works on plain messages; the one a caller can act on is typed.
+fn typed_error(message: String) -> PlatformError {
+    if launcher_still_running(&message).is_some() {
+        PlatformError::new(PlatformErrorKind::ClientRunning, message)
+    } else {
+        message.into()
+    }
+}
+
 /// What a condition is allowed to know beyond the machine itself.
 #[derive(Clone, Copy, Default)]
 struct ConditionInput<'a> {
@@ -433,7 +491,7 @@ impl PlatformService for DescriptorService {
         account_id: &str,
         _params: Value,
     ) -> Result<(), PlatformError> {
-        self.switch(&app, account_id).map_err(Into::into)
+        self.switch(&app, account_id).map_err(typed_error)
     }
 
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {
@@ -441,11 +499,11 @@ impl PlatformService for DescriptorService {
     }
 
     fn begin_setup(&self, app: AppCtx, _params: Value) -> Result<SetupStatus, PlatformError> {
-        self.begin(&app).map_err(Into::into)
+        self.begin(&app).map_err(typed_error)
     }
 
     fn get_setup_status(&self, app: AppCtx, setup_id: &str) -> Result<SetupStatus, PlatformError> {
-        self.setup_status(&app, setup_id).map_err(Into::into)
+        self.setup_status(&app, setup_id).map_err(typed_error)
     }
 
     fn cancel_setup(&self, _app: AppCtx, setup_id: &str) -> Result<(), PlatformError> {

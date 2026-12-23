@@ -381,6 +381,12 @@ fn request_frame_at(ctx: &Context, now: f64, at: f64) {
     }
 }
 
+/// The next frame of a slow decoration that runs for long (a cover's wave):
+/// 30 frames a second at most, whatever the screen's refresh rate.
+pub fn request_slow_frame(ctx: &Context) {
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 30.0));
+}
+
 // ---------------------------------------------------------------- transitions
 
 /// `transition: <property> <duration> <timing> <delay>`, durations in seconds.

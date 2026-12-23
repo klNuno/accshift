@@ -14,7 +14,7 @@
 //! sessions, the Riot profile cache, the CS2 bridge rows) lives behind a
 //! mutex inside the adapter.
 
-use super::generic::GenericConfig;
+use super::generic::{self, GenericConfig};
 use super::riot::{self, RiotProfile, RiotProfileCache, RiotSessions};
 use super::roblox::{self, RobloxSessions};
 use super::session_marks::{self, SessionMarks, SessionState};
@@ -998,7 +998,7 @@ impl PlatformAdapter {
             AdapterKind::Steam => steam::switch_error_toast(message),
             AdapterKind::Roblox => roblox::switch_error_toast(message),
             AdapterKind::Riot => riot::switch_error_toast(message),
-            _ => None,
+            AdapterKind::Generic(_) => generic::still_running_toast(message),
         }
     }
 
@@ -1015,6 +1015,7 @@ impl PlatformAdapter {
     pub fn add_error_toast(&self, message: &str) -> Option<Text> {
         match self.kind {
             AdapterKind::Riot => riot::add_error_toast(message),
+            AdapterKind::Generic(_) => generic::still_running_toast(message),
             _ => None,
         }
     }
