@@ -376,10 +376,15 @@ impl AppDialogs {
             MenuCommand::RobloxReconnect(id) => {
                 effects.push(AppEffect::RobloxReconnect(id.clone()))
             }
-            MenuCommand::RiotReconnect(request) | MenuCommand::Confirm(request) => {
-                if matches!(command, MenuCommand::RiotReconnect(_)) {
+            MenuCommand::RiotReconnect {
+                confirm: request, ..
+            }
+            | MenuCommand::Confirm(request) => {
+                if let MenuCommand::RiotReconnect { profile_id, .. } = command {
                     effects.push(AppEffect::RunPlatformTask(
-                        crate::menu::PlatformTask::RiotOpenClient,
+                        crate::menu::PlatformTask::RiotOpenClient {
+                            profile_id: profile_id.clone(),
+                        },
                     ));
                 }
                 self.open_confirm(

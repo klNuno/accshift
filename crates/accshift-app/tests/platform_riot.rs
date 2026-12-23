@@ -269,6 +269,33 @@ fn a_capture_of_a_signed_out_client_asks_to_sign_in_first() {
 }
 
 #[test]
+fn opening_the_client_to_sign_in_refuses_like_a_switch() {
+    let backend = support::scripted("dev");
+    let adapter = PlatformAdapter::shipped("riot").unwrap();
+    let task = PlatformTask::RiotOpenClient {
+        profile_id: "riot-2".to_string(),
+    };
+    for (error, toast) in [
+        (
+            "League of Legends is in champion select: finish or leave champion select before reconnecting a Riot account.",
+            Text::key("riot.leagueInChampSelect"),
+        ),
+        (
+            "League of Legends is in an active match (InProgress): finish or leave the match before reconnecting a Riot account.",
+            Text::key("riot.leagueGameActive"),
+        ),
+        (
+            "Close Riot game processes before reconnecting a Riot account: VALORANT-Win64-Shipping.exe",
+            Text::raw("Close Riot game processes before reconnecting a Riot account: VALORANT-Win64-Shipping.exe"),
+        ),
+    ] {
+        backend.push("riot_open_client", Err(error));
+        let outcome = adapter.run_task(&task, &backend, &settings());
+        assert_eq!(outcome.effects, vec![TaskEffect::Toast(toast)], "{error}");
+    }
+}
+
+#[test]
 fn an_unconfirmed_account_toasts_its_own_text_and_does_not_reload() {
     let backend = support::scripted("dev");
     let adapter = PlatformAdapter::shipped("riot").unwrap();

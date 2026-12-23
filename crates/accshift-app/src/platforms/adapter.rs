@@ -500,15 +500,18 @@ impl PlatformAdapter {
                 if state.riot_sessions.is_expired(id)
                     || state.session_marks.state(id) == Some(SessionState::Expired) =>
             {
-                MenuCommand::RiotReconnect(prompt(
-                    "session.reconnectRiot",
-                    "session.verifyAndSave",
-                    PlatformTask::RiotCapture {
-                        profile_id: id.clone(),
-                        display_name: account.display_name.clone(),
-                        verified_only: true,
-                    },
-                ))
+                MenuCommand::RiotReconnect {
+                    profile_id: id.clone(),
+                    confirm: prompt(
+                        "session.reconnectRiot",
+                        "session.verifyAndSave",
+                        PlatformTask::RiotCapture {
+                            profile_id: id.clone(),
+                            display_name: account.display_name.clone(),
+                            verified_only: true,
+                        },
+                    ),
+                }
             }
             AdapterKind::Steam => {
                 let message = match state.session_marks.state(id)? {
@@ -674,7 +677,18 @@ impl PlatformAdapter {
                 )));
                 Ok(())
             }
-            PlatformTask::RiotOpenClient => backend.riot_open_client(),
+            PlatformTask::RiotOpenClient { profile_id } => {
+                if let Err(error) = backend.riot_open_client(profile_id) {
+                    // It closes the client like a switch, and is refused like one.
+                    let Some(toast) = riot::switch_error_toast(&error.message) else {
+                        return Err(error);
+                    };
+                    outcome.push(TaskEffect::Toast(toast));
+                    return Ok(());
+                }
+                outcome.push(TaskEffect::RefreshAccounts);
+                Ok(())
+            }
             PlatformTask::RiotCapture {
                 profile_id,
                 display_name,

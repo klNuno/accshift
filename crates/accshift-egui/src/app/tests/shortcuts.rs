@@ -554,6 +554,23 @@ fn pending_switch_blocks_a_second_account_on_another_tab() {
 }
 
 #[test]
+fn opening_riot_to_sign_in_again_holds_the_other_switches() {
+    // It closes the client and changes the profile in place, like a switch.
+    use accshift_app::{actions::AppEffect, menu::PlatformTask};
+    let ctx = Context::default();
+    let (mut app, _mock) = app_with(&ctx, bound(json!({})), "");
+    settle(&mut app, &ctx);
+    app.apply_one(&ctx, Action::TabChange("riot".into()));
+    settle(&mut app, &ctx);
+    let open = PlatformTask::RiotOpenClient {
+        profile_id: "riot-2".into(),
+    };
+    app.apply_effects(&ctx, vec![AppEffect::RunPlatformTask(open)]);
+    assert!(app.menu_switch.is_some(), "another switch could start");
+    assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+}
+
+#[test]
 fn persona_shortcut_refuses_a_busy_menu_switch() {
     check_busy_persona_shortcut(false, true);
     check_busy_persona_shortcut(true, true);

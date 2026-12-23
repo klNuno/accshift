@@ -180,7 +180,9 @@ impl AppModel {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
             | PlatformTask::SteamRunGame { .. } => Some("Steam"),
-            PlatformTask::RiotRunGame { .. } => Some("Riot Games"),
+            PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => {
+                Some("Riot Games")
+            }
             _ => None,
         };
         if platform.is_some()

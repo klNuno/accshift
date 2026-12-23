@@ -36,8 +36,12 @@ pub enum MenuCommand {
     Copy { value: String, label: Text },
     /// Ask for confirmation; on confirm, run the task as a safe action.
     Confirm(Box<ConfirmRequest>),
-    /// Open Riot Client and wait for the user to finish signing in.
-    RiotReconnect(Box<ConfirmRequest>),
+    /// Open Riot Client on its login screen for the profile, and wait for the
+    /// user to finish signing in.
+    RiotReconnect {
+        profile_id: String,
+        confirm: Box<ConfirmRequest>,
+    },
     /// Quick Login restricted to an existing account.
     RobloxReconnect(String),
     /// Open the input dialog (rename).
@@ -114,13 +118,9 @@ pub enum PlatformTask {
         remember: Option<DefaultGame>,
     },
     /// Forget the account's default game.
-    SteamClearDefaultGame {
-        steam_id: String,
-    },
+    SteamClearDefaultGame { steam_id: String },
     /// Open the account's userdata folder.
-    SteamOpenUserdata {
-        steam_id: String,
-    },
+    SteamOpenUserdata { steam_id: String },
     /// Clear the integrated browser cache, then its toast.
     SteamClearBrowserCache,
     /// Copy game settings between accounts, then its toast.
@@ -130,7 +130,9 @@ pub enum PlatformTask {
         app_id: String,
         game_name: String,
     },
-    RiotOpenClient,
+    /// Open the client to sign in to the profile, then a reload: another
+    /// account in place is saved first and the profile becomes current.
+    RiotOpenClient { profile_id: String },
     /// Capture the Riot session, its toast and a reload.
     RiotCapture {
         profile_id: String,

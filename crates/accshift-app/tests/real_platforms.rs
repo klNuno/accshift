@@ -605,6 +605,18 @@ fn riot_and_roblox_check_their_arguments_first() {
             .message,
         "Riot profile not found"
     );
+    // Opening the client to sign in names its profile before the client is
+    // looked for.
+    assert_eq!(
+        real.riot_open_client(" padded").unwrap_err().message,
+        "Invalid Riot profile id"
+    );
+    assert_eq!(
+        real.riot_open_client("unknown-profile")
+            .unwrap_err()
+            .message,
+        "Riot profile not found"
+    );
     // The game launch checks its id, its product and the profile before it
     // looks at the install or a process.
     assert_eq!(

@@ -839,11 +839,6 @@ pub fn cancel_profile_setup(app_handle: AppCtx, profile_id: String) -> Result<()
     Ok(())
 }
 
-/// Start the client without restoring, clearing or backing up another account.
-pub fn open_client_for_reconnect(app: AppCtx) -> Result<(), String> {
-    launch_riot_client(&resolve_riot_client_path(&app)?)
-}
-
 /// Unlike a first manual capture, reconnect must prove ownership even for
 /// the current profile. A display name or an unclaimed profile is not proof.
 pub(super) fn verified_reconnect<'a>(

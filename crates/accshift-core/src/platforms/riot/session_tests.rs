@@ -1334,3 +1334,174 @@ fn a_manual_capture_needs_a_readable_account_for_a_profile_that_has_one() {
     assert!(capture.fx.snapshot(CaptureFixture::ID).contains("token-t1"));
     assert!(!capture.marked());
 }
+
+// -- Opening the client to sign in to an expired profile ----------------
+
+const EXPIRED: &str = "riot-profile-expired";
+const SIGNED_IN: &str = "riot-profile-signed-in";
+
+/// The expired profile and the signed-in one, whose live session (`token-t1`)
+/// is newer than its saved copy (`token-t0`).
+fn reconnect_fixture(tag: &str, current: &str) -> SwitchFixture {
+    let fx = SwitchFixture::new(tag, SIGNED_IN);
+    let cfg = config_with(
+        vec![
+            profile(EXPIRED, "ready", "puuid-expired"),
+            profile(SIGNED_IN, "ready", "puuid-signed-in"),
+        ],
+        current,
+    );
+    config::save_config(&fx.ctx, &cfg).unwrap();
+    fx
+}
+
+/// Runs `open_login_for_profile` for the expired profile. Returns its result
+/// and what it did to the client.
+fn open_login(
+    fx: &SwitchFixture,
+    signed_in: Option<RiotDetectedIdentity>,
+    guard: Result<(), String>,
+    quit: Result<(), CloseError>,
+) -> (Result<(), String>, Vec<String>) {
+    let events = std::cell::RefCell::new(Vec::new());
+    let note = |event: String| events.borrow_mut().push(event);
+    let result = open_login_for_profile(
+        &fx.ctx,
+        EXPIRED,
+        Some(&fx.install),
+        signed_in.as_ref(),
+        &|| {
+            note("guard".into());
+            guard.clone()
+        },
+        &SwitchIo {
+            launch: &|product| {
+                note(format!("launch {product}"));
+                Ok(())
+            },
+            quit: &|| {
+                note("quit".into());
+                quit.clone()
+            },
+            identity: &|| None,
+            wait: Duration::ZERO,
+            poll: Duration::ZERO,
+        },
+    );
+    (result, events.into_inner())
+}
+
+#[test]
+fn opening_the_login_of_another_profile_saves_the_signed_in_account_first() {
+    // The client is closed, or it names the account signed in.
+    for (tag, signed_in, current) in [
+        ("login-closed", None, SIGNED_IN),
+        ("login-named", Some(live("puuid-signed-in")), SIGNED_IN),
+        ("login-by-hand", Some(live("puuid-signed-in")), EXPIRED),
+    ] {
+        let fx = reconnect_fixture(tag, current);
+        let (result, events) = open_login(&fx, signed_in, Ok(()), Ok(()));
+
+        assert_eq!(result, Ok(()), "{tag}");
+        assert!(
+            fx.snapshot(SIGNED_IN).contains("token-t1"),
+            "{tag}: the signed-in account kept an old copy: {}",
+            fx.snapshot(SIGNED_IN)
+        );
+        assert_eq!(events, ["guard", "quit", "launch riot-client"], "{tag}");
+        assert_eq!(
+            riot_settings_file_ready(Some(&fx.install)),
+            Ok(false),
+            "{tag}: the client would open on the previous account"
+        );
+        let cfg = config::load_config(&fx.ctx);
+        assert_eq!(cfg.riot.current_profile_id, EXPIRED, "{tag}");
+        let state = |id: &str| find_profile(&cfg, id).unwrap().snapshot_state.clone();
+        assert_eq!(
+            (state(EXPIRED), state(SIGNED_IN)),
+            ("ready".into(), "ready".into())
+        );
+        assert!(find_profile(&cfg, SIGNED_IN)
+            .unwrap()
+            .last_captured_at
+            .is_some());
+        assert_eq!(find_profile(&cfg, EXPIRED).unwrap().last_captured_at, None);
+    }
+}
+
+#[test]
+fn a_login_that_could_not_open_leaves_the_signed_in_account_in_place() {
+    let refusal = league_phase_guard_error(Some("ChampSelect"), "closing Riot Client").unwrap_err();
+    for (tag, guard, quit, break_backup, expected) in [
+        (
+            "login-in-game",
+            Err(refusal.clone()),
+            Ok(()),
+            false,
+            vec!["guard"],
+        ),
+        (
+            "login-refused",
+            Ok(()),
+            Err(CloseError::Refused(refusal.clone())),
+            false,
+            vec!["guard", "quit"],
+        ),
+        (
+            "login-not-closed",
+            Ok(()),
+            Err(CloseError::AfterClose("still running".into())),
+            false,
+            vec!["guard", "quit", "launch riot-client"],
+        ),
+        (
+            "login-not-saved",
+            Ok(()),
+            Ok(()),
+            true,
+            vec!["guard", "quit", "launch riot-client"],
+        ),
+    ] {
+        let fx = reconnect_fixture(tag, SIGNED_IN);
+        if break_backup {
+            // A file where the backup expects a directory.
+            let sessions = RIOT_SNAPSHOT_ITEMS
+                .iter()
+                .find(|item| item.snapshot_name == "Sessions")
+                .and_then(|item| live_path_for(item, Some(&fx.install)).unwrap())
+                .unwrap();
+            fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+            fs::write(sessions, b"not a directory").unwrap();
+        }
+        let (result, events) = open_login(&fx, Some(live("puuid-signed-in")), guard, quit);
+
+        assert!(result.is_err(), "{tag}");
+        assert_eq!(events, expected, "{tag}");
+        assert!(fx.live().contains("token-t1"), "{tag}: {}", fx.live());
+        assert!(fx.snapshot(SIGNED_IN).contains("token-t0"), "{tag}");
+        assert_eq!(
+            config::load_config(&fx.ctx).riot.current_profile_id,
+            SIGNED_IN,
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn opening_the_login_of_the_profile_in_place_only_starts_the_client() {
+    // Current with nobody named, or already signed in to by hand.
+    for (tag, signed_in, current) in [
+        ("login-current", None, EXPIRED),
+        ("login-already", Some(live("puuid-expired")), SIGNED_IN),
+    ] {
+        let fx = reconnect_fixture(tag, current);
+        let (result, events) = open_login(&fx, signed_in, Err("in a game".into()), Ok(()));
+        assert_eq!(result, Ok(()), "{tag}");
+        assert_eq!(events, ["launch riot-client"], "{tag}");
+        assert!(fx.live().contains("token-t1"), "{tag}");
+        assert_eq!(
+            config::load_config(&fx.ctx).riot.current_profile_id,
+            current
+        );
+    }
+}

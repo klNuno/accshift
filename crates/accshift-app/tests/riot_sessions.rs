@@ -195,13 +195,14 @@ fn reconnect_targets_only_the_expired_profile() {
         current_folder_id: Some(&folder.id),
     };
     let open = dialogs.activate(&AppMenuCommand::Platform(command.clone()), &mut ctx);
-    assert_eq!(
-        open,
-        vec![AppEffect::RunPlatformTask(PlatformTask::RiotOpenClient)]
-    );
-    let launched = adapter.run_task(&PlatformTask::RiotOpenClient, backend.as_ref(), &settings);
-    assert!(launched.effects.is_empty());
-    assert_eq!(backend.calls("riot_open_client").len(), 1);
+    let open_client = PlatformTask::RiotOpenClient {
+        profile_id: EXPIRED.into(),
+    };
+    assert_eq!(open, vec![AppEffect::RunPlatformTask(open_client.clone())]);
+    let launched = adapter.run_task(&open_client, backend.as_ref(), &settings);
+    // The profile is current now: the list says so.
+    assert_eq!(launched.effects, vec![TaskEffect::RefreshAccounts]);
+    assert_eq!(backend.calls("riot_open_client"), [EXPIRED]);
     assert!(backend.calls("riot_reconnect_profile").is_empty());
     let confirmed = dialogs.confirm_current(&mut ctx);
     let [AppEffect::RunPlatformTask(task)] = confirmed.as_slice() else {
