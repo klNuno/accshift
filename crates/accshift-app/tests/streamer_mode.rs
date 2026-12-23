@@ -227,6 +227,64 @@ fn the_reopening_cover_goes_with_the_answer_or_the_delay() {
 }
 
 #[test]
+fn a_window_about_to_hide_is_covered_until_it_comes_back() {
+    let mut rig = Rig::new();
+    rig.controller.start(&rig.jobs, rig.at(0));
+    rig.tick(0, false);
+    assert!(!rig.controller.checking());
+    let now = rig.at(100);
+    assert!(
+        rig.controller.cover_to_hide(now),
+        "LEAVES_CLEAR: the grid stays in the window"
+    );
+    // The frame the window leaves with.
+    rig.controller.tick(&rig.jobs, now, false);
+    assert!(rig.controller.checking());
+    // Away for longer than the cover alone lasts, then back.
+    rig.controller.tick(&rig.jobs, rig.at(300), true);
+    rig.controller.tick(&rig.jobs, rig.at(5_000), true);
+    assert!(rig.controller.checking(), "a frame drawn while away");
+    rig.controller.tick(&rig.jobs, rig.at(6_000), false);
+    assert!(rig.controller.checking(), "no gap before the detection");
+    rig.tick(6_010, false);
+    assert!(!rig.controller.checking());
+
+    // Back at once, before any hidden frame: the cover ends with a check.
+    let now = rig.at(6_100);
+    assert!(rig.controller.cover_to_hide(now));
+    rig.controller.tick(&rig.jobs, now, false);
+    assert_eq!(rig.controller.next_deadline(), Some(now + REOPEN_COVER_MAX));
+    let detections = rig.detections();
+    rig.controller
+        .tick(&rig.jobs, now + REOPEN_COVER_MAX, false);
+    assert!(rig.controller.checking());
+    rig.tick(6_600, false);
+    assert_eq!(rig.detections(), detections + 1);
+    assert!(!rig.controller.checking());
+}
+
+#[test]
+fn nothing_covers_a_leaving_window_with_streamer_mode_off_dismissed_or_on_screen() {
+    let mut rig = Rig::new();
+    let off = sanitize_settings(&json!({"streamerMode": "off"}), &StoreContext::shipped());
+    rig.controller.sync_settings(&off);
+    rig.controller.start(&rig.jobs, rig.at(0));
+    assert!(!rig.controller.cover_to_hide(rig.at(100)));
+    rig.controller.tick(&rig.jobs, rig.at(100), false);
+    assert!(!rig.controller.checking());
+
+    let mut rig = Rig::new();
+    rig.answer(true);
+    rig.controller.start(&rig.jobs, rig.at(0));
+    rig.tick(0, false);
+    // The overlay already covers the window.
+    assert!(rig.controller.active());
+    assert!(!rig.controller.cover_to_hide(rig.at(100)));
+    rig.controller.dismiss();
+    assert!(!rig.controller.cover_to_hide(rig.at(200)));
+}
+
+#[test]
 fn no_reopening_cover_with_streamer_mode_off_or_dismissed() {
     let mut rig = Rig::new();
     rig.answer(true);

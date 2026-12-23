@@ -22,7 +22,8 @@ impl AppModel {
         if !b.streamer.is_running() {
             b.streamer.start(&self.jobs, now);
         }
-        // Hidden: minimized, or closed to the tray.
+        // Hidden: minimized, or closed to the tray. Wayland tells neither: a
+        // window that comes back there waits for the next interval.
         let hidden = ctx.input(|i| {
             let vp = i.viewport();
             vp.minimized == Some(true) || vp.occluded == Some(true)

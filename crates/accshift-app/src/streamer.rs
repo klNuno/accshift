@@ -40,6 +40,9 @@ pub struct StreamerModeController {
     /// The window just showed again: covered until its detection answers, or
     /// until this passes.
     cover_until: Option<Instant>,
+    /// The window is about to hide: covered until it is gone, or until this
+    /// passes when it stayed or came back unseen.
+    leaving: Option<Instant>,
 }
 
 impl StreamerModeController {
@@ -70,8 +73,22 @@ impl StreamerModeController {
 
     /// The window shows again and its detection has not answered: what
     /// started while it was hidden is not known yet, so the shell is covered.
+    /// Also covered on its way out ([`Self::cover_to_hide`]) and while away:
+    /// some systems keep the frames a minimized window draws.
     pub fn checking(&self) -> bool {
-        self.cover_until.is_some() && !self.active()
+        let away = self.was_hidden && self.enabled && !self.dismissed_this_session;
+        (away || self.cover_until.is_some() || self.leaving.is_some()) && !self.active()
+    }
+
+    /// The window is about to hide. True when a covered frame must show
+    /// first: the system shows the last one again when the window comes back,
+    /// before the app draws.
+    pub fn cover_to_hide(&mut self, now: Instant) -> bool {
+        if !self.enabled || self.active() || self.dismissed_this_session {
+            return false;
+        }
+        self.leaving = Some(now + REOPEN_COVER_MAX);
+        true
     }
 
     /// The interval is running.
@@ -86,7 +103,10 @@ impl StreamerModeController {
 
     /// When [`Self::tick`] next has work.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.next_tick.into_iter().chain(self.cover_until).min()
+        [self.next_tick, self.cover_until, self.leaving]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Starts a detection, unless one is in flight. With the setting off,
@@ -141,7 +161,11 @@ impl StreamerModeController {
     /// once when it shows again. True when `active` changed.
     pub fn tick(&mut self, jobs: &Jobs, now: Instant, hidden: bool) -> bool {
         let before = self.active();
-        let reopened = std::mem::replace(&mut self.was_hidden, hidden) && !hidden;
+        let mut reopened = std::mem::replace(&mut self.was_hidden, hidden) && !hidden;
+        if !self.enabled || self.leaving.is_some_and(|until| hidden || now >= until) {
+            // Still visible that late: it came back with no frame in between.
+            reopened |= self.leaving.take().is_some() && !hidden;
+        }
         if let Some(pending) = self.polling.as_mut() {
             match pending.poll() {
                 Poll::Waiting => {}

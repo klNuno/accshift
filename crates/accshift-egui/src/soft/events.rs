@@ -206,7 +206,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                 let raised = match live.shell.hotkey(&self.ctx, id) {
                     WindowOp::None => true,
                     WindowOp::Reveal => self.reveal(token.as_deref()),
-                    WindowOp::Toggle => self.toggle_window(token.as_deref()),
+                    WindowOp::Toggle => self.toggle_window(event_loop, token.as_deref()),
                 };
                 if !raised {
                     if let Some(live) = &mut self.live {

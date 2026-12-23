@@ -133,6 +133,14 @@ impl Shell {
         self.window.is_some() && matches!(&self.screen, Screen::App(app) if app.close_to_tray())
     }
 
+    /// [`AppModel::cover_to_hide`].
+    pub fn cover_to_hide(&mut self) -> bool {
+        match &mut self.screen {
+            Screen::App(app) => app.cover_to_hide(),
+            _ => false,
+        }
+    }
+
     /// The tray menu labels and tooltip, in the app's locale.
     pub fn tray_labels(&self) -> (String, String, String) {
         use accshift_app::i18n::{translate, Locale};

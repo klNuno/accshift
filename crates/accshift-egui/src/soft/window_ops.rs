@@ -20,6 +20,36 @@ fn put_away(window: &Window) {
     crate::window::wayland::minimize_now(window);
 }
 
+/// Hides the window. Windows shows a hidden window's last pixels when it
+/// comes back, before the app can draw: with streamer mode on they are one
+/// covered frame, presented here first.
+pub(super) fn hide_covered<T>(
+    target: &mut T,
+    cover: impl FnOnce(&mut T) -> bool,
+    paint: impl FnOnce(&mut T),
+    hide: impl FnOnce(&mut T),
+) {
+    if cover(target) {
+        paint(target);
+    }
+    hide(target);
+}
+
+/// Takes a minimize out of a frame's commands: the runner does it once the
+/// frame is on screen ([`Runner::send_away`]).
+pub(super) fn take_minimize(commands: &mut Vec<egui::ViewportCommand>) -> bool {
+    let before = commands.len();
+    commands.retain(|c| !matches!(c, egui::ViewportCommand::Minimized(true)));
+    commands.len() < before
+}
+
+/// Where the app sends its own window.
+#[derive(Clone, Copy)]
+pub(super) enum Away {
+    Tray,
+    Minimized,
+}
+
 /// The shell's close sequence, then accshift again when it was launched
 /// during it: this instance took that launch and has no window left for it.
 pub(super) fn close_shell(live: &mut Live) {
@@ -40,6 +70,31 @@ pub(super) fn close_shell(live: &mut Live) {
 }
 
 impl Runner {
+    /// Hides or minimizes the window, a covered frame first when streamer
+    /// mode asks. A minimize the system does itself (the taskbar, Win+D) only
+    /// reaches the app once it is done: nothing can be drawn before it.
+    pub(super) fn send_away(&mut self, event_loop: &ActiveEventLoop, away: Away) {
+        hide_covered(
+            self,
+            |runner| {
+                let Some(live) = runner.live.as_mut() else {
+                    return false;
+                };
+                let cover = live.shown && !live.hidden() && live.shell.cover_to_hide();
+                live.full_present |= cover;
+                cover
+            },
+            |runner| runner.paint(event_loop),
+            |runner| {
+                let Some(live) = &runner.live else { return };
+                match away {
+                    Away::Tray => live.window.set_visible(false),
+                    Away::Minimized => live.window.set_minimized(true),
+                }
+            },
+        );
+    }
+
     /// The frame interval from the refresh rate of the monitor the window
     /// is on, read again when it moves to another one or on `force` (the
     /// display mode may have changed).
@@ -112,9 +167,7 @@ impl Runner {
         if to_tray {
             self.ensure_tray();
             if self.tray.is_some() {
-                if let Some(live) = &self.live {
-                    live.window.set_visible(false);
-                }
+                self.send_away(event_loop, Away::Tray);
                 return;
             }
         }
@@ -155,7 +208,11 @@ impl Runner {
     /// leaves it, as nothing could bring it back
     /// ([`toggle_plan`](crate::app::shortcuts::toggle_plan)). False
     /// when the window could not be brought or kept within reach.
-    pub(super) fn toggle_window(&mut self, token: Option<&str>) -> bool {
+    pub(super) fn toggle_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        token: Option<&str>,
+    ) -> bool {
         use crate::app::shortcuts::{toggle_plan, TogglePlan};
         let Some(live) = &self.live else { return true };
         let window = &live.window;
@@ -175,13 +232,12 @@ impl Runner {
         if can_hide && self.tray.is_none() && live.shell.wants_close_to_tray() {
             self.ensure_tray();
         }
-        if let Some(live) = &self.live {
-            if can_hide && self.tray.is_some() {
-                live.window.set_visible(false);
-            } else {
-                live.window.set_minimized(true);
-            }
-        }
+        let away = if can_hide && self.tray.is_some() {
+            Away::Tray
+        } else {
+            Away::Minimized
+        };
+        self.send_away(event_loop, away);
         true
     }
 

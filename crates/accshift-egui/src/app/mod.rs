@@ -442,6 +442,14 @@ impl AppModel {
             .is_some_and(|b| b.stores.settings().close_to_tray)
     }
 
+    /// The window is about to hide: covers the grid for its last frame when
+    /// streamer mode may need it. True when that frame is owed.
+    pub fn cover_to_hide(&mut self) -> bool {
+        self.booted
+            .as_mut()
+            .is_some_and(|b| b.streamer.cover_to_hide(std::time::Instant::now()))
+    }
+
     /// The active UI locale, English until booted.
     pub fn locale(&self) -> Locale {
         self.booted.as_ref().map_or(Locale::En, |b| b.locale)
