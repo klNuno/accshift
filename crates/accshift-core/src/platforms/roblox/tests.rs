@@ -215,13 +215,13 @@ fn a_live_cookie_nobody_could_check_stops_the_switch() {
         "unchecked",
         &[("11", "old-11", 1_000), ("22", "cookie-22", 2_000)],
     );
-    let offline = CookieCheckError {
-        passing: true,
-        message: "Cookie validation request failed: offline".into(),
-    };
+    // No answer at all: offline, no HTTP client, a body nobody could read.
+    let unanswered = CookieCheckError::from("Could not read user response".to_string());
 
     for error in [
-        offline,
+        unanswered,
+        check_failed(404),
+        check_failed(408),
         check_failed(429),
         check_failed(500),
         check_failed(503),

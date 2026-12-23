@@ -110,10 +110,10 @@ pub(super) fn persist_rotated_cookie(
                 "Could not verify live cookie ownership before rotation",
                 &e.message,
             );
-            if e.passing {
-                return Err(crate::platforms::ROBLOX_LIVE_SESSION_UNCHECKED.into());
+            if e.rejected {
+                return Ok(false);
             }
-            return Ok(false);
+            return Err(crate::platforms::ROBLOX_LIVE_SESSION_UNCHECKED.into());
         }
     };
     if !accounts.iter().any(|a| a.user_id == owner_id) {
