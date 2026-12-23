@@ -62,37 +62,21 @@ impl DescriptorService {
         if close_first {
             // This client holds its session in memory and writes it out as it
             // exits, so capturing it while it runs would store nothing.
-            self.quit_and_wait();
-            *closed = true;
+            self.quit_and_wait(closed)?;
         }
+        self.settle_before(app, closed)?;
 
         // Snapshot the outgoing account first. Aborting here is the point:
         // going further would overwrite its live session with the target's.
         self.capture_current_account(app)?;
 
-        let uses_config_marker = self
-            .profile()
-            .map(|p| p.identity.current == CurrentSource::Config)
-            .unwrap_or(false);
-        if uses_config_marker {
-            // Clear the marker before touching live files: a restore that
-            // fails midway leaves a mix of two accounts, which must not be
-            // captured into either snapshot on a later switch.
-            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
+        if !close_first {
+            self.quit_and_wait(closed)?;
         }
 
-        if !close_first {
-            self.quit_and_wait();
-            *closed = true;
-        }
         self.restore_snapshot(app, account_id)?;
         self.clear_caches(app);
-        config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())?;
-        if uses_config_marker {
-            config_bridge::set_current_account(app, &self.descriptor.id, account_id)?;
-        }
-        self.record_switch(app, account_id);
-        Ok(())
+        config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
     }
 
     /// Starts the launcher again after an operation closed it and then
@@ -161,9 +145,9 @@ impl DescriptorService {
         let was_running = self.is_running();
         let close_first = self.closes_before_capture();
         if close_first {
-            self.quit_and_wait();
-            *closed = true;
+            self.quit_and_wait(closed)?;
         }
+        self.settle_before(app, closed)?;
 
         // Everything that already exists, so the flow can tell the account the
         // user is about to add from the ones that were there before.
@@ -174,20 +158,39 @@ impl DescriptorService {
             .filter(|id| !id.is_empty())
             .collect();
         let live = self.read_identity_detail(&runtime);
-        let mut known: HashSet<String> = self
-            .discovered_ids(&runtime, &config::load_config(app))
-            .into_iter()
-            .collect();
-        known.extend(live.as_ref().map(|found| found.id.clone()));
+        let cfg = config::load_config(app);
+        let mut known: HashSet<String> = self.discovered_ids(&runtime, &cfg).into_iter().collect();
+        // A hook reads the id off the session files cleared below, so a
+        // forgotten account that shows up again is one signed back in to.
+        let hooked = matches!(
+            runtime.profile.identity.source,
+            IdentitySource::NativeHook { .. }
+        );
+        let blocked = self.blocked_ids(&cfg);
+        known.extend(
+            live.as_ref()
+                .map(|found| found.id.clone())
+                .filter(|id| !(hooked && blocked.contains(id))),
+        );
         known.extend(stored.iter().cloned());
 
         if runtime.profile.setup.adopt_signed_in {
-            if let Some(status) = self.try_adopt(app, live, &stored, was_running)? {
+            let unknown = live.filter(|found| {
+                !blocked.contains(&found.id)
+                    && self
+                        .tracked_account(app, &runtime, &cfg, &found.id)
+                        .is_none()
+            });
+            if let Some(status) = self.try_adopt(app, unknown, was_running)? {
                 return Ok(BeginOutcome::Adopted(status));
             }
         }
 
         self.capture_current_account(app)?;
+
+        if !close_first {
+            self.quit_and_wait(closed)?;
+        }
 
         let setup_id = format!("{}-setup-{}", self.descriptor.id, Uuid::new_v4());
         self.jobs.insert(
@@ -195,14 +198,12 @@ impl DescriptorService {
             SetupJob {
                 known_account_ids: known,
                 started_at: now_unix_ms(),
+                closing: false,
             },
         )?;
 
-        if !close_first {
-            self.quit_and_wait();
-            *closed = true;
-        }
         self.clear_live_state(app)?;
+        self.end_doubt(app);
         if self
             .profile()
             .map(|p| p.identity.current == CurrentSource::Config)
@@ -219,28 +220,17 @@ impl DescriptorService {
     ///
     /// Without this, adding an account starts by wiping the one the user was
     /// already using, so their first account is signed out just to be listed.
-    /// Adopting is refused as soon as a current account is recorded: that
-    /// session already belongs to a tracked account, possibly under an id we
-    /// minted ourselves, and adopting would list it twice.
+    /// `unknown` is that session, once the caller has made sure it belongs to
+    /// no listed account: adopting one of those would list it twice.
     pub(super) fn try_adopt(
         &self,
         app: &dyn AppContext,
-        live: Option<HookIdentity>,
-        stored: &HashSet<String>,
+        unknown: Option<HookIdentity>,
         was_running: bool,
     ) -> Result<Option<SetupStatus>, String> {
-        if self
-            .current_account_id(app)
-            .is_some_and(|current| !current.is_empty())
-        {
-            return Ok(None);
-        }
-        let Some(found) = live else {
+        let Some(found) = unknown else {
             return Ok(None);
         };
-        if stored.contains(&found.id) {
-            return Ok(None);
-        }
 
         self.save_snapshot(app, &found.id)?;
         if self.declares_snapshot_marker() && !self.snapshot_has_content(app, &found.id) {
@@ -342,11 +332,14 @@ impl DescriptorService {
             started_at: Some(job.started_at),
         };
 
-        let triggered = !setup.trigger.is_empty()
-            && setup
-                .trigger
-                .iter()
-                .all(|condition| self.condition_holds(&runtime, condition, input));
+        // A signed-in user may take longer to close the launcher than the
+        // trigger holds.
+        let triggered = job.closing
+            || !setup.trigger.is_empty()
+                && setup
+                    .trigger
+                    .iter()
+                    .all(|condition| self.condition_holds(&runtime, condition, input));
 
         if !triggered {
             let status = if self.is_running() {
@@ -360,8 +353,32 @@ impl DescriptorService {
         // A trigger only says the user got through the login screen. The
         // launcher may still hold the session in memory, so it is closed
         // and the conditions re-checked before anything is captured.
-        self.quit_and_wait();
         let source = format!("{}.get_setup_status", self.descriptor.id);
+        let still_open = match self.quit_and_wait(&mut false) {
+            Ok(()) => None,
+            Err(error) if launcher_still_running(&error).is_some() => Some(error),
+            Err(error) => return Err(error),
+        };
+        if job.closing != still_open.is_some() {
+            let closing = still_open.is_some();
+            self.jobs.insert(
+                setup_id.to_string(),
+                SetupJob {
+                    closing,
+                    ..job.clone()
+                },
+            )?;
+        }
+        if let Some(error) = still_open {
+            // Nothing is started again: the message asks to close what is left.
+            return Ok(make_setup_status(
+                setup_id,
+                "waiting_for_login",
+                "",
+                "",
+                error,
+            ));
+        }
         // Every way back to waiting starts the launcher again: the user
         // cannot finish signing in with it closed.
         let keep_waiting = || {
@@ -396,14 +413,7 @@ impl DescriptorService {
                 self.delete_snapshot(app, key);
             }
         };
-        let had_snapshot = self.snapshot_root(app, &key).is_ok_and(|dir| dir.exists());
         if let Err(error) = self.save_snapshot(app, &key) {
-            // A capture that stopped half way leaves the items before the
-            // failure: for an account with no earlier snapshot that is a
-            // partial session a later switch would restore.
-            if synthetic || !had_snapshot {
-                self.delete_snapshot(app, &key);
-            }
             self.relaunch_after_failure(app, &source);
             return Err(error);
         }
@@ -463,16 +473,27 @@ impl DescriptorService {
 
     pub(super) fn forget(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
         let account_id = self.validate_account_id(account_id)?;
-        config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
-        if self
-            .profile()
-            .map(|profile| profile.identity.blocklist_on_forget)
-            .unwrap_or(false)
-        {
+        // The live session names the real id. Only the capture links it to an
+        // opaque one, and the capture is about to go.
+        let real_id = is_minted_id(&account_id)
+            .then(|| self.captured_identity(app, &self.runtime(app).ok()?, &account_id))
+            .flatten()
+            .filter(|id| self.id_is_valid(id));
+        // The row goes last: while it is there, the user can ask again.
+        if let Some(real_id) = real_id {
+            let listed = config_bridge::accounts(app, &self.descriptor.id)
+                .iter()
+                .any(|account| self.normalise_id(&account.account_id) == real_id);
+            if self.remembers_forgotten() && !listed {
+                config_bridge::block_account(app, &self.descriptor.id, &real_id)?;
+            }
+        }
+        if self.remembers_forgotten() {
             // The account is still on disk, so without this the next listing
-            // discovers it again and forgetting appears not to work.
+            // or capture finds it again and forgetting appears not to work.
             config_bridge::block_account(app, &self.descriptor.id, &account_id)?;
         }
+        config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
         // Only touch the filesystem for a well-formed id: it is joined into
         // the snapshot path.
         if self.id_is_valid(&account_id) {

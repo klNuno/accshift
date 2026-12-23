@@ -54,9 +54,20 @@ pub fn kill_processes(process_names: &[&str]) {
     common::kill_processes(process_names)
 }
 
-/// Kill `process_names`, wait up to `timeout_ms` for each to exit, then sleep
-/// `settle` so exit-time file flushes complete. No-op when nothing is running.
-pub fn quit_processes_and_wait(process_names: &[&str], timeout_ms: u32, settle: Duration) {
+/// Whether any of `process_names` runs in the current user's own session.
+pub fn own_process_running(process_names: &[&str]) -> bool {
+    common::own_process_running(process_names)
+}
+
+/// Kill `process_names`, wait up to `timeout_ms` for them to exit, then sleep
+/// `settle` so exit-time file flushes complete. Returns the names of what is
+/// still alive. No-op when nothing is running. Only the current user's own
+/// session counts.
+pub fn quit_processes_and_wait(
+    process_names: &[&str],
+    timeout_ms: u32,
+    settle: Duration,
+) -> Vec<String> {
     common::quit_processes_and_wait(process_names, timeout_ms, settle)
 }
 
