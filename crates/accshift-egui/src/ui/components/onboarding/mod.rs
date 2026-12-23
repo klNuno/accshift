@@ -57,8 +57,9 @@ const DIM: Transition = Transition::new(0.28, Timing::EASE_OUT);
 const FADE_OUT: Transition = Transition::new(0.8, Timing::EASE_OUT);
 /// The spotlight's `left`, `top`, `width`, `height`: 260 ms.
 const SPOT_MOVE: Transition = Transition::new(0.26, OUT_QUINT);
-/// `pulse 1.8s ease-in-out infinite`.
-const PULSE: Animation = Animation::new(1.8, Timing::EASE_IN_OUT);
+/// `pulse 1.8s ease-in-out`: three times on each target, not for ever, so
+/// a tour left open lets the processor sleep.
+const PULSE: Animation = Animation::new(1.8, Timing::EASE_IN_OUT).with_iterations(3.0);
 /// `ctxIn 180ms ease-out`.
 const CTX_IN: Animation = Animation::new(0.18, Timing::EASE_OUT);
 /// `.dots span { transition: ... 160ms ease-out }`.
@@ -418,7 +419,7 @@ fn mock_menu(ui: &Ui, props: &OnboardingProps, id: Id, at: Pos2) {
 }
 
 /// `.spotlight`: no fill, four shadows (the dim first, on top), the rect
-/// eased over 260 ms, `pulse` brightening it.
+/// eased over 260 ms, `pulse` brightening it once it is there.
 fn spotlight(ui: &Ui, props: &OnboardingProps, id: Id, target: Rect) {
     let ctx = ui.ctx();
     let v = props.vars;
@@ -426,11 +427,15 @@ fn spotlight(ui: &Ui, props: &OnboardingProps, id: Id, target: Rect) {
     let size = anim::transition(ctx, id.with("size"), target.size(), &SPOT_MOVE);
     let rect = Rect::from_min_size(min, size);
     // `filter: brightness(1 -> 1.25 -> 1)`.
+    let pulse = id.with("pulse");
+    if min != target.min || size != target.size() {
+        anim::restart(ctx, pulse);
+    }
     let b = anim::animate(
         ctx,
-        id.with("pulse"),
+        pulse,
         &Keyframes::new([(0.0, 1.0f32), (0.5, 1.25), (1.0, 1.0)]),
-        &PULSE.infinite(),
+        &PULSE,
         1.0,
     );
     let bright = |c: Rgba| Rgba::new(c.r * b, c.g * b, c.b * b, c.a);

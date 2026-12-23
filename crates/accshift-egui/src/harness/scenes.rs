@@ -105,6 +105,9 @@ pub struct Scene {
     pub html: Option<(PathBuf, String)>,
     /// `record`: frames per second of a recording of the whole run.
     pub record: Option<f64>,
+    /// `rest`: the runner asks for no frame of its own while a step waits,
+    /// so the app draws as often as in real use.
+    pub rest: bool,
     pub steps: Vec<Step>,
 }
 
@@ -282,6 +285,7 @@ pub fn load(path: &Path) -> Result<Scene, String> {
             .get("record")
             .and_then(serde_json::Value::as_f64)
             .filter(|fps| *fps > 0.0),
+        rest: v.get("rest").and_then(|x| x.as_bool()).unwrap_or(false),
         steps,
     })
 }
@@ -625,8 +629,17 @@ impl SceneRun {
         if let Some(vp) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
             vp.focused = Some(true);
         }
-        ctx.request_repaint();
         let now = self.clock.elapsed().as_secs_f64();
+        let resting = matches!(self.phase, Phase::Running)
+            && self.pending_shot.is_none()
+            && now < self.wake_at
+            && self.scenes.get(self.index).is_some_and(|s| s.rest);
+        if resting {
+            let left = std::time::Duration::from_secs_f64(self.wake_at - now);
+            ctx.request_repaint_after(left);
+        } else {
+            ctx.request_repaint();
+        }
         match self.phase {
             Phase::Done => {}
             Phase::Next => {

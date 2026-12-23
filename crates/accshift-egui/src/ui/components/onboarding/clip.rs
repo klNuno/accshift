@@ -15,6 +15,10 @@ use image_webp::WebPDecoder;
 use crate::ui::paint::{self, Corners};
 use crate::ui::snap;
 
+/// How often a clip plays before it stops on its last image: 11 s of the
+/// deal's, as long as its title takes to turn red.
+const LOOPS: u64 = 5;
+
 /// Which clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Clip {
@@ -193,6 +197,11 @@ pub fn paint_clip(
     let Some(player) = guard.as_mut() else {
         return;
     };
+    // It stops on its last image, so a clip left open lets the processor
+    // sleep.
+    let length = player.decoder.loop_duration().max(1);
+    let last = length * LOOPS - 1;
+    let ms = ms.min(last);
     player.seek(ms);
     let Some(index) = player.index else {
         return;
@@ -236,8 +245,8 @@ pub fn paint_clip(
         tint,
     );
     // The clock moves: the next frame is due.
-    let wait = player
-        .end
-        .saturating_sub(ms % player.decoder.loop_duration().max(1));
-    ctx.request_repaint_after(std::time::Duration::from_millis(wait.max(1)));
+    if ms < last {
+        let wait = player.end.saturating_sub(ms % length);
+        ctx.request_repaint_after(std::time::Duration::from_millis(wait.max(1)));
+    }
 }
