@@ -103,8 +103,8 @@ pub const READ_MARKER: &str = "legacy-web-storage.read";
 /// [`read_for_boot`] with the reader given. The marker is written once no
 /// store is missing, or a read finds no value for any missing one: the stores
 /// it did fill are saved by this boot, and a save that failed is retried on
-/// the next one. A store deleted by hand later, as for a forgotten PIN, never
-/// comes back from the WebView storage.
+/// the next one. A store deleted by hand once it is written, as for a forgotten
+/// PIN, never comes back from the WebView storage.
 pub fn read_for_boot_with(
     ctx: &dyn AppContext,
     read: impl FnOnce() -> LegacyRead,
