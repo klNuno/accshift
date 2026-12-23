@@ -68,10 +68,11 @@ pub async fn fetch_player_bans(
             }
         };
 
+        // An error prints its URL, and this one holds the API key.
         let response = match client.get(url).send().await {
             Ok(response) => response,
             Err(e) => {
-                last_error = Some(format!("Failed to fetch bans: {}", e));
+                last_error = Some(format!("Failed to fetch bans: {}", e.without_url()));
                 continue;
             }
         };
@@ -97,7 +98,7 @@ pub async fn fetch_player_bans(
         let ban_response: BanResponse = match response.json().await {
             Ok(value) => value,
             Err(e) => {
-                last_error = Some(format!("Failed to parse ban response: {}", e));
+                last_error = Some(format!("Failed to parse ban response: {}", e.without_url()));
                 continue;
             }
         };
@@ -151,4 +152,21 @@ async fn read_body_capped(response: reqwest::Response, max: usize) -> Result<Str
     }
 
     String::from_utf8(buf).map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_request_never_names_the_api_key() {
+        let error = crate::runtime::block_on(fetch_player_bans(
+            &crate::http::unreachable_client(),
+            "api-key-value",
+            vec!["76561198000000001".to_string()],
+        ))
+        .unwrap_err();
+        assert!(error.starts_with("Failed to fetch bans"), "{error}");
+        assert!(!error.contains("api-key-value"), "{error}");
+    }
 }
