@@ -9,6 +9,7 @@ use accshift_app::menu::PlatformTask;
 use accshift_app::personas::Persona;
 use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
+use accshift_app::types::BulkEditRequest;
 use egui::Context;
 
 use super::personas::switching_platform;
@@ -20,7 +21,8 @@ pub(super) enum Held {
     Task(PlatformTask),
     /// The persona with its Steam step alone.
     Persona(Persona),
-    BulkEdit,
+    /// The edit as it was refused.
+    BulkEdit(BulkEditRequest),
 }
 
 impl Held {
@@ -29,13 +31,13 @@ impl Held {
         match self {
             Held::Persona(_) => true,
             Held::Account(_) | Held::Task(_) => b.nav.active_tab == "steam",
-            Held::BulkEdit => b.bulk.is_open(),
+            Held::BulkEdit(_) => b.bulk.is_open(),
         }
     }
 
     fn question(&self, b: &Booted, game: &str) -> Text {
         let account = match self {
-            Held::BulkEdit => {
+            Held::BulkEdit(_) => {
                 return Text::with("dialog.closeGameBulkMessage", [("game", game)]);
             }
             Held::Account(account) => super::deep_link::account_label(account),
@@ -126,10 +128,9 @@ impl AppModel {
                             persona,
                         )
                 }
-                Held::BulkEdit => {
+                Held::BulkEdit(edit) => {
                     let current = b.accounts.loading.loader.current_account_id();
-                    b.bulk.apply_closing_game(&self.jobs, current);
-                    true
+                    b.bulk.apply_closing_game(&self.jobs, edit, current)
                 }
             };
         if !started {

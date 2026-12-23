@@ -47,7 +47,7 @@ fn settle(bulk: &mut BulkEdit) -> Option<BulkEditResult> {
             BulkEditOutcome::Applied { result, .. } | BulkEditOutcome::Copied(result) => {
                 Some(result)
             }
-            BulkEditOutcome::GameRunning(_) | BulkEditOutcome::GamesFailed(_) => None,
+            BulkEditOutcome::GameRunning { .. } | BulkEditOutcome::GamesFailed(_) => None,
         })
 }
 
@@ -494,6 +494,40 @@ fn closing_the_mode_during_an_apply_still_reports_its_result() {
     );
     assert!(bulk.is_open());
     assert_eq!(backend.calls("steam_bulk_edit").len(), 1);
+}
+
+// Regression: the yes applied whatever was selected by then.
+#[test]
+fn a_yes_sends_the_refused_edit_and_no_other() {
+    let backend = Arc::new(support::scripted("demo"));
+    let jobs = Jobs::new(backend.clone() as Arc<dyn Backend>, 1, || {});
+    let mut bulk = BulkEdit::new();
+    let registry = PlatformRegistry::shipped();
+    open_steam(&mut bulk, &registry);
+    bulk.toggle_account("76561198100000001");
+    bulk.bar_mut().unwrap().news_popup = TriState::Disabled;
+    backend.push("steam_bulk_edit", Err("A Steam game is running: Portal 2"));
+    bulk.apply(&jobs, Some("signed-in"));
+    let mut outcomes = settle_all(&mut bulk);
+    let Some(BulkEditOutcome::GameRunning { game, refused }) = outcomes.pop() else {
+        panic!("{outcomes:?}");
+    };
+    assert_eq!(game, "Portal 2");
+
+    bulk.toggle_account("76561198100000002");
+    bulk.bar_mut().unwrap().news_popup = TriState::Enabled;
+    backend.push(
+        "steam_bulk_edit",
+        Ok(json!({ "succeeded": 1, "failed": [] })),
+    );
+    assert!(bulk.apply_closing_game(&jobs, refused.unwrap(), Some("signed-in")));
+    assert_eq!(settle(&mut bulk).unwrap().succeeded, 1);
+    let sent = backend.calls("steam_bulk_edit");
+    assert_eq!(
+        sent[1],
+        sent[0].replace("close_game: false", "close_game: true")
+    );
+    assert_ne!(sent[1], sent[0]);
 }
 
 #[test]

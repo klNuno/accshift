@@ -208,7 +208,9 @@ pub(super) fn open_userdata(backend: &RealBackend, steam_id: &str) -> BackendRes
 /// Backs `Backend::steam_clear_browser_cache`: stops Steam, then
 /// deletes its browser cache, under the operation lock.
 pub(super) fn clear_browser_cache(backend: &RealBackend) -> BackendResult<()> {
-    Ok(locked(&backend.ctx, steam::clear_integrated_browser_cache)?)
+    Ok(locked(&backend.ctx, |c| {
+        steam::clear_integrated_browser_cache(c, false)
+    })?)
 }
 
 /// Backs `Backend::steam_bulk_edit`, failures recorded as

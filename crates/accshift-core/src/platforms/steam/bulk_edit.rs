@@ -10,14 +10,14 @@ use super::accounts::{
 use super::vdf::vdf_set_nested_value;
 use crate::error::AppError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchOptionEdit {
     pub app_id: String,
     pub value: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkEditRequest {
     pub steam_ids: Vec<String>,

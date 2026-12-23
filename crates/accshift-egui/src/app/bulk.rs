@@ -57,9 +57,12 @@ impl AppModel {
                     "session.openSteam",
                     format!("switch:steam:{account}"),
                 ),
-                BulkEditOutcome::GameRunning(ref game) => {
-                    if !self.ask_to_quit_game(ctx, game, Held::BulkEdit) {
-                        self.report_running_game(game);
+                BulkEditOutcome::GameRunning { game, refused } => {
+                    let asked = refused.is_some_and(|edit| {
+                        self.ask_to_quit_game(ctx, &game, Held::BulkEdit(edit))
+                    });
+                    if !asked {
+                        self.report_running_game(&game);
                     }
                 }
                 _ => {

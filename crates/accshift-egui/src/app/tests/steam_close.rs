@@ -48,6 +48,12 @@ fn current(app: &AppModel) -> &str {
 
 /// The bulk edit settings of `OTHER`, applied.
 fn apply_bulk_edit(app: &mut AppModel, ctx: &Context) {
+    start_bulk_edit(app, ctx);
+    wait(app, ctx, |app| !app.booted().unwrap().bulk.is_busy());
+}
+
+/// [`apply_bulk_edit`], still in flight.
+fn start_bulk_edit(app: &mut AppModel, ctx: &Context) {
     app.toggle_bulk_edit();
     app.booted.as_mut().unwrap().bulk.toggle_account(OTHER);
     app.apply_bulk(ctx, BulkEvent::Next);
@@ -55,7 +61,6 @@ fn apply_bulk_edit(app: &mut AppModel, ctx: &Context) {
     let bulk = &mut app.booted.as_mut().unwrap().bulk;
     bulk.bar_mut().unwrap().do_not_disturb = TriState::Enabled;
     app.apply_bulk(ctx, BulkEvent::Apply);
-    wait(app, ctx, |app| !app.booted().unwrap().bulk.is_busy());
 }
 
 #[test]
@@ -295,4 +300,27 @@ fn a_bulk_edit_asks_before_it_closes_the_game() {
     };
     assert_eq!(toast.text.key_str(), Some("bulkEdit.toastSuccess"));
     assert_eq!(mock.seen("steam_bulk_edit"), 2);
+}
+
+// Regression: the question came back over another bar, and a yes applied that
+// bar's selection.
+#[test]
+fn a_bulk_edit_whose_bar_was_closed_reports_the_game_and_never_asks() {
+    let ctx = Context::default();
+    let (mut app, mock) = app(&ctx);
+    mock.run_steam_game(GAME);
+    start_bulk_edit(&mut app, &ctx);
+    app.apply_bulk(&ctx, BulkEvent::Close);
+    app.toggle_bulk_edit();
+    app.booted.as_mut().unwrap().bulk.toggle_account(CURRENT);
+    wait(&mut app, &ctx, |app| !app.booted().unwrap().bulk.is_busy());
+
+    assert!(app.dialogs.confirm_dialog().is_none(), "asked");
+    let [toast] = app.toasts().toasts() else {
+        panic!("{:?}", app.toasts().toasts());
+    };
+    assert_eq!(toast.text.key_str(), Some("toast.switchSteamGame"));
+    assert_eq!(toast.text.param("game"), Some(&GAME.into()));
+    assert!(app.booted().unwrap().bulk.is_open());
+    assert_eq!(mock.seen("steam_bulk_edit"), 1);
 }
