@@ -3,6 +3,14 @@ use super::super::schema::RegistryHive;
 use super::*;
 use std::sync::Arc;
 
+mod adoption;
+mod captures;
+mod clearing;
+mod closing;
+mod interrupted;
+mod journal_writes;
+mod used_after_a_cut;
+
 struct TempCtx {
     root: PathBuf,
 }
@@ -994,7 +1002,7 @@ fn a_rewritten_log_that_grew_past_the_offset_is_scanned_whole() {
     write_log(&live, UUID_ONE, Duration::ZERO);
     let log = live.join("logs").join("launcher_log.txt");
 
-    service.record_switch(&ctx, UUID_TWO);
+    service.record_switch(&ctx, UUID_TWO).unwrap();
     let record =
         config_bridge::last_switch_in(&crate::config::load_config(&ctx), "ubisoft").unwrap();
     let offset = record.log_len.unwrap();
@@ -1036,6 +1044,11 @@ fn capturing_a_forgotten_account_does_not_put_it_back() {
     assert!(service.has_snapshot_in(snapshots.as_deref(), UUID_ONE));
 
     service.forget(&ctx, UUID_ONE).unwrap();
+    service.capture_current_account(&ctx).unwrap();
+    // Once a switch is recorded, the log is read another way, and it may spell
+    // the id in capitals.
+    config_bridge::set_last_switch(&ctx, "ubisoft", UUID_TWO, 0, Some(0), None).unwrap();
+    write_log(&live, &UUID_ONE.to_uppercase(), Duration::ZERO);
     service.capture_current_account(&ctx).unwrap();
     assert!(config_bridge::accounts(&ctx, "ubisoft").is_empty());
     assert_eq!(
@@ -1326,7 +1339,11 @@ fn hook_profile(live: &str) -> String {
             ]
           }},
           "close": {{ "processes": ["nothing-here.exe"], "beforeCapture": true }},
-          "setup": {{ "adoptSignedIn": true, "displayNameFromId": true }}
+          "setup": {{
+            "trigger": [{{ "kind": "newIdentity" }}],
+            "adoptSignedIn": true,
+            "displayNameFromId": true
+          }}
         "#
     )
 }
@@ -1444,13 +1461,8 @@ fn a_session_switched_inside_the_launcher_never_overwrites_the_marker_snapshot()
         .join("000003.log");
     let before = fs::read(&kept).unwrap();
 
-    // An account accshift does not track: nothing is captured at all.
+    // Tracked or not, the session is captured where it belongs.
     seed_store(&live, OTHER, None);
-    service.capture_current_account(&ctx).unwrap();
-    assert_eq!(fs::read(&kept).unwrap(), before);
-    assert!(!service.snapshot_root(&ctx, OTHER).unwrap().exists());
-
-    // A tracked one: the session is captured where it belongs.
     config_bridge::touch_account(&ctx, "discord", OTHER, 2).unwrap();
     service.capture_current_account(&ctx).unwrap();
     assert_eq!(fs::read(&kept).unwrap(), before);

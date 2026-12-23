@@ -154,6 +154,58 @@ pub enum RawValue {
     Fake(String),
 }
 
+/// The type a [`RawValue::Fake`] is stored under. Windows has none that high.
+#[cfg(test)]
+const FAKE_KIND: u32 = u32::MAX;
+
+impl RawValue {
+    /// The Windows type number and the bytes, for a caller that stores it.
+    pub fn to_parts(&self) -> (u32, Vec<u8>) {
+        match *self {
+            #[cfg(windows)]
+            RawValue::Native(ref value) => (value.vtype.clone() as u32, value.bytes.to_vec()),
+            #[cfg(test)]
+            RawValue::Fake(ref data) => (FAKE_KIND, data.clone().into_bytes()),
+        }
+    }
+
+    /// `None` for a type this system does not know.
+    pub fn from_parts(kind: u32, data: Vec<u8>) -> Option<Self> {
+        #[cfg(test)]
+        if kind == FAKE_KIND {
+            return String::from_utf8(data).ok().map(RawValue::Fake);
+        }
+        #[cfg(windows)]
+        {
+            use winreg::enums::*;
+            const KINDS: [RegType; 12] = [
+                REG_NONE,
+                REG_SZ,
+                REG_EXPAND_SZ,
+                REG_BINARY,
+                REG_DWORD,
+                REG_DWORD_BIG_ENDIAN,
+                REG_LINK,
+                REG_MULTI_SZ,
+                REG_RESOURCE_LIST,
+                REG_FULL_RESOURCE_DESCRIPTOR,
+                REG_RESOURCE_REQUIREMENTS_LIST,
+                REG_QWORD,
+            ];
+            let vtype = KINDS.get(kind as usize)?.clone();
+            Some(RawValue::Native(winreg::RegValue {
+                bytes: data.into(),
+                vtype,
+            }))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (kind, data);
+            None
+        }
+    }
+}
+
 /// `None` when the value does not exist at all.
 pub fn read_raw(root: RegistryHive, key: &str, value: &str) -> Option<RawValue> {
     #[cfg(test)]

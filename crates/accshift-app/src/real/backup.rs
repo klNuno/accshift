@@ -64,8 +64,8 @@ pub(super) fn export(c: &dyn AppContext, path: &str) -> BackendResult<BackupRepo
 }
 
 /// Backs `Backend::backup_preview`.
-pub(super) fn preview(path: &str) -> BackendResult<BackupPreview> {
-    storage::preview_backup(Path::new(path)).map_err(|e| PlatformError::other(e).into())
+pub(super) fn preview(c: &dyn AppContext, path: &str) -> BackendResult<BackupPreview> {
+    storage::preview_restore(c, Path::new(path)).map_err(|e| PlatformError::other(e).into())
 }
 
 /// Backs `Backend::backup_restore`.

@@ -22,7 +22,8 @@ pub use accshift_core::platforms::{
     RejectedDescriptor, SetupStatus, SkippedPlatform, UserPlatformReport,
 };
 pub use accshift_core::storage::{
-    BackupPreview, BackupReport, ClientStorageSnapshot, RestoreError, StorageManifest,
+    BackupPlatform, BackupPreview, BackupReport, ClientStorageSnapshot, RestoreError,
+    StorageManifest,
 };
 pub use accshift_core::themes::{CustomTheme, CustomThemeList};
 

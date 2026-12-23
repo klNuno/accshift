@@ -179,8 +179,15 @@ impl Backend for MockBackend {
     fn descriptor_preview_file(&self, path: &str) -> BackendResult<DescriptorPreview> {
         self.call("descriptor_preview_file", json!({ "path": path }))
     }
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport> {
-        self.call("descriptor_install_file", json!({ "path": path }))
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport> {
+        self.call(
+            "descriptor_install_file",
+            json!({ "path": path, "digest": digest }),
+        )
     }
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport> {
         self.call("descriptor_remove", json!({ "platformId": platform_id }))

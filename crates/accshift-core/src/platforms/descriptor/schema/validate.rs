@@ -4,6 +4,7 @@
 use super::*;
 
 mod rules;
+pub(super) use rules::validate_segments;
 pub use rules::INSTALL_DIR;
 use rules::*;
 
@@ -296,6 +297,7 @@ impl Executable {
                 format!("expected a bare binary name, found `{}`", self.file_name),
             ));
         }
+        validate_segments(source, &format!("{field}.fileName"), &self.file_name)?;
         if self.candidates.is_empty() {
             return Err(DescriptorError::new(
                 source,
@@ -318,6 +320,7 @@ impl Executable {
                     format!("expected a relative sub-directory, found `{probe}`"),
                 ));
             }
+            validate_segments(source, &format!("{field}.relativeProbes[{index}]"), probe)?;
         }
         for (index, candidate) in self.candidates.iter().enumerate() {
             let at = format!("{field}.candidates[{index}]");

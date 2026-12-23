@@ -126,6 +126,7 @@ pub fn preview_of(backup: &BackupFile, path: &Path) -> BackupPreview {
         has_settings: store(STORE_SETTINGS).is_some(),
         // The bytes are the caller's: the file read or written.
         digest: String::new(),
+        platforms: Vec::new(),
     }
 }
 

@@ -17,42 +17,38 @@ fn decrypted(path: &Path) -> Option<Vec<u8>> {
     read_decrypted_bytes(path).ok()
 }
 
-#[test]
-fn a_failed_file_capture_keeps_the_previous_capture_decryptable() {
-    let dir = scratch_dir("replace-file-fail");
-    let live = dir.join("live.dat");
-    let dest = dir.join("snap").join("token.dat");
-    fs::write(&live, b"first session").unwrap();
-    replace_encrypted_file(&live, &dest).unwrap();
-    let entries = crate::secrets::backend::entry_count();
-
-    // The launcher still holds the file: the read fails.
-    let error = replace_encrypted_file(&dir.join("missing.dat"), &dest).unwrap_err();
-
-    assert!(error.contains("Could not read"), "{error}");
-    assert_eq!(decrypted(&dest).as_deref(), Some(&b"first session"[..]));
-    assert_eq!(crate::secrets::backend::entry_count(), entries);
-    assert!(!capture_sibling(&dest, CAPTURE_TMP_SUFFIX).exists());
-    let _ = fs::remove_dir_all(&dir);
+fn replace_encrypted_dir(
+    source: &Path,
+    dest: &Path,
+    options: DirCopyOptions,
+) -> Result<(), String> {
+    replace_dir_with(dest, |staged| encrypted_copy_dir(source, staged, options))
 }
 
 #[test]
-fn a_file_recapture_frees_the_previous_secret_after_the_swap() {
-    let dir = scratch_dir("replace-file-ok");
-    let live = dir.join("live.dat");
-    let dest = dir.join("token.dat");
-    let before = crate::secrets::backend::entry_count();
-    fs::write(&live, b"first session").unwrap();
-    replace_encrypted_file(&live, &dest).unwrap();
-    fs::write(&live, b"second session").unwrap();
-    replace_encrypted_file(&live, &dest).unwrap();
+fn a_duplicated_snapshot_outlives_the_one_it_was_copied_from() {
+    let dir = scratch_dir("duplicate");
+    let first = dir.join("first");
+    write_encrypted_bytes(&first.join("nested").join("a.dat"), b"alpha").unwrap();
+    fs::write(first.join("legacy.dat"), b"plain").unwrap();
+    // The session had this folder and nothing in it.
+    fs::create_dir_all(first.join("empty")).unwrap();
+    let second = dir.join("second");
 
-    assert_eq!(decrypted(&dest).as_deref(), Some(&b"second session"[..]));
-    assert_eq!(crate::secrets::backend::entry_count(), before + 1);
+    duplicate_snapshot(&first, &second).unwrap();
+    duplicate_snapshot(&dir.join("missing"), &second.join("missing")).unwrap();
+    discard_dir(&first);
 
-    replace_encrypted_bytes(&dest, b"a registry value").unwrap();
-    assert_eq!(decrypted(&dest).as_deref(), Some(&b"a registry value"[..]));
-    assert_eq!(crate::secrets::backend::entry_count(), before + 1);
+    assert_eq!(
+        decrypted(&second.join("nested").join("a.dat")).as_deref(),
+        Some(&b"alpha"[..])
+    );
+    assert_eq!(
+        decrypted(&second.join("legacy.dat")).as_deref(),
+        Some(&b"plain"[..])
+    );
+    assert!(second.join("empty").is_dir());
+    assert!(!second.join("missing").exists());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -134,6 +130,38 @@ fn a_swap_interrupted_between_its_renames_is_recovered() {
     let error = replace_dir_with(&dest, |_| Err("still locked".to_string())).unwrap_err();
 
     assert_eq!(error, "still locked");
+    assert_eq!(
+        decrypted(&dest.join("a.dat")).as_deref(),
+        Some(&b"alpha"[..])
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// Regression: the capture went on without the one set aside, then dropped it.
+#[cfg(windows)]
+#[test]
+fn a_capture_waits_until_the_one_set_aside_is_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = scratch_dir("replace-dir-held");
+    let dest = dir.join("session");
+    let aside = capture_sibling(&dest, CAPTURE_OLD_SUFFIX);
+    write_encrypted_bytes(&aside.join("a.dat"), b"alpha").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(aside.join("a.dat"))
+        .unwrap();
+    let mut staged = false;
+    let replaced = replace_dir_with(&dest, |to| {
+        staged = true;
+        write_encrypted_bytes(&to.join("b.dat"), b"beta")
+    });
+    assert!(settle_interrupted_captures(&dir).is_err());
+    drop(held);
+
+    assert!(replaced.is_err() && !staged);
+    settle_interrupted_captures(&dir).unwrap();
     assert_eq!(
         decrypted(&dest.join("a.dat")).as_deref(),
         Some(&b"alpha"[..])
