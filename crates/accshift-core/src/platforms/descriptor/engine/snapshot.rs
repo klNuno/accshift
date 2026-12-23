@@ -361,7 +361,7 @@ impl DescriptorService {
     }
 
     /// Whether this account has anything worth restoring.
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(super) fn has_snapshot(&self, app: &dyn AppContext, account_id: &str) -> bool {
         self.snapshot_has_content(app, account_id)
     }

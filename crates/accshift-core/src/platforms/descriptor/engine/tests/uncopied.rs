@@ -210,6 +210,7 @@ fn a_session_that_cannot_be_listed_stays_and_leaves_no_capture() {
 
 /// A switch from Anna to Carla cut after its first step. Anna has a previous
 /// capture too.
+#[cfg(windows)]
 fn cut(tag: &str) -> (DescriptorService, Ctx, PathBuf) {
     let (service, ctx, live) = setup(tag);
     add(&service, &ctx, &live, CARLA, "carla");
@@ -218,6 +219,7 @@ fn cut(tag: &str) -> (DescriptorService, Ctx, PathBuf) {
     (service, ctx, live)
 }
 
+#[cfg(windows)]
 #[test]
 fn half_a_session_left_by_a_cut_is_neither_added_nor_erased() {
     let _config = config_guard();
@@ -252,6 +254,7 @@ fn half_a_session_left_by_a_cut_is_neither_added_nor_erased() {
     assert_added(&service, &ctx, &live, "dora", &[CARLA, ANNA]);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_session_a_cut_switch_gives_back_is_listed_once() {
     let _config = config_guard();
