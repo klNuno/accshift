@@ -125,6 +125,9 @@ pub(super) enum CaptureRefusal {
 /// the client closes. A profile without one may adopt a live account that is
 /// new, or be refreshed unnamed while it is current. Anything else would save
 /// the wrong account's files.
+///
+/// [`IdentityCheck::Mismatch`] never gets here: the caller refuses it first, in
+/// words of its own.
 pub(super) fn refuse_manual_capture(
     profiles: &[RiotProfileConfig],
     current_profile_id: &str,
