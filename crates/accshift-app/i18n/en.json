@@ -334,6 +334,7 @@
   "platform.renamePlaceholder": "Account name",
   "platform.newAccountPending": "Waiting...",
   "platform.setupBusy": "Another accshift operation is running. Waiting for it to finish.",
+  "platform.setupCloseLauncher": "{launcher} is still running and could not be closed ({process}). Close it and the account will be saved automatically.",
   "platform.renameNewAccount": "Name this account",
   "platform.copyLabelAccountId": "Account ID",
   "platform.forget": "Forget",

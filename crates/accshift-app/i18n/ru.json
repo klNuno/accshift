@@ -334,6 +334,7 @@
   "platform.renamePlaceholder": "Имя аккаунта",
   "platform.newAccountPending": "Ожидание...",
   "platform.setupBusy": "Выполняется другая операция accshift. Ожидание её завершения.",
+  "platform.setupCloseLauncher": "{launcher} всё ещё запущен, закрыть его не удалось ({process}). Закройте его, и аккаунт сохранится автоматически.",
   "platform.renameNewAccount": "Назовите этот аккаунт",
   "platform.copyLabelAccountId": "ID аккаунта",
   "platform.forget": "Забыть",
