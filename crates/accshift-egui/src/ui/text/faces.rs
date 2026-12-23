@@ -337,7 +337,8 @@ impl Catalog {
     fn add_system(&mut self) {
         // No CoreText query: the files every macOS ships. PingFang moved to
         // the font asset store in 10.15, Hiragino Sans GB stayed (Han and
-        // kana), Apple SD Gothic Neo draws Hangul.
+        // kana), Apple SD Gothic Neo draws Hangul, Arial Unicode the scripts
+        // no other face here has ([`super::missing`]).
         let known: &[(&str, &str, u32, u16)] = &[
             ("system-ui", "/System/Library/Fonts/SFNS.ttf", 0, 400),
             ("helvetica", "/System/Library/Fonts/Helvetica.ttc", 0, 400),
@@ -362,6 +363,12 @@ impl Catalog {
                 400,
             ),
             ("menlo", "/System/Library/Fonts/Menlo.ttc", 0, 400),
+            (
+                "arial unicode ms",
+                "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                0,
+                400,
+            ),
         ];
         for &(family, path, index, weight) in known {
             let path = PathBuf::from(path);
@@ -405,7 +412,7 @@ impl Catalog {
         }
     }
 
-    fn entries(&self, family: &str) -> Option<&[Entry]> {
+    pub(super) fn entries(&self, family: &str) -> Option<&[Entry]> {
         if let Some(list) = self.families.get(family) {
             return Some(list);
         }
@@ -425,24 +432,32 @@ impl Catalog {
         weight: u16,
         load: &mut dyn FnMut(&Source) -> Option<&'static [u8]>,
     ) -> Option<Choice> {
-        let entries = self.entries(family)?;
-        // A family of one file may be a variable font: its named instances
-        // are its weights, as DirectWrite lists them.
-        if let [entry] = entries {
-            if let Some(bytes) = load(&entry.source) {
-                let weights = instance_weights(bytes, entry.index);
-                if let Some(w) = nearest_weight(weights.iter().map(|w| *w as u16), weight) {
-                    return Some(Choice {
-                        entry: entry.clone(),
-                        wght: Some(f32::from(w)),
-                    });
-                }
+        pick(self.entries(family)?, weight, load)
+    }
+}
+
+/// The one of a family's `entries` that draws it at `weight`.
+pub fn pick(
+    entries: &[Entry],
+    weight: u16,
+    load: &mut dyn FnMut(&Source) -> Option<&'static [u8]>,
+) -> Option<Choice> {
+    // A family of one file may be a variable font: its named instances
+    // are its weights, as DirectWrite lists them.
+    if let [entry] = entries {
+        if let Some(bytes) = load(&entry.source) {
+            let weights = instance_weights(bytes, entry.index);
+            if let Some(w) = nearest_weight(weights.iter().map(|w| *w as u16), weight) {
+                return Some(Choice {
+                    entry: entry.clone(),
+                    wght: Some(f32::from(w)),
+                });
             }
         }
-        let w = nearest_weight(entries.iter().map(|e| e.weight), weight)?;
-        let entry = entries.iter().find(|e| e.weight == w)?.clone();
-        Some(Choice { entry, wght: None })
     }
+    let w = nearest_weight(entries.iter().map(|e| e.weight), weight)?;
+    let entry = entries.iter().find(|e| e.weight == w)?.clone();
+    Some(Choice { entry, wght: None })
 }
 
 /// `wght` values of the named instances of a variable font, empty for a

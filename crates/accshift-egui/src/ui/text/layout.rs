@@ -4,7 +4,7 @@ use egui::epaint::text::{Glyph, Row};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{pos2, vec2, Align, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2, Rect};
 
-use super::book::{need_cjk, resolve, resolve_fallback};
+use super::book::{find_missing, need_cjk, resolve, resolve_fallback};
 #[cfg(windows)]
 use super::dwrite;
 use super::fallback::{fallback_kinds, is_han, needs_cjk_faces, Fallback};
@@ -209,6 +209,7 @@ fn layout_at(
     };
 
     let mut galley = ctx.fonts_mut(|f| f.layout_job(job(0.0)));
+    find_missing(ctx);
     // A wrapped line starts on the device grid in Blink, but egui keeps the
     // sub-pixel phase its glyphs had in the paragraph: each line after the
     // first is laid out again on its own.

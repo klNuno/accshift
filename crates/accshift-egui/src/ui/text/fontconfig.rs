@@ -205,23 +205,8 @@ pub fn resolve(
         .iter()
         .map(|&w| pattern_at(query.pattern, w))
         .collect();
-    let answers = run(&patterns);
-    let mut out: Vec<Entry> = Vec::new();
-    for (&weight, answer) in query.weights.iter().zip(answers) {
-        let Some((path, index)) = answer.as_deref().and_then(parse_match) else {
-            continue;
-        };
-        let duplicate = out
-            .iter()
-            .any(|e| e.index == index && e.source == Source::File(path.clone()));
-        if !duplicate && exists(&path) {
-            out.push(Entry {
-                source: Source::File(path),
-                index,
-                weight,
-            });
-        }
-    }
+    let mut out = answered(query.weights, run(&patterns));
+    out.retain(|e| matches!(&e.source, Source::File(path) if exists(path)));
     if out.is_empty() {
         for &(path, index, weight) in query.fixed {
             let path = PathBuf::from(path);
@@ -234,6 +219,40 @@ pub fn resolve(
             }
         }
     }
+    out
+}
+
+/// The faces of fontconfig's `answers` at `weights`, each file kept once.
+fn answered(weights: &[u16], answers: Vec<Option<String>>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for (&weight, answer) in weights.iter().zip(answers) {
+        let Some((path, index)) = answer.as_deref().and_then(parse_match) else {
+            continue;
+        };
+        let source = Source::File(path);
+        if !out.iter().any(|e| e.index == index && e.source == source) {
+            out.push(Entry {
+                source,
+                index,
+                weight,
+            });
+        }
+    }
+    out
+}
+
+/// The installed faces that draw `c`, regular and bold. fontconfig always
+/// answers something, its closest face when none has the character: `draws`
+/// drops those. Colour faces go last, egui draws outlines only.
+pub fn covering(
+    c: char,
+    run: &mut dyn FnMut(&[String]) -> Vec<Option<String>>,
+    draws: &dyn Fn(&Entry) -> bool,
+) -> Vec<Entry> {
+    let pattern = format!("sans-serif:color=false:charset={:x}", c as u32);
+    let weights = [400, 700];
+    let mut out = answered(&weights, run(&weights.map(|w| pattern_at(&pattern, w))));
+    out.retain(|e| draws(e));
     out
 }
 
@@ -419,6 +438,37 @@ mod tests {
         let mut missing = |patterns: &[String]| vec![None; patterns.len()];
         let fixed = resolve(query(&[SYSTEM_MATH]), &mut missing, &exists);
         assert_eq!(fixed, vec![file(regular, 400), file(bold, 700)]);
+    }
+
+    /// A Thai letter: the regular and the bold that draw it are kept, the
+    /// closest face fontconfig answers when none does is not.
+    #[test]
+    fn a_character_gets_the_faces_that_draw_it() {
+        let thai = |file: &str| format!("/fonts/{file}.ttf\n0");
+        let (regular, bold) = (thai("Thai-Regular"), thai("Thai-Bold"));
+        let answers = [
+            (
+                "sans-serif:color=false:charset=e01:weight=80",
+                regular.as_str(),
+            ),
+            (
+                "sans-serif:color=false:charset=e01:weight=200",
+                bold.as_str(),
+            ),
+            (
+                "sans-serif:color=false:charset=905:weight=80",
+                "/fonts/DejaVuSans.ttf\n0",
+            ),
+        ];
+        let draws = |e: &Entry| matches!(&e.source, Source::File(p) if p.to_string_lossy().contains("Thai"));
+        let found = covering('\u{E01}', &mut fake(&answers), &draws);
+        assert_eq!(
+            found.iter().map(|e| e.weight).collect::<Vec<_>>(),
+            [400, 700]
+        );
+        assert!(covering('\u{905}', &mut fake(&answers), &draws).is_empty());
+        let mut absent = |patterns: &[String]| vec![None; patterns.len()];
+        assert!(covering('\u{E01}', &mut absent, &|_| true).is_empty());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use egui::{Context, FontData, FontDefinitions, FontFamily, Id};
 use super::dwrite;
 use super::faces::{self, Catalog, Choice, FaceMetrics, Source};
 use super::fallback::Fallback;
+use super::missing::{self, Faces, Find, Missing};
 use super::{gamma, SEMIBOLD, UI_STACK};
 use crate::ui::css;
 
@@ -36,6 +37,15 @@ pub(super) struct Book {
     proportional: Vec<String>,
     /// Faces of the UI stack at 600 ([`SEMIBOLD`]).
     semibold: Vec<String>,
+    /// The characters no face has, noted by egui's layout.
+    missing: Arc<Missing>,
+    /// How their faces are found.
+    pub(super) find: Find,
+    /// The faces found for them. They close every family.
+    found: Vec<Faces>,
+    /// The weight each family of `families` was first made for: the one its
+    /// `found` faces are picked at.
+    weights: HashMap<String, u16>,
     dirty: bool,
 }
 
@@ -59,6 +69,10 @@ pub(super) fn book(ctx: &Context) -> SharedBook {
                 resolved: HashMap::new(),
                 proportional: Vec::new(),
                 semibold: Vec::new(),
+                missing: Arc::default(),
+                find: missing::find,
+                found: Vec::new(),
+                weights: HashMap::new(),
                 dirty: false,
             }))
         })
@@ -68,7 +82,7 @@ pub(super) fn book(ctx: &Context) -> SharedBook {
 
 /// Face file bytes, mapped once per process and kept for its lifetime (egui
 /// holds them as long as the fonts live).
-fn bytes(source: &Source) -> Option<&'static [u8]> {
+pub(super) fn bytes(source: &Source) -> Option<&'static [u8]> {
     type Files = Mutex<HashMap<PathBuf, Option<&'static [u8]>>>;
     static FILES: OnceLock<Files> = OnceLock::new();
     match source {
@@ -202,6 +216,7 @@ impl Book {
             let name = keys.join("|");
             if !self.families.contains_key(&name) {
                 self.families.insert(name.clone(), keys);
+                self.weights.insert(name.clone(), weight);
                 self.dirty = true;
             }
             Resolved {
@@ -253,6 +268,7 @@ impl Book {
         let joined = keys.join("|");
         if !self.families.contains_key(&joined) {
             self.families.insert(joined.clone(), keys);
+            self.weights.insert(joined.clone(), weight);
             self.dirty = true;
         }
         let family = Some(FontFamily::Name(joined.into()));
@@ -292,7 +308,40 @@ impl Book {
         }
     }
 
-    fn definitions(&self) -> FontDefinitions {
+    /// The keys of the `found` faces at `weight`.
+    fn found_keys(&mut self, weight: u16) -> Vec<String> {
+        let found = self.found.clone();
+        found
+            .iter()
+            .filter_map(|faces| {
+                let choice = faces::pick(faces, weight, &mut |s| bytes(s))?;
+                self.load(&choice, ALIAS_PPEM).map(|(key, _)| key)
+            })
+            .collect()
+    }
+
+    /// Everything loaded, for egui. The `found` faces join the families here
+    /// and not in their names: a text laid out this frame keeps its family.
+    fn definitions(&mut self) -> FontDefinitions {
+        let mut closing: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+        if !self.found.is_empty() {
+            let mut weights: Vec<u16> = self.weights.values().copied().collect();
+            weights.extend([400, 600]);
+            for weight in weights {
+                if let std::collections::btree_map::Entry::Vacant(slot) = closing.entry(weight) {
+                    slot.insert(self.found_keys(weight));
+                }
+            }
+        }
+        let close = |mut keys: Vec<String>, weight: u16| {
+            for key in closing.get(&weight).into_iter().flatten() {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+            keys
+        };
+        self.dirty = false;
         let defaults = FontDefinitions::default();
         let mut defs = FontDefinitions::empty();
         for (key, data) in &self.faces {
@@ -301,11 +350,10 @@ impl Book {
         for (name, data) in &defaults.font_data {
             defs.font_data.insert(format!("egui:{name}"), data.clone());
         }
-        let egui_name = |k: &String| k.clone();
         for (name, keys) in &self.families {
             defs.families.insert(
                 FontFamily::Name(name.as_str().into()),
-                keys.iter().map(egui_name).collect(),
+                close(keys.clone(), self.weights.get(name).copied().unwrap_or(400)),
             );
         }
         let mut proportional = self.proportional.clone();
@@ -323,6 +371,8 @@ impl Book {
         } else {
             self.semibold.clone()
         };
+        let semibold = close(semibold, 600);
+        let proportional = close(proportional, 400);
         defs.families
             .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
         defs.families
@@ -339,7 +389,6 @@ pub(super) fn resolve(ctx: &Context, stack: &Arc<str>, weight: u16, ppem: f32) -
     let mut b = book.lock().ok()?;
     let r = b.resolve(stack, weight, ppem);
     if b.dirty {
-        b.dirty = false;
         ctx.set_fonts(b.definitions());
     }
     r
@@ -357,10 +406,39 @@ pub(super) fn resolve_fallback(
     let mut b = book.lock().ok()?;
     let r = b.resolve_fallback(stack, weight, ppem, kind);
     if b.dirty {
-        b.dirty = false;
         ctx.set_fonts(b.definitions());
     }
     r
+}
+
+/// Looks for the faces of the characters the last layout had none for.
+pub(super) fn find_missing(ctx: &Context) {
+    let book = book(ctx);
+    let Ok(b) = book.lock() else {
+        return;
+    };
+    let chars = b.missing.take();
+    if !chars.is_empty() {
+        missing::look_up(ctx, chars, b.find);
+    }
+}
+
+/// Closes every family with `found`, from the next frame.
+pub(super) fn add_found(ctx: &Context, found: Vec<Faces>) {
+    let book = book(ctx);
+    let Ok(mut b) = book.lock() else {
+        return;
+    };
+    let before = b.found.len();
+    for faces in found {
+        if !b.found.contains(&faces) {
+            b.found.push(faces);
+        }
+    }
+    if b.found.len() > before {
+        ctx.set_fonts(b.definitions());
+        ctx.request_repaint();
+    }
 }
 
 /// Han or kana showed up: the CJK fallback faces join every family, the UI
@@ -378,7 +456,6 @@ pub(super) fn need_cjk(ctx: &Context) -> bool {
     b.resolved.clear();
     b.fallbacks.clear();
     b.warm();
-    b.dirty = false;
     ctx.set_fonts(b.definitions());
     true
 }
@@ -396,8 +473,8 @@ pub fn install(ctx: &Context, cjk: bool) {
         b.resolved.clear();
         b.fallbacks.clear();
         b.warm();
-        b.dirty = false;
         ctx.set_fonts(b.definitions());
+        ctx.set_font_providers(vec![b.missing.clone()]);
     }
     let options = text_options();
     ctx.all_styles_mut(|s| s.visuals.text_options = options);

@@ -278,6 +278,116 @@ fn emoji_hangul_and_kana_have_a_face_on_windows() {
     }
 }
 
+/// Lays `text` out frame after frame, up to 10 s, until every character
+/// has a face; whether they do.
+#[cfg(any(windows, target_os = "macos"))]
+fn drawn_in_time(ctx: &Context, text: &str) -> bool {
+    let style = TextStyle::new(13.0, 500);
+    let font = |ctx: &Context| {
+        let family = super::book::resolve(ctx, &style.family, 500, 13.0)?.family;
+        Some(egui::FontId::new(13.0, family))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let drawn = frames(ctx, 1, |ctx| {
+            layout(ctx, text, &style, at(0.0)).is_some()
+                && font(ctx).is_some_and(|id| ctx.fonts_mut(|f| f.has_glyphs(&id, text)))
+        });
+        if drawn || std::time::Instant::now() > deadline {
+            return drawn;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Neither Segoe UI nor San Francisco has these scripts, and every Windows
+/// and macOS ships a face that does.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn names_in_any_script_get_a_face() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    for name in [
+        "\u{E2A}\u{E21}\u{E0A}\u{E32}\u{E22}",
+        "\u{905}\u{930}\u{94D}\u{91C}\u{941}\u{928}",
+        "\u{645}\u{631}\u{64A}\u{645}",
+    ] {
+        assert!(drawn_in_time(&ctx, name), "{name:?} has no face");
+    }
+}
+
+/// U+10380, a cuneiform letter no UI face, bundled face or egui font has.
+const NO_FACE: &str = "\u{10380}";
+
+/// Installs the fonts with `find` instead of the system's answer and draws
+/// [`NO_FACE`] at three weights until `done`, for 10 s at most.
+fn draw_no_face(find: super::missing::Find, done: impl Fn(&Context) -> bool) -> Context {
+    let ctx = Context::default();
+    install(&ctx, false);
+    book(&ctx).lock().unwrap().find = find;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done(&ctx) && std::time::Instant::now() < deadline {
+        frames(&ctx, 1, |ctx| {
+            for weight in [400, 500, 700] {
+                let style = TextStyle::new(13.0, weight);
+                let laid = layout(ctx, NO_FACE, &style, at(0.0));
+                assert!(
+                    laid.is_some(),
+                    "the text shows while its face is looked for"
+                );
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    ctx
+}
+
+#[test]
+fn a_character_without_a_face_is_asked_for_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let ctx = draw_no_face(
+        |_| {
+            assert!(std::thread::current().name() == Some("font-fallback"));
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        },
+        |_| ASKED.load(Ordering::SeqCst) > 0,
+    );
+    // The CJK faces rebuild every font: the answer outlives them.
+    frames(&ctx, 6, |ctx| {
+        for text in [NO_FACE, "\u{3042}", "covered"] {
+            layout(ctx, text, &TextStyle::new(13.0, 600), at(0.0));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    });
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_found_face_closes_every_family_under_its_name() {
+    let closed = |ctx: &Context| {
+        ctx.fonts(|f| {
+            f.definitions()
+                .families
+                .values()
+                .all(|keys| keys.last().is_some_and(|key| key.starts_with("Found.ttf")))
+        })
+    };
+    // Every layout of these frames is drawn: no family changes its name.
+    let ctx = draw_no_face(
+        |_| {
+            vec![super::faces::Entry {
+                source: super::faces::Source::Bundled("Found.ttf", super::faces::VT323),
+                index: 0,
+                weight: 400,
+            }]
+        },
+        |ctx| ctx.cumulative_pass_nr() > 0 && closed(ctx),
+    );
+    assert!(closed(&ctx));
+}
+
 #[test]
 fn caret_offsets_pair_glyphs_and_characters() {
     // One glyph per character.
