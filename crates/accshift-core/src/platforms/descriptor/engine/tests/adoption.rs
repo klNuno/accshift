@@ -219,3 +219,26 @@ fn an_account_forgotten_under_an_id_we_minted_stays_forgotten() {
     assert!(!service.has_snapshot(&*ctx, SNOWFLAKE));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// These launchers leave as much when nobody is signed in: a store with no id,
+/// or an id in a log. An add goes on, and lists nobody.
+#[test]
+fn an_add_goes_on_where_an_id_or_a_store_proves_no_session() {
+    let _config = config_guard();
+    let root = scratch("adopt-no-proof");
+    let ctx = TempCtx { root: root.clone() };
+    let live = root.join("chat");
+    let store = live.join("Local Storage").join("leveldb");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("000003.log"), b"theme dark").unwrap();
+    let chat = hook_service(&live);
+    assert_eq!(chat.begin(&ctx).unwrap().state, "waiting_for_client");
+    assert!(chat.read_accounts(&ctx).unwrap().is_empty());
+    assert!(!store.exists());
+
+    let live = root.join("log");
+    write_log(&live, UUID_ONE, Duration::ZERO);
+    let logged = log_service(&live);
+    assert_eq!(logged.begin(&ctx).unwrap().state, "waiting_for_client");
+    assert!(!logged.snapshot_root(&ctx, UUID_ONE).unwrap().exists());
+}

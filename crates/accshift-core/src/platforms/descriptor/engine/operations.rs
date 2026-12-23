@@ -284,7 +284,7 @@ impl DescriptorService {
         let unknown = if matches!(source, IdentitySource::Synthetic) {
             self.unlisted_session(app, &runtime, &cfg)?
         } else {
-            live.filter(|found| {
+            live.clone().filter(|found| {
                 runtime.profile.setup.adopt_signed_in
                     && !blocked.contains(&found.id)
                     && tracked.is_none()
@@ -294,7 +294,20 @@ impl DescriptorService {
             return Ok(BeginOutcome::Adopted(status));
         }
 
+        let captured = |found: &HookIdentity| self.require_snapshot(app, &runtime, &found.id);
+        let had_one = live.as_ref().is_some_and(|found| captured(found).is_ok());
         self.capture_current_account(app)?;
+        // The file that names the account goes with its session. An id nothing
+        // was ever captured under is a sign-in the descriptor does not find.
+        if source.session_file().is_some() && !had_one {
+            let uncopied = match &live {
+                Some(found) => !blocked.contains(&found.id) && captured(found).is_err(),
+                None => self.holds_uncopied_session(app, &runtime)?,
+            };
+            if uncopied {
+                return Err(self.unnamed_session_error());
+            }
+        }
 
         if !close_first {
             self.quit_and_wait(app, closed)?;

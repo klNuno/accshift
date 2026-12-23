@@ -223,6 +223,8 @@ may be half a session: the add stops, as below, until the user signs out.
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
 sign back in when that is already done, rather than replace it with no copy kept.
+With `jsonFile` and `iniFile` an add also stops there without `captureWhen`, and when
+the file holds an id for which no session was ever captured.
 
 ### `state`: what is captured and restored
 
