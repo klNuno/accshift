@@ -3,12 +3,21 @@
 use std::time::Instant;
 
 use egui_winit::winit::event_loop::ActiveEventLoop;
+use egui_winit::winit::window::Window;
 
 use crate::window::tray::Tray;
 
 use super::platform::{frame_interval, geometry};
 use super::present::Present;
 use super::{Runner, UserEvent, HEAL_STEPS};
+
+/// Takes the window off the screen before the close sequence blocks its
+/// thread, which may last as long as a switch.
+pub(super) fn put_away(window: &Window) {
+    window.set_visible(false);
+    #[cfg(target_os = "linux")]
+    crate::window::wayland::minimize_now(window);
+}
 
 impl Runner {
     /// The frame interval from the refresh rate of the monitor the window
@@ -162,7 +171,7 @@ impl Runner {
         if let Some(live) = &mut self.live {
             let geometry = geometry(&live.window);
             let window = &live.window;
-            live.shell.close(geometry, || window.set_visible(false));
+            live.shell.close(geometry, || put_away(window));
         }
         event_loop.exit();
     }

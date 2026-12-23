@@ -28,6 +28,24 @@ pub fn is_wayland(window: &impl HasDisplayHandle) -> bool {
     )
 }
 
+/// Minimizes a Wayland window at once, for a caller about to block its
+/// thread: nothing hides such a window, and winit sends the request only when
+/// its loop turns again. Does nothing on X11.
+pub fn minimize_now(window: &Window) {
+    let Ok(RawDisplayHandle::Wayland(display)) =
+        window.display_handle().map(|display| display.as_raw())
+    else {
+        return;
+    };
+    window.set_minimized(true);
+    // SAFETY: the window keeps the display open, and this guest backend is
+    // dropped before the borrow of the window ends.
+    let conn = Connection::from_backend(unsafe {
+        Backend::from_foreign_display(display.display.as_ptr().cast())
+    });
+    let _ = conn.flush();
+}
+
 struct State;
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {

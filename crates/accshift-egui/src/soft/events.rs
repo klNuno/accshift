@@ -23,6 +23,7 @@ use super::platform::{
     context_menu_key, frame_interval, geometry, hwnd, is_shortcut_press, take_content_lost,
 };
 use super::present::{backdrop_op, Canvas, Faults};
+use super::window_ops::put_away;
 use super::{Live, Runner, UserEvent};
 
 impl ApplicationHandler<UserEvent> for Runner {
@@ -292,7 +293,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         if let Some(live) = &mut self.live {
             let geometry = geometry(&live.window);
             let window = &live.window;
-            live.shell.close(geometry, || window.set_visible(false));
+            live.shell.close(geometry, || put_away(window));
         }
     }
 
