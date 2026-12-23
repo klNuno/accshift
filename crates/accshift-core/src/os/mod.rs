@@ -104,7 +104,7 @@ fn detach_stdio(command: &mut std::process::Command) -> &mut std::process::Comma
 /// which outlives accshift and must take nothing of it along.
 #[cfg(target_os = "windows")]
 pub fn start_launcher(command: &mut std::process::Command) -> std::io::Result<()> {
-    detach_stdio(command).spawn().map(drop)
+    windows::start_launcher(command)
 }
 
 /// See the Windows variant above.
