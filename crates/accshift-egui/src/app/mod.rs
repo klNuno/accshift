@@ -252,6 +252,23 @@ pub struct Booted {
     secure_in_settings: bool,
 }
 
+/// What became of a switch that was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchStart {
+    Started,
+    /// An add still holds the launcher: it runs once that is over.
+    Waiting,
+    Refused,
+}
+
+/// A switch asked while an add still held its launcher.
+struct WaitingSwitch {
+    platform: String,
+    account: String,
+    /// An external link leaves the open setup alone.
+    keeps_setup: bool,
+}
+
 type SubmenuJob = Pending<BackendResult<Vec<AppMenuEntry>>>;
 
 /// The application model. See the module documentation.
@@ -305,9 +322,7 @@ pub struct AppModel {
     /// The platform id and the job of a menu switch: it owns the same
     /// launchers as a grid or persona switch.
     menu_switch: Option<(&'static str, Pending<TaskOutcome>)>,
-    /// A switch asked while an add still held its launcher: its platform and
-    /// account.
-    waiting_switch: Option<(String, String)>,
+    waiting_switch: Option<WaitingSwitch>,
     /// The logs folder opening from a toast.
     logs_job: Option<Pending<BackendResult<()>>>,
     rename_jobs: Vec<Pending<BackendResult<()>>>,

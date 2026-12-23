@@ -220,7 +220,7 @@ impl AppModel {
 
     /// A result waits for the destination loader. A changed tab,
     /// lock, failed read or removed account cancels it, without a name fallback.
-    pub(super) fn finish_palette_switch(&mut self) {
+    pub(super) fn finish_palette_switch(&mut self, ctx: &Context) {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
@@ -246,7 +246,7 @@ impl AppModel {
             return; // The destination grid shows the read error.
         }
         if loader.account(&account).is_some() {
-            self.switch_loaded_account(&account);
+            self.switch_loaded_account(ctx, &account);
         } else if let Some(def) = b.accounts.registry.definition(&b.nav.active_tab) {
             let text = Text::with(
                 "toast.deepLinkAccountNotFound",

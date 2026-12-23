@@ -2,9 +2,10 @@
 
 use std::time::Instant;
 
+use accshift_app::lifecycle::deep_link::DeepLinkAnswer;
 use egui::{Context, ViewportCommand};
 
-use super::{platforms, Action, AppModel};
+use super::{platforms, Action, AppModel, SwitchStart, WaitingSwitch};
 use crate::ui::components::command_palette::PaletteEvent;
 use crate::ui::components::secure_overlays::{PinEvent, StreamerEvent};
 use crate::ui::components::toast::ToastEvent;
@@ -74,7 +75,7 @@ impl AppModel {
                 self.maximize_button = rect;
             }
             Action::Refresh => self.refresh_accounts(),
-            Action::AccountSwitch(id) => self.account_switch(&id),
+            Action::AccountSwitch(id) => self.account_switch(ctx, &id),
             Action::AccountActivate(id) => self.account_activate(&id),
             Action::AddAccount => self.add_account(),
             Action::CancelSetup => self.cancel_add_flow(),
@@ -151,7 +152,7 @@ impl AppModel {
     /// A card's switch. In bulk edit the click toggles the account instead,
     /// unless it ends a paint drag. A pending setup card does not switch;
     /// another card drops a setup of this tab first.
-    fn account_switch(&mut self, id: &str) {
+    fn account_switch(&mut self, ctx: &Context, id: &str) {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
@@ -161,27 +162,54 @@ impl AppModel {
             }
             return;
         }
-        self.switch_loaded_account(id);
+        self.switch_loaded_account(ctx, id);
     }
 
     /// The card's switch of an account of the active tab, also run by a
     /// global shortcut once its walk reached the tab: a card still in setup
-    /// does nothing, a conflicting add flow is dropped. True when the switch
-    /// started.
-    pub(super) fn switch_loaded_account(&mut self, id: &str) -> bool {
+    /// does nothing, a conflicting add flow is dropped.
+    pub(super) fn switch_loaded_account(&mut self, ctx: &Context, id: &str) -> SwitchStart {
         let Some(b) = self.booted.as_mut() else {
-            return false;
+            return SwitchStart::Refused;
         };
         if b.accounts.is_pending_setup(id) {
-            return false;
+            return SwitchStart::Refused;
         }
         let tab = b.nav.active_tab.clone();
         b.accounts
             .cancel_add_flow_if_conflicting(&self.jobs, &tab, &tab, Some(id));
-        // The add still holds the launcher: the switch starts once it is over.
+        self.switch_after_add(ctx, id, false)
+    }
+
+    /// An external link's switch. It leaves a setup open, as links always
+    /// did, but waits like a card while an add holds the launcher.
+    pub(super) fn switch_linked_account(&mut self, ctx: &Context, id: &str) -> SwitchStart {
+        self.switch_after_add(ctx, id, true)
+    }
+
+    /// Switches to a loaded account of the active tab, once no add holds the
+    /// launcher any more.
+    fn switch_after_add(&mut self, ctx: &Context, id: &str, keeps_setup: bool) -> SwitchStart {
+        let Some(b) = self.booted.as_mut() else {
+            return SwitchStart::Refused;
+        };
         if b.accounts.add_settling() {
-            self.waiting_switch = Some((tab, id.to_owned()));
-            return false;
+            let waiting = WaitingSwitch {
+                platform: b.nav.active_tab.clone(),
+                account: id.to_owned(),
+                keeps_setup,
+            };
+            let same = |old: &WaitingSwitch| {
+                old.platform == waiting.platform && old.account == waiting.account
+            };
+            let replaced = self.waiting_switch.as_ref().is_some_and(|old| !same(old));
+            self.waiting_switch = Some(waiting);
+            // Its card shows the wait from the next frame on.
+            ctx.request_repaint();
+            if replaced {
+                self.waiting_link_dropped(ctx, DeepLinkAnswer::Switched(false));
+            }
+            return SwitchStart::Waiting;
         }
         let account = b
             .accounts
@@ -191,30 +219,59 @@ impl AppModel {
             .iter()
             .find(|a| a.id == id)
             .cloned();
-        account.is_some_and(|account| self.switch_account(&account))
+        if account.is_some_and(|account| self.switch_account(&account)) {
+            SwitchStart::Started
+        } else {
+            SwitchStart::Refused
+        }
     }
 
-    /// Runs the switch that waited for an add to end. Leaving its tab, a lock
-    /// or a restore drops it.
-    pub(super) fn finish_waiting_switch(&mut self) {
-        let Some((platform, account)) = self.waiting_switch.take() else {
+    /// Runs the switch that waited for an add to end, and tells the link that
+    /// asked for it. Leaving its tab, a lock or a restore drops it.
+    pub(super) fn finish_waiting_switch(&mut self, ctx: &Context) {
+        let Some(waiting) = self.waiting_switch.take() else {
             return;
         };
         let restart = self.backup.restart_needed();
-        let Some(b) = self
-            .booted
-            .as_mut()
-            .filter(|b| !restart && b.nav.active_tab == platform && b.search_allowed())
-        else {
+        let linked = self.link_waits_for_add();
+        let Some(b) = self.booted.as_mut() else {
             return;
         };
+        let locked = b.secure.is_pin_locked() || b.secure.is_backend_locked();
+        // A link or a shortcut needs no visible grid, a card does.
+        let allowed = !locked && (linked || b.search_allowed());
+        if restart || !allowed || b.nav.active_tab != waiting.platform {
+            ctx.request_repaint();
+            self.waiting_link_dropped(
+                ctx,
+                if locked {
+                    DeepLinkAnswer::Locked
+                } else {
+                    DeepLinkAnswer::Switched(false)
+                },
+            );
+            return;
+        }
         // The add may only now have opened the setup to cancel.
-        b.accounts
-            .cancel_add_flow_if_conflicting(&self.jobs, &platform, &platform, Some(&account));
+        if !waiting.keeps_setup {
+            b.accounts.cancel_add_flow_if_conflicting(
+                &self.jobs,
+                &waiting.platform,
+                &waiting.platform,
+                Some(&waiting.account),
+            );
+        }
         if b.accounts.add_settling() {
-            self.waiting_switch = Some((platform, account));
+            self.waiting_switch = Some(waiting);
+            return;
+        }
+        let start = if waiting.keeps_setup {
+            self.switch_linked_account(ctx, &waiting.account)
         } else {
-            self.switch_loaded_account(&account);
+            self.switch_loaded_account(ctx, &waiting.account)
+        };
+        if linked {
+            self.link_switch_started(ctx, start);
         }
     }
 

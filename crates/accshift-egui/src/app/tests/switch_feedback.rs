@@ -86,6 +86,158 @@ fn a_switch_starts_after_the_add_it_cancels() {
     assert_eq!(loader.current_account_id(), Some(OTHER));
 }
 
+/// An add whose cancel is held at the launcher: a switch has to wait for it.
+fn add_being_cancelled(ctx: &Context, mut app: AppModel) -> (AppModel, HeldCommands) {
+    let mock = app.mock.clone().unwrap();
+    mock.set_setup(Some(vec![json!({
+        "setupId": "steam-new",
+        "state": "waiting_for_login",
+        "accountId": "",
+        "accountDisplayName": "",
+        "errorMessage": ""
+    })]));
+    let mut held = HeldCommands::new(&mock);
+    app.apply_one(ctx, Action::AddAccount);
+    pump::until(&mut app, ctx, frame, |app| {
+        app.booted().unwrap().accounts.add_flow.is_active()
+            && !app.booted().unwrap().accounts.add_settling()
+    });
+    held.hold("platform_cancel_setup");
+    app.apply_one(ctx, Action::CancelSetup);
+    pump::until(&mut app, ctx, frame, |_| {
+        mock.waiting("platform_cancel_setup") == 1
+    });
+    assert!(app.booted().unwrap().accounts.add_settling());
+    (app, held)
+}
+
+/// The global shortcut of `account` on `platform`.
+fn shortcut(app: &mut AppModel, platform: &str, account: &str) {
+    app.deep_links.controller.on_shortcut(
+        accshift_app::lifecycle::deep_link::DeepLinkSwitchRequest {
+            platform_id: platform.into(),
+            account_ref: account.into(),
+        },
+        Instant::now(),
+    );
+}
+
+fn frames(app: &mut AppModel, ctx: &Context) {
+    for _ in 0..4 {
+        frame(app, ctx);
+    }
+}
+
+#[test]
+fn a_shortcut_that_waits_for_an_add_answers_with_its_real_result() {
+    // Regression: the switch that waited counted as refused, so the walk
+    // ended before the switch ran.
+    let ctx = Context::default();
+    let app = fixture(&ctx);
+    let (mut app, mut held) = add_being_cancelled(&ctx, app);
+    let mock = app.mock.clone().unwrap();
+    shortcut(&mut app, "steam", OTHER);
+    frames(&mut app, &ctx);
+    assert_eq!(mock.seen(SWITCH), 0);
+    assert!(
+        app.deep_links.controller.is_busy(),
+        "WAITING_LINK: ended before its switch ran"
+    );
+    held.release("platform_cancel_setup");
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.deep_links.controller.is_busy()
+    });
+    assert_eq!(mock.seen(SWITCH), 1);
+    assert!(
+        toast_keys(&app).contains(&"toast.deepLinkSwitched".to_string()),
+        "{:?}",
+        toast_keys(&app)
+    );
+}
+
+/// A Stream Deck press for `account`, its confirm dialog accepted.
+fn deck_press(app: &mut AppModel, ctx: &Context, account: &str) {
+    let b = app.booted.as_mut().unwrap();
+    let mut settings = b.stores.settings().clone();
+    settings.deep_links_enabled = true;
+    b.stores.save_settings(&settings);
+    let token = "ab".repeat(32);
+    let url = format!("accshift://switch/steam/{account}?deck={token}");
+    app.open_urls(ctx, &[url]);
+    pump::until(app, ctx, frame, |app| app.confirm_mount.is_some());
+    let mount = app.confirm_mount.unwrap();
+    app.apply_confirm_dialog(ctx, mount, DialogEvent::Confirm);
+    frames(app, ctx);
+}
+
+#[test]
+fn a_link_waits_for_an_add_and_answers_with_its_real_result() {
+    // Regression: an external link started its switch while the add still
+    // held the launcher.
+    let ctx = Context::default();
+    let app = fixture(&ctx);
+    let (mut app, mut held) = add_being_cancelled(&ctx, app);
+    let mock = app.mock.clone().unwrap();
+    deck_press(&mut app, &ctx, OTHER);
+    assert_eq!(mock.seen(SWITCH), 0, "LINK_OVER_ADD: the link did not wait");
+    assert!(app.deep_links.controller.is_busy());
+    assert!(app.deep_links.replies.is_empty());
+    held.release("platform_cancel_setup");
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.deep_links.controller.is_busy()
+    });
+    assert_eq!(mock.seen(SWITCH), 1);
+    assert!(
+        toast_keys(&app).contains(&"toast.deckSteamUnverified".to_string()),
+        "{:?}",
+        toast_keys(&app)
+    );
+}
+
+#[test]
+fn a_dropped_waiting_link_answers_that_it_did_not_switch() {
+    use accshift_app::lifecycle::deep_link::DeckResult;
+    for (lock, answer) in [(false, DeckResult::Failed), (true, DeckResult::Refused)] {
+        let ctx = Context::default();
+        let app = fixture(&ctx);
+        let (mut app, mut held) = add_being_cancelled(&ctx, app);
+        deck_press(&mut app, &ctx, OTHER);
+        assert!(app.deep_links.controller.is_busy());
+        if lock {
+            let b = app.booted.as_mut().unwrap();
+            b.secure.handle_backend_locked();
+        } else {
+            app.apply_one(&ctx, Action::TabChange("roblox".into()));
+        }
+        frames(&mut app, &ctx);
+        assert_eq!(app.deep_links.replies, [answer]);
+        assert!(!app.deep_links.controller.is_busy());
+        held.release("platform_cancel_setup");
+        frames(&mut app, &ctx);
+        assert_eq!(app.mock.as_ref().unwrap().seen(SWITCH), 0);
+    }
+}
+
+#[test]
+fn a_card_clicked_over_a_waiting_link_answers_the_link() {
+    use accshift_app::lifecycle::deep_link::DeckResult;
+    let ctx = Context::default();
+    let app = fixture(&ctx);
+    let (mut app, mut held) = add_being_cancelled(&ctx, app);
+    let mock = app.mock.clone().unwrap();
+    deck_press(&mut app, &ctx, OTHER);
+    let accounts = app.booted().unwrap().accounts.loading.loader.accounts();
+    let clicked = accounts.iter().find(|a| a.id != OTHER).unwrap().id.clone();
+    app.apply_one(&ctx, Action::AccountSwitch(clicked.clone()));
+    frames(&mut app, &ctx);
+    assert_eq!(app.deep_links.replies, [DeckResult::Failed]);
+    held.release("platform_cancel_setup");
+    pump::until(&mut app, &ctx, frame, |_| mock.seen(SWITCH) == 1);
+    settle(&mut app, &ctx);
+    let loader = &app.booted().unwrap().accounts.loading.loader;
+    assert_eq!(loader.current_account_id(), Some(clicked.as_str()));
+}
+
 fn failed_switch(ctx: &Context, error: &str) -> AppModel {
     let mut app = fixture(ctx);
     let mock = app.mock.clone().unwrap();

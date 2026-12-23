@@ -332,7 +332,7 @@ fn palette_uses_persona_lists_and_rejects_disabled_or_locked_targets() {
     assert_eq!(b.nav.active_tab, "roblox");
     assert!(b.accounts.loading.loader.loading());
     b.secure.handle_backend_locked();
-    app.finish_palette_switch();
+    app.finish_palette_switch(&ctx);
     settle(&mut app, &ctx);
     assert_eq!(
         app.mock.as_ref().unwrap().seen("platform_switch_account"),

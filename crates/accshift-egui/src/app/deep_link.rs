@@ -25,7 +25,7 @@ use accshift_app::platforms::PlatformAccount;
 use accshift_app::text::Text;
 use egui::Context;
 
-use super::{Action, AppModel};
+use super::{Action, AppModel, SwitchStart};
 
 mod deck;
 
@@ -40,6 +40,8 @@ enum Waiting {
     Confirm(ConfirmTicket),
     /// The operation id, unique across tabs even for identical account ids.
     Switch(u64),
+    /// A switch that has not started: an add still holds the launcher.
+    Queued,
 }
 
 /// The controller and what it waits for.
@@ -48,6 +50,9 @@ pub(super) struct DeepLinks {
     pub(super) controller: DeepLinkController,
     waiting: Option<Waiting>,
     verification: Option<deck::Verification>,
+    /// What each key was told.
+    #[cfg(test)]
+    pub(super) replies: Vec<accshift_app::lifecycle::deep_link::DeckResult>,
 }
 
 impl DeepLinks {
@@ -182,6 +187,36 @@ impl AppModel {
         }
     }
 
+    /// Whether the switch that waits for an add answers a link or a shortcut.
+    pub(super) fn link_waits_for_add(&self) -> bool {
+        matches!(self.deep_links.waiting, Some(Waiting::Queued))
+    }
+
+    /// What became of the switch a link or a shortcut asked for: one that
+    /// waits keeps it open.
+    pub(super) fn link_switch_started(&mut self, ctx: &Context, start: SwitchStart) {
+        let operation = self
+            .booted
+            .as_ref()
+            .and_then(|b| b.accounts.loading.loader.active_switch_id());
+        self.deep_links.waiting = match (start, operation) {
+            (SwitchStart::Started, Some(id)) => Some(Waiting::Switch(id)),
+            (SwitchStart::Waiting, _) => Some(Waiting::Queued),
+            _ => None,
+        };
+        if self.deep_links.waiting.is_none() {
+            self.step_deep_link(ctx, Step::Answer(DeepLinkAnswer::Switched(false)));
+        }
+    }
+
+    /// The waiting switch will not run: answers the link that asked for it.
+    pub(super) fn waiting_link_dropped(&mut self, ctx: &Context, answer: DeepLinkAnswer) {
+        if self.link_waits_for_add() {
+            self.deep_links.waiting = None;
+            self.step_deep_link(ctx, Step::Answer(answer));
+        }
+    }
+
     fn step_deep_link(&mut self, ctx: &Context, step: Step) {
         let now = Instant::now();
         let actions = self.with_deep_link_view(|controller, view| match step {
@@ -291,20 +326,12 @@ impl AppModel {
                 }
                 DeepLinkAction::Switch(account) => {
                     // A shortcut switches as the account's card does.
-                    let started = if self.deep_links.controller.is_shortcut() {
-                        self.switch_loaded_account(&account.id)
+                    let start = if self.deep_links.controller.is_shortcut() {
+                        self.switch_loaded_account(ctx, &account.id)
                     } else {
-                        self.switch_account(&account)
+                        self.switch_linked_account(ctx, &account.id)
                     };
-                    let operation = self
-                        .booted
-                        .as_ref()
-                        .and_then(|b| b.accounts.loading.loader.active_switch_id());
-                    if let Some(id) = operation.filter(|_| started) {
-                        self.deep_links.waiting = Some(Waiting::Switch(id));
-                    } else {
-                        self.step_deep_link(ctx, Step::Answer(DeepLinkAnswer::Switched(false)));
-                    }
+                    self.link_switch_started(ctx, start);
                 }
             }
         }

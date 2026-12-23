@@ -539,7 +539,8 @@ fn pending_switch_blocks_a_second_account_on_another_tab() {
     settle(&mut app, &ctx);
     let mut held = super::held::HeldCommands::new(&mock);
     held.hold("platform_switch_account");
-    assert!(app.switch_loaded_account(STEAM_OTHER));
+    let start = app.switch_loaded_account(&ctx, STEAM_OTHER);
+    assert_eq!(start, SwitchStart::Started);
     app.apply_one(&ctx, Action::TabChange("riot".into()));
     let account = accshift_app::platforms::PlatformAccount {
         id: "riot-2".into(),
