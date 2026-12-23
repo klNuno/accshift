@@ -147,21 +147,11 @@ impl Undo {
     }
 
     /// The restore went through: the outgoing session's copy goes.
-    pub(super) fn forget_backup(&self) {
-        if let Undo::File {
-            backup: Some(backup),
-            ..
-        }
-        | Undo::Dir {
-            backup: Some(backup),
-            ..
-        } = self
-        {
-            let _ = remove(backup);
-        }
+    pub(super) fn forget_backup(&self) -> Result<(), String> {
+        self.backup().map_or(Ok(()), remove)
     }
 
-    fn backup(&self) -> Option<&Path> {
+    pub(super) fn backup(&self) -> Option<&Path> {
         match self {
             Undo::File { backup, .. } | Undo::Dir { backup, .. } => backup.as_deref(),
             Undo::Value { .. } => None,
@@ -205,14 +195,18 @@ pub(super) fn apply_restore_step(step: &RestoreStep, undo: &Undo) -> Result<(), 
 }
 
 /// Undoes the steps, last first, and keeps in `steps` the ones that could not
-/// be. Returns why.
-pub(super) fn roll_back(steps: &mut Vec<Undo>) -> Vec<String> {
+/// be. Returns why. A step undone by a copy may leave its backup: they all go
+/// to `copies`, to be deleted.
+pub(super) fn roll_back(steps: &mut Vec<Undo>, copies: &mut Vec<PathBuf>) -> Vec<String> {
     let mut failures = Vec::new();
     let mut left: Vec<Undo> = std::mem::take(steps)
         .into_iter()
         .rev()
         .filter(|step| match step.undo() {
-            Ok(()) => false,
+            Ok(()) => {
+                copies.extend(step.backup().map(PathBuf::from));
+                false
+            }
             Err(error) => {
                 failures.push(error);
                 true

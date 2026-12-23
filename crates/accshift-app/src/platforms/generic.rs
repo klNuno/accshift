@@ -260,10 +260,16 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
 
 /// The toast for an operation that stopped because the launcher stayed open.
 pub fn still_running_toast(message: &str) -> Option<Text> {
+    still_running_text("toast.launcherStillRunning", message)
+}
+
+/// `key` with the launcher and the processes the error names, `None` for any
+/// other error.
+pub fn still_running_text(key: &'static str, message: &str) -> Option<Text> {
     let (launcher, process) =
         accshift_core::platforms::descriptor::launcher_still_running(message)?;
     Some(Text::with(
-        "toast.launcherStillRunning",
+        key,
         [
             ("launcher", launcher.to_string()),
             ("process", process.to_string()),

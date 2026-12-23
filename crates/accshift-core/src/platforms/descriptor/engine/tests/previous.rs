@@ -1,6 +1,7 @@
 //! The launcher names nobody: a capture may replace the session of the account
 //! it is filed under with someone else's, so the one it replaces is kept.
 
+use super::super::snapshot::DECRYPTED;
 use super::*;
 use crate::secrets::backend::entry_count;
 
@@ -179,20 +180,63 @@ fn both_captures_own_their_secrets_and_forgetting_frees_them_all() {
 #[test]
 fn a_restore_of_the_previous_session_cut_halfway_loses_neither() {
     let _config = config_guard();
-    // The session file, the session folder, the swap, then past the last one.
-    for step in 0..4 {
+    // Decrypted, the session file, the session folder, the swap, all of them
+    // written, the account recorded, then the end.
+    for step in [DECRYPTED, 0, 1, 2, 3, 4, 5] {
         let (service, ctx, live) = overwritten("previous-cut");
         let before = entry_count();
         cut_at(&service, &ctx, step);
 
         service.settle_at_startup(&ctx).unwrap();
-        let [now, other] = if step < 3 {
-            ["boris", "anna"]
-        } else {
+        let [now, other] = if step == 5 {
             ["anna", "boris"]
+        } else {
+            ["boris", "anna"]
         };
         assert_eq!(live_session(&live), now, "step {step}");
         assert_eq!(captures(&service, &ctx, ANNA), [now, other], "step {step}");
+        assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
+        assert_eq!(folders(&service, &ctx), [ANNA], "step {step}");
+        assert_eq!(entry_count(), before, "step {step}");
+        let _ = fs::remove_dir_all(&ctx.root);
+    }
+}
+
+#[test]
+fn a_restore_cut_halfway_can_be_asked_again() {
+    let _config = config_guard();
+    let (service, ctx, live) = overwritten("previous-again");
+    cut_at(&service, &ctx, 1);
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(live_session(&live), "anna");
+    assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+/// Someone signs in to the launcher after the cut: the live session is theirs,
+/// but the two captures are still the account's.
+#[test]
+fn a_launcher_used_after_the_cut_costs_neither_capture() {
+    let _config = config_guard();
+    for (step, between_renames) in [(1, false), (2, false), (2, true), (3, false)] {
+        let (service, ctx, live) = overwritten("previous-used");
+        let before = entry_count();
+        cut_at(&service, &ctx, step);
+        let folder = service.snapshot_root(&ctx, ANNA).unwrap();
+        if between_renames {
+            let aside = folder.with_file_name(format!("{ANNA}.accshift-restore-old"));
+            fs::rename(&folder, aside).unwrap();
+        }
+        seed_live_session(&live, b"carla");
+
+        service.settle_at_startup(&ctx).unwrap();
+        assert_eq!(live_session(&live), "carla", "step {step}");
+        assert_eq!(
+            captures(&service, &ctx, ANNA),
+            ["boris", "anna"],
+            "step {step}"
+        );
+        assert_eq!(service.current_account_id(&ctx), None, "step {step}");
         assert_eq!(folders(&service, &ctx), [ANNA], "step {step}");
         assert_eq!(entry_count(), before, "step {step}");
         let _ = fs::remove_dir_all(&ctx.root);
@@ -202,14 +246,23 @@ fn a_restore_of_the_previous_session_cut_halfway_loses_neither() {
 #[test]
 fn a_swap_of_stored_sessions_cut_halfway_loses_neither() {
     let _config = config_guard();
-    for (step, expected) in [(0, ["boris", "anna"]), (1, ["anna", "boris"])] {
+    for step in [DECRYPTED, 0, 1, 2, 3] {
         let (service, ctx, live) = overwritten("previous-cut-stored");
         add(&service, &ctx, &live, CARLA, "carla");
         cut_at(&service, &ctx, step);
+        // The launcher was never closed: it goes on, as the same account.
+        assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
+        seed_live_session(&live, b"carla, later");
 
         service.settle_at_startup(&ctx).unwrap();
-        assert_eq!(live_session(&live), "carla", "step {step}");
+        let expected = if step == 3 {
+            ["anna", "boris"]
+        } else {
+            ["boris", "anna"]
+        };
+        assert_eq!(live_session(&live), "carla, later", "step {step}");
         assert_eq!(captures(&service, &ctx, ANNA), expected, "step {step}");
+        assert_eq!(service.current_account_id(&ctx).as_deref(), Some(CARLA));
         assert_eq!(folders(&service, &ctx), [ANNA, CARLA], "step {step}");
         let _ = fs::remove_dir_all(&ctx.root);
     }

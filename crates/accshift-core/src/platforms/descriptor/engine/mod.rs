@@ -113,6 +113,8 @@ struct SetupJob {
     known_account_ids: HashSet<String>,
     /// When the flow began, for the conditions that hold only after a delay.
     started_at: u64,
+    /// The user signed in, and the launcher has yet to close.
+    closing: bool,
 }
 
 pub struct DescriptorService {
@@ -138,11 +140,18 @@ struct TestProbes {
     log_reads: std::sync::atomic::AtomicUsize,
     /// Processes that refuse to close, as [`crate::os::quit_processes_and_wait`]
     /// reports them.
-    stuck: std::sync::Mutex<Vec<crate::os::StuckProcess>>,
+    stuck: std::sync::Mutex<Vec<String>>,
+    /// The one process that runs, `None` to look at the machine.
+    open: std::sync::Mutex<Option<String>>,
     /// Panics before this step of a restore, which stops it with nothing
     /// cleaned up, as a power cut would.
     power_cut_at: std::sync::Mutex<Option<usize>>,
+    /// Runs before each step of a restore.
+    at_restore_step: std::sync::Mutex<Option<StepHook>>,
 }
+
+#[cfg(test)]
+type StepHook = Box<dyn Fn(usize) + Send>;
 
 #[cfg(test)]
 fn probe(counter: &std::sync::atomic::AtomicUsize) {

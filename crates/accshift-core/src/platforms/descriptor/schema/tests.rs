@@ -189,6 +189,29 @@ fn ordinary_paths_still_load() {
 }
 
 #[test]
+fn only_windows_paths_refuse_those_segments() {
+    // Loaded in 2.0.3, and a file name like any other on Linux and macOS.
+    let json = serde_json::json!({
+        "id": "demo", "schemaVersion": 1, "name": "Demo", "shortName": "Demo",
+        "os": { "linux": {
+            "roots": { "files": ["${HOME}/.demo/v1."] },
+            "detect": { "pathExists": ["${HOME}/.demo"] },
+            "identity": {
+                "source": { "kind": "synthetic" },
+                "format": { "charset": "alphanumeric", "maxLength": 64 },
+                "current": "config"
+            },
+            "state": {
+                "files": [{ "live": "${HOME}/.demo/v1./a:b", "snapshot": "a:b", "snapshotMarker": true }]
+            },
+            "close": { "processes": ["demo"] }
+        } }
+    });
+    let result = Descriptor::parse("test", &json.to_string());
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
 fn registry_value_outside_the_declared_roots_is_refused() {
     let err = with_windows(|v| {
         v["os"]["windows"]["state"]["registryValues"] = serde_json::json!([{

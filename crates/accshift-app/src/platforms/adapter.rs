@@ -703,11 +703,23 @@ impl PlatformAdapter {
                 app_id,
                 game_name,
             } => {
-                backend.steam_copy_game_settings(from_steam_id, to_steam_id, app_id)?;
-                outcome.push(TaskEffect::Toast(Text::with(
-                    "steam.copiedSettingsToCurrent",
-                    [("game", game_name.as_str())],
-                )));
+                let result =
+                    backend.steam_copy_game_settings(from_steam_id, to_steam_id, app_id)?;
+                let game = ("game", game_name.clone());
+                outcome.push(TaskEffect::Toast(if result.total == 0 {
+                    Text::with("steam.copiedNoSettings", [game])
+                } else if result.copied < result.total {
+                    Text::with(
+                        "steam.copiedSettingsPartial",
+                        [
+                            game,
+                            ("copied", result.copied.to_string()),
+                            ("total", result.total.to_string()),
+                        ],
+                    )
+                } else {
+                    Text::with("steam.copiedSettingsToCurrent", [game])
+                }));
                 Ok(())
             }
             PlatformTask::RiotOpenClient => backend.riot_open_client(),

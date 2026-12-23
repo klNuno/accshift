@@ -46,12 +46,16 @@ pub(super) fn describe_keys(paths: &BTreeMap<String, PathTemplate>) -> String {
 /// drops `.` and any final dot or space, and reads `:` as a drive or a stream.
 /// Every check after this one compares text, so `Windows./System32` would pass
 /// for a folder that is not `Windows`. Only a leading drive letter keeps its
-/// colon.
+/// colon. Elsewhere those are names like any other.
 pub(in super::super) fn validate_segments(
     source: &str,
     field: &str,
     path: &str,
 ) -> Result<(), DescriptorError> {
+    // `field` is the place in the document: `os.<system>.` and the rest.
+    if !field.starts_with("os.windows.") {
+        return Ok(());
+    }
     for (index, segment) in path.split(['/', '\\']).enumerate() {
         let bytes = segment.as_bytes();
         if index == 0 && bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {

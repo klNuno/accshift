@@ -143,6 +143,46 @@ pub(super) fn dir_newest_modified(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
+/// What tells that a file or a folder was written: how many files, how many
+/// bytes, and their dates added up. A rename changes none of them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Print {
+    files: u64,
+    bytes: u64,
+    dates: u64,
+}
+
+/// `None` when nothing is there.
+pub(super) fn print_of(path: &Path) -> Option<Print> {
+    let mut print = Print::default();
+    print.add(path, &fs::metadata(path).ok()?);
+    Some(print)
+}
+
+impl Print {
+    fn add(&mut self, path: &Path, meta: &fs::Metadata) {
+        if meta.is_dir() {
+            for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+                let path = entry.path();
+                // Asked of the file: the listing may still hold an older size
+                // and date. A link counts for itself, so a loop ends.
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    self.add(&path, &meta);
+                }
+            }
+            return;
+        }
+        let date = meta
+            .modified()
+            .ok()
+            .and_then(|date| date.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos() as u64);
+        self.files += 1;
+        self.bytes = self.bytes.wrapping_add(meta.len());
+        self.dates = self.dates.wrapping_add(date);
+    }
+}
+
 /// A non-empty file, or (when `recursive`) a directory holding one anywhere
 /// below it.
 pub(super) fn path_has_content(path: &Path, recursive: bool) -> bool {
@@ -166,40 +206,5 @@ pub(super) fn dir_has_nonempty_file(dir: &Path) -> bool {
             return true;
         }
     }
-    false
-}
-
-/// Whether a file, or any file below a directory, is open in another process.
-/// Asked again for a short while: an antivirus or an indexer lets go quickly.
-#[cfg(windows)]
-pub(super) fn is_held(path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    /// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`.
-    const HELD: [i32; 2] = [32, 33];
-
-    if path.is_dir() {
-        return fs::read_dir(path)
-            .is_ok_and(|entries| entries.flatten().any(|entry| is_held(&entry.path())));
-    }
-    for attempt in 0..5 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(path)
-            .is_err_and(|e| e.raw_os_error().is_some_and(|code| HELD.contains(&code)));
-        if !held {
-            return false;
-        }
-    }
-    true
-}
-
-/// Open files are replaced freely elsewhere.
-#[cfg(not(windows))]
-pub(super) fn is_held(_path: &Path) -> bool {
     false
 }

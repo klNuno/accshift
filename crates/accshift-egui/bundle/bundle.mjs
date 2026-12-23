@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url";
 import {
   APPIMAGE_DLOPEN_LIBS,
   appImageFiles,
+  checkSha256,
   clearPackageDirs,
   currentPackages,
   debDepends,
@@ -119,15 +120,32 @@ if (flag("--no-updater")) {
 const appimage = process.platform === "linux" && bundles.split(",").includes("appimage");
 const toolsArch = /^arm.*hf$/.test(triple) ? "armhf" : triple.split("-")[0];
 
+// Every AppImage starts with this program, and the download can be replaced on
+// the release page it comes from. A new AppRun means a new value here. Other
+// architectures are not released: built from source, they only warn.
+const APPRUN_SHA256 = {
+  x86_64: "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f",
+};
+
 async function seedAppRun() {
   const cache = process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
   const apprun = join(cache, "tauri", `AppRun-${toolsArch}`);
-  if (!existsSync(apprun)) {
+  const cached = existsSync(apprun);
+  let bytes;
+  if (cached) {
+    bytes = readFileSync(apprun);
+  } else {
     const url = `https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${toolsArch}`;
     const response = await fetch(url);
     if (!response.ok) throw new Error(`could not download ${url}: HTTP ${response.status}`);
+    bytes = Buffer.from(await response.arrayBuffer());
+  }
+  const expected = APPRUN_SHA256[toolsArch];
+  if (expected) checkSha256(bytes, expected, apprun);
+  else console.warn(`no known SHA-256 for ${apprun}: not checked`);
+  if (!cached) {
     mkdirSync(dirname(apprun), { recursive: true });
-    writeFileSync(apprun, Buffer.from(await response.arrayBuffer()));
+    writeFileSync(apprun, bytes);
   }
   chmodSync(apprun, 0o755);
   console.log(`seeded AppRun: ${apprun}`);

@@ -218,7 +218,15 @@ fn steam_lists_the_fixture_accounts_and_its_path_override() {
     assert_eq!(alpha["persona_name"], "Alpha");
     assert_eq!(alpha["last_login_at"], 1_700_000_000u64);
 
-    // Copyable games: alpha's 730 folder named from its app manifest.
+    // Copyable games: alpha's 730 folder, named from its app manifest, once
+    // it holds a settings file.
+    assert!(real.steam_get_copyable_games(ALPHA).unwrap().is_empty());
+    let settings = steam
+        .join("userdata")
+        .join(account_id(ALPHA).to_string())
+        .join("730/local/cfg");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("config.cfg"), "bind").unwrap();
     let games = real.steam_get_copyable_games(ALPHA).unwrap();
     assert_eq!(games.len(), 1, "{games:?}");
     assert_eq!(games[0].app_id, "730");
