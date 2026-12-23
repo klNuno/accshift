@@ -7,6 +7,7 @@ mod adoption;
 mod captures;
 mod clearing;
 mod closing;
+mod ea;
 mod epic;
 mod file_identity;
 mod interrupted;

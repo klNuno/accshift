@@ -1,0 +1,95 @@
+{
+  "id": "ea",
+  "schemaVersion": 1,
+  "name": "EA app",
+  "shortName": "EA",
+  "os": {
+    "windows": {
+      "roots": {
+        "files": ["${LOCALAPPDATA}/Electronic Arts/EA Desktop"]
+      },
+      "detect": { "executableResolves": true },
+      "executable": {
+        "fileName": "EALauncher.exe",
+        "candidates": [
+          {
+            "kind": "path",
+            "template": "${ProgramFiles}/Electronic Arts/EA Desktop/EA Desktop/EALauncher.exe"
+          },
+          {
+            "kind": "registry",
+            "root": "HKLM",
+            "key": "SOFTWARE\\Electronic Arts\\EA Desktop",
+            "value": "LauncherAppPath"
+          },
+          {
+            "kind": "registry",
+            "root": "HKLM",
+            "key": "SOFTWARE\\Electronic Arts\\EA Desktop",
+            "value": "InstallLocation"
+          }
+        ],
+        "relativeProbes": ["EA Desktop"]
+      },
+      "identity": {
+        "source": {
+          "kind": "nativeHook",
+          "name": "ea-user-files",
+          "paths": {
+            "users": "${LOCALAPPDATA}/Electronic Arts/EA Desktop",
+            "session": "${LOCALAPPDATA}/Electronic Arts/EA Desktop/cookie.ini"
+          }
+        },
+        "format": { "charset": "digits", "maxLength": 20 },
+        "current": "identity"
+      },
+      "state": {
+        "files": [
+          {
+            "live": "${LOCALAPPDATA}/Electronic Arts/EA Desktop/cookie.ini",
+            "snapshot": "cookie.ini",
+            "clearOnSetup": true,
+            "snapshotMarker": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${LOCALAPPDATA}/Electronic Arts/EA Desktop/cookie.ini"
+          }
+        ]
+      },
+      "close": {
+        "processes": [
+          "EADesktop.exe",
+          "EALauncher.exe",
+          "EACefSubProcess.exe",
+          "EALocalHostSvc.exe"
+        ],
+        "timeoutMs": 8000,
+        "settleMs": 500,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          { "kind": "newIdentity" },
+          {
+            "kind": "pathNonEmpty",
+            "path": "${LOCALAPPDATA}/Electronic Arts/EA Desktop/cookie.ini"
+          }
+        ],
+        "confirm": [
+          { "kind": "identityPresent" },
+          {
+            "kind": "pathNonEmpty",
+            "path": "${LOCALAPPDATA}/Electronic Arts/EA Desktop/cookie.ini"
+          }
+        ],
+        "displayNameFromId": true,
+        "missingSnapshotHint": "Sign in to this account once first.",
+        "adoptSignedIn": true
+      }
+    }
+  }
+}

@@ -125,7 +125,7 @@ pub const HEALTH_CHECK_DEFAULTS: [(&str, bool); 1] = [("roblox", true)];
 
 /// Whether each platform shows the last login when storage has no entry
 /// for it. Any other platform shows `false`.
-pub const SHOW_LAST_LOGIN_DEFAULTS: [(&str, bool); 9] = [
+pub const SHOW_LAST_LOGIN_DEFAULTS: [(&str, bool); 10] = [
     ("steam", false),
     ("riot", false),
     ("battle-net", false),
@@ -135,6 +135,7 @@ pub const SHOW_LAST_LOGIN_DEFAULTS: [(&str, bool); 9] = [
     ("gog", true),
     ("jagex", true),
     ("discord", true),
+    ("ea", true),
 ];
 
 /// Flat keys that predate `showLastLoginPerPlatform`.

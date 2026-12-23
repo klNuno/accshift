@@ -428,6 +428,39 @@ fn descriptor_platform_from_start_to_success_asks_for_a_label() {
     assert!(rig.backend.calls("steam_get_profile_info").is_empty());
 }
 
+/// Every text the setup `s1` shows in `locale`.
+fn setup_texts(rig: &Rig, locale: Locale) -> Vec<String> {
+    let card = rig.flow.pending_setup_account(&rig.view()).unwrap();
+    let mut shown = vec![card.username.resolve(locale)];
+    let extension = rig.flow.setup_extension_content("s1", locale).unwrap();
+    for section in extension.sections {
+        shown.extend(section.title.map(|text| text.resolve(locale)));
+        shown.extend(section.text.map(|text| text.resolve(locale)));
+        shown.extend(section.chips.iter().map(|chip| chip.text.resolve(locale)));
+    }
+    shown
+}
+
+/// A shipped launcher with nothing special to say uses the texts of a user
+/// one: its name must be in them.
+#[test]
+fn a_shipped_launcher_without_texts_of_its_own_is_named_too() {
+    for (id, name) in [("ea", "EA app")] {
+        for state in ["waiting_for_client", "waiting_for_login", "failed"] {
+            let mut rig = Rig::new(id);
+            rig.begin(id, setup_json("s1", state, "", "", ""));
+            for locale in LOCALES {
+                let shown = setup_texts(&rig, locale);
+                assert!(
+                    shown.iter().any(|text| text.contains(name))
+                        && !shown.iter().any(|text| text.contains(".setup")),
+                    "{id} {state} in {locale:?}: {shown:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A platform from a descriptor file has no texts of its own: every one names
 /// it, in every language.
 #[test]
@@ -450,14 +483,7 @@ fn a_user_platform_is_named_in_every_setup_text() {
             .register_user_platforms(std::slice::from_ref(&acme));
         rig.begin("acme", setup_json("s1", state, "", name, ""));
         for locale in LOCALES {
-            let card = rig.flow.pending_setup_account(&rig.view()).unwrap();
-            let mut shown = vec![card.username.resolve(locale)];
-            let extension = rig.flow.setup_extension_content("s1", locale).unwrap();
-            for section in extension.sections {
-                shown.extend(section.title.map(|text| text.resolve(locale)));
-                shown.extend(section.text.map(|text| text.resolve(locale)));
-                shown.extend(section.chips.iter().map(|chip| chip.text.resolve(locale)));
-            }
+            let shown = setup_texts(&rig, locale);
             assert!(
                 !shown
                     .iter()

@@ -34,6 +34,7 @@ export const PLATFORM_NAMES = Object.freeze({
   gog: "GOG Galaxy",
   jagex: "Jagex Launcher",
   discord: "Discord",
+  ea: "EA app",
 });
 
 /**
@@ -195,7 +196,8 @@ export function normalizeAccount(platformId, raw) {
       break;
     }
     default:
-      // Descriptor platforms (epic, gog, ubisoft, jagex, discord, user ones).
+      // Descriptor platforms (epic, gog, ubisoft, jagex, discord, ea, user
+      // ones).
       id = first(raw, "accountId", "uuid", "id", "userId", "email", "username");
       name = first(raw, "label", "displayName", "personaName", "username");
   }

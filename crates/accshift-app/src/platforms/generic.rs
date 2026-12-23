@@ -1,6 +1,6 @@
 //! Platforms driven entirely by the shared `platform_*` commands:
-//! `battle-net`, `ubisoft`, `epic`, `gog`, `jagex`, `discord`, and any
-//! platform from a user descriptor.
+//! `battle-net`, `ubisoft`, `epic`, `gog`, `jagex`, `discord`, `ea`, and
+//! any platform from a user descriptor.
 //!
 //! What differs between them (account mapping, copy entries, the masked
 //! switch log id, the forget toast parameters) is a closed set,
@@ -87,12 +87,18 @@ impl GenericConfig {
                 Some("discord.noAccountsHint"),
                 true,
             ),
+            "ea" => Self::user("EA app"),
             _ => return None,
         })
     }
 
-    /// A user platform: the shared `platform.*` wording with the descriptor's
-    /// name filled in.
+    /// Whether a shipped platform is worded like a user one.
+    pub fn uses_shared_texts(id: &str) -> bool {
+        Self::shipped(id).is_some_and(|config| config.i18n_prefix == "platform")
+    }
+
+    /// A user platform, or a shipped one with nothing of its own to say: the
+    /// shared `platform.*` wording with the descriptor's name filled in.
     pub fn user(name: &str) -> Self {
         Self {
             i18n_prefix: "platform".to_string(),

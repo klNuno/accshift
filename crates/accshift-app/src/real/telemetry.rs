@@ -271,14 +271,18 @@ impl RealBackend {
     }
 
     /// One account count per platform: Steam counted
-    /// from `loginusers.vdf` (zero when Steam is missing), the eight others
-    /// from the config.
+    /// from `loginusers.vdf` (zero when Steam is missing), the others from
+    /// the config.
     fn emit_accounts_snapshots(&self) {
         let cfg = config::load_config(&*self.ctx);
         let steam_count = accshift_core::platforms::steam::get_accounts(self.ctx.clone())
             .map(|accounts| accounts.len() as u64)
             .unwrap_or(0);
-        let counts: [(&str, u64); 9] = [
+        let listed = |id: &str| {
+            let section = cfg.custom_platforms.get(id);
+            section.map_or(0, |section| section.accounts.len() as u64)
+        };
+        let counts: [(&str, u64); 10] = [
             (ids::STEAM, steam_count),
             (ids::RIOT, cfg.riot.profiles.len() as u64),
             (ids::BATTLE_NET, cfg.battle_net.accounts.len() as u64),
@@ -288,6 +292,7 @@ impl RealBackend {
             (ids::GOG, cfg.gog.accounts.len() as u64),
             (ids::JAGEX, cfg.jagex.accounts.len() as u64),
             (ids::DISCORD, cfg.discord.accounts.len() as u64),
+            (ids::EA, listed(ids::EA)),
         ];
         for (platform, count) in counts {
             if count > 0 {

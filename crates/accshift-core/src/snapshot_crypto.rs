@@ -23,7 +23,8 @@ pub const ENCRYPTED_HEADER: &[u8] = b"ACCS";
 /// Platform ids whose session snapshots live under
 /// [`crate::storage::platform_snapshots_dir`]. Battle.net and Steam are absent
 /// on purpose: neither uses the snapshot mechanism.
-pub const SNAPSHOT_PLATFORM_IDS: &[&str] = &["riot", "ubisoft", "epic", "gog", "jagex", "discord"];
+pub const SNAPSHOT_PLATFORM_IDS: &[&str] =
+    &["riot", "ubisoft", "epic", "gog", "jagex", "discord", "ea"];
 
 /// Infix marking the temporary file a legacy upgrade writes before renaming it
 /// into place. A leftover from an interrupted run is skipped, never upgraded.
