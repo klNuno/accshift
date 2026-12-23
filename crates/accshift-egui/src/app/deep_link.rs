@@ -164,11 +164,8 @@ impl AppModel {
         if !switched || (!linked && !report.applied) {
             if let Some(toast) = report.feedback {
                 if matches!(report.status, SwitchStatus::Failed(_)) {
-                    self.recovery_toast(
-                        toast,
-                        "common.retry",
-                        format!("switch:{}:{}", report.platform_id, report.account_id),
-                    );
+                    let retry = format!("switch:{}:{}", report.platform_id, report.account_id);
+                    self.switch_failed_toast(toast, retry);
                 } else {
                     self.toasts.push_sticky(toast, Instant::now());
                 }

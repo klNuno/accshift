@@ -51,17 +51,10 @@ impl SwitchTicket {
                     ("steam", "Steam is running as administrator") => {
                         Text::with("toast.switchSteamAdmin", account)
                     }
-                    _ => hooks.switch_error_toast(&error.message).unwrap_or_else(|| {
-                        let reason = accshift_core::diagnostics::sanitize_log_text(&error.message);
-                        Text::with(
-                            "toast.switchTargetFailed",
-                            [
-                                ("platform", self.platform_name.as_str()),
-                                ("account", label.as_str()),
-                                ("error", reason.as_str()),
-                            ],
-                        )
-                    }),
+                    // The backend's own message is English: it stays in the logs.
+                    (_, message) => known_cause_toast(message, &self.platform_name)
+                        .or_else(|| hooks.switch_error_toast(message))
+                        .unwrap_or_else(|| Text::with("toast.switchTargetFailed", target)),
                 };
                 (
                     SwitchStatus::Failed(error),

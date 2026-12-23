@@ -10,7 +10,7 @@
 //!
 //! | Caller | Entry | Budget | When it cannot get the lock |
 //! | --- | --- | --- | --- |
-//! | GUI switch, forget, begin setup, Steam game launch, copy settings, browser cache, bulk edit, Riot capture, Roblox cookie add (`run_locked_blocking`) | exclusive | 2 s | "Another instance" error |
+//! | GUI switch, forget, begin setup, Steam game launch, copy settings, browser cache, bulk edit, Riot capture, Roblox cookie add (`run_locked_blocking`) | exclusive | 2 s | "Another instance" error, or "another operation" when this process holds it |
 //! | GUI setup status poll | exclusive | 2 s | reports `busy`, the next poll retries |
 //! | GUI cancel setup | exclusive | 30 s | waits out a detached setup launch |
 //! | Riot and Steam detached setup launch ([`with_exclusive`]) | exclusive | 30 s | the setup reports the failure |
@@ -30,8 +30,9 @@ use fs4::{FileExt, TryLockError};
 use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::marker::PhantomData;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,8 +52,31 @@ thread_local! {
     static GUARDS_HELD: Cell<u32> = const { Cell::new(0) };
 }
 
+/// The lock files this process holds, whatever the thread: tells contention
+/// between two operations of one app from another instance's.
+static HELD_HERE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn held_here(run: impl FnOnce(&mut Vec<PathBuf>)) {
+    run(&mut HELD_HERE.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// Why the lock at `path` stayed out of reach.
+fn contention(path: &Path) -> LockError {
+    let mut here = false;
+    held_here(|held| here = held.iter().any(|p| p == path));
+    if here {
+        LockError::Busy
+    } else {
+        LockError::Contended
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
+    /// Another thread of this process holds the lock.
+    #[error("Another accshift operation is still running")]
+    Busy,
+
     #[error("Another accshift instance is holding the lock")]
     Contended,
 
@@ -63,8 +87,7 @@ pub enum LockError {
 /// Exclusive lock on the state directory. Released on drop.
 pub struct LockGuard {
     file: File,
-    // `_path` kept around for diagnostics; intentionally unused otherwise.
-    _path: PathBuf,
+    path: PathBuf,
     // The nesting counter is thread-local, so acquisition and drop must happen
     // on the same thread. Making the guard !Send turns an async-thread hop into
     // a compile error instead of corrupting the counter.
@@ -73,6 +96,11 @@ pub struct LockGuard {
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
+        held_here(|held| {
+            if let Some(at) = held.iter().position(|p| *p == self.path) {
+                held.swap_remove(at);
+            }
+        });
         let _ = FileExt::unlock(&self.file);
         GUARDS_HELD.with(|c| c.set(c.get().saturating_sub(1)));
     }
@@ -111,7 +139,7 @@ fn lock_path(ctx: &dyn AppContext) -> Result<PathBuf, LockError> {
 
 /// Try to acquire the exclusive lock, polling until `timeout` elapses.
 /// Returns `LockError::Contended` if another process holds it past the
-/// timeout.
+/// timeout, `LockError::Busy` if this one does.
 pub fn acquire_exclusive(ctx: &dyn AppContext, timeout: Duration) -> Result<LockGuard, LockError> {
     let path = lock_path(ctx)?;
     let file = OpenOptions::new()
@@ -127,9 +155,10 @@ pub fn acquire_exclusive(ctx: &dyn AppContext, timeout: Duration) -> Result<Lock
         match FileExt::try_lock(&file) {
             Ok(()) => {
                 GUARDS_HELD.with(|c| c.set(c.get() + 1));
+                held_here(|held| held.push(path.clone()));
                 return Ok(LockGuard {
                     file,
-                    _path: path,
+                    path,
                     _not_send: PhantomData,
                 });
             }
@@ -139,7 +168,7 @@ pub fn acquire_exclusive(ctx: &dyn AppContext, timeout: Duration) -> Result<Lock
             Err(TryLockError::Error(e)) => return Err(LockError::Io(e.to_string())),
             Err(TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
-                    return Err(LockError::Contended);
+                    return Err(contention(&path));
                 }
                 thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
             }
@@ -212,7 +241,8 @@ mod tests {
         let ctx = tmp_ctx("contended");
         let first = acquire_exclusive(&*ctx, Duration::from_millis(500)).unwrap();
         let second = acquire_exclusive(&*ctx, Duration::from_millis(250));
-        assert!(matches!(second, Err(LockError::Contended)));
+        let message = second.err().unwrap().to_string();
+        assert!(!message.contains("instance"), "{message}");
         drop(first);
         cleanup(&ctx.root);
     }
@@ -254,7 +284,7 @@ mod tests {
         let handle = thread::spawn(move || {
             matches!(
                 acquire_for_write(&*ctx2, Duration::from_millis(150)),
-                Err(LockError::Contended)
+                Err(LockError::Busy)
             )
         });
         let result = handle.join().unwrap();
@@ -272,7 +302,7 @@ mod tests {
         let (ran, result) = thread::spawn(move || {
             let mut ran = false;
             let result = with_exclusive(&*ctx2, Duration::from_millis(150), || ran = true);
-            (ran, matches!(result, Err(LockError::Contended)))
+            (ran, matches!(result, Err(LockError::Busy)))
         })
         .join()
         .unwrap();
@@ -293,7 +323,7 @@ mod tests {
                 thread::spawn(move || {
                     matches!(
                         acquire_exclusive(&*ctx3, Duration::from_millis(100)),
-                        Err(LockError::Contended)
+                        Err(LockError::Busy)
                     )
                 })
                 .join()

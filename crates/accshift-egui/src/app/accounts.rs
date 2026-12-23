@@ -377,6 +377,12 @@ impl Accounts {
         });
     }
 
+    /// An add or its cancel still talks to its launcher: a switch would
+    /// find it taken.
+    pub fn add_settling(&self) -> bool {
+        self.loading.adding() || self.add_flow.is_cancelling()
+    }
+
     /// True when `account_id` is the pending setup card's.
     pub fn is_pending_setup(&self, account_id: &str) -> bool {
         self.setup

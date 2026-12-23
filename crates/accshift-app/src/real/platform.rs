@@ -133,7 +133,9 @@ pub(super) fn get_setup_status(
             .get_setup_status(c.clone(), setup_id)
             .inspect(|status| backend.note_setup_status(platform_id, status))
             .inspect_err(|error| backend.note_failure(platform_id, "setup", error))?),
-        Err(accshift_core::lock::LockError::Contended) => Ok(busy_status(setup_id)),
+        Err(accshift_core::lock::LockError::Contended | accshift_core::lock::LockError::Busy) => {
+            Ok(busy_status(setup_id))
+        }
         Err(e) => Err(PlatformError::from(e).into()),
     }
 }

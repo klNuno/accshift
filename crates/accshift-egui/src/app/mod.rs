@@ -303,6 +303,11 @@ pub struct AppModel {
     /// The platform id and the job of a menu switch: it owns the same
     /// launchers as a grid or persona switch.
     menu_switch: Option<(&'static str, Pending<TaskOutcome>)>,
+    /// A switch asked while an add still held its launcher: its platform and
+    /// account.
+    waiting_switch: Option<(String, String)>,
+    /// The logs folder opening from a toast.
+    logs_job: Option<Pending<BackendResult<()>>>,
     rename_jobs: Vec<Pending<BackendResult<()>>>,
     /// The mount number of the open input and confirm dialogs: a dialog
     /// that opens mounts fresh (animations, focus).

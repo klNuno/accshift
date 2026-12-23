@@ -260,6 +260,27 @@ fn is_client_missing(message: &str) -> bool {
         .is_some_and(|start| lower[start + "could not locate ".len()..].contains(" executable"))
 }
 
+/// The toast of a refused launcher operation whose cause is the same on every
+/// platform: what blocks it, then what to do.
+fn known_cause_toast(message: &str, platform_name: &str) -> Option<Text> {
+    use accshift_core::lock::LockError;
+    if is_client_missing(message) {
+        Some(Text::with(
+            CLIENT_MISSING_KEY,
+            [("platform", platform_name)],
+        ))
+    } else if message == LockError::Busy.to_string() {
+        Some(Text::key("toast.lockBusy"))
+    } else if message == LockError::Contended.to_string() {
+        Some(Text::key("toast.lockOtherInstance"))
+    } else {
+        None
+    }
+}
+
+/// The toast that leads to the platform's location in the settings.
+pub const CLIENT_MISSING_KEY: &str = "toast.addAccountClientMissing";
+
 impl AccountLoader {
     /// A loader for `adapter_id`, `loading` set until the first load lands.
     pub fn new(adapter_id: Option<String>) -> Self {

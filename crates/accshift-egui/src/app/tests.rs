@@ -21,6 +21,7 @@ mod palette;
 mod pump;
 mod real_unreadable;
 mod shortcuts;
+mod switch_feedback;
 mod updates;
 mod zoom;
 

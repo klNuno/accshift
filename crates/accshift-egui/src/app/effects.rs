@@ -4,8 +4,8 @@
 
 use std::time::Instant;
 
-use accshift_app::accounts::loader::LoadOptions;
-use accshift_app::accounts::LoadingEvent;
+use accshift_app::accounts::loader::{LoadOptions, CLIENT_MISSING_KEY};
+use accshift_app::accounts::{LoadingEvent, Toast, ToastKind};
 use accshift_app::actions::dialogs::{finish_rename_account, rename_account_blocking};
 use accshift_app::actions::toasts::AddToastOptions;
 use accshift_app::actions::{card_actions, load_options, toasts, AppEffect};
@@ -197,14 +197,12 @@ impl AppModel {
             PlatformTask::RiotRunGame { .. } => Some("riot"),
             _ => None,
         };
-        if platform.is_some()
-            && (self.menu_switch.is_some()
-                || b.personas.switching()
-                || b.accounts.loading.switching_platform().is_some())
-        {
+        if platform.is_some() && self.refuse_while_switching() {
             return;
         }
-        let settings = b.stores.settings().clone();
+        let Some(settings) = self.booted.as_ref().map(|b| b.stores.settings().clone()) else {
+            return;
+        };
         let job = self
             .jobs
             .run(move |backend| adapter.run_task(&task, backend, &settings));
@@ -250,6 +248,17 @@ impl AppModel {
             }
         }
         let renames = take_finished(&mut self.rename_jobs);
+        if let Some(mut job) = self.logs_job.take() {
+            match job.poll() {
+                Poll::Waiting => self.logs_job = Some(job),
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(_)) | Poll::Gone => {
+                    let text = Text::key("settings.openLogsFailed");
+                    self.toasts
+                        .push(Toast::new(text, ToastKind::Error), Instant::now());
+                }
+            }
+        }
         for effect in outcomes.into_iter().flat_map(|o| o.effects) {
             self.apply_task_effect(effect);
         }
@@ -298,7 +307,7 @@ impl AppModel {
     /// switch runs; the outcome comes back from the loader. False when it
     /// did not start.
     pub(super) fn switch_account(&mut self, account: &PlatformAccount) -> bool {
-        if self.menu_switch.is_some() {
+        if self.refuse_while_switching() {
             return false;
         }
         let Some(b) = self.booted.as_mut() else {
@@ -308,6 +317,33 @@ impl AppModel {
         let tab = b.nav.active_tab.clone();
         b.accounts
             .switch(&self.jobs, &mut b.stores, &tab, account, persona_switching)
+    }
+
+    /// A failed switch: its cause, then what fixes it. A missing client leads
+    /// to its location, as for an add; anything else to a retry and the logs.
+    pub(super) fn switch_failed_toast(
+        &mut self,
+        toast: accshift_app::accounts::Toast,
+        retry: String,
+    ) {
+        if toast.text.key_str() == Some(CLIENT_MISSING_KEY) {
+            self.recovery_toast(toast, "settings.platforms", "platforms".into());
+            return;
+        }
+        let action = toasts::ToastAction {
+            label: Text::key("common.retry"),
+            id: retry,
+        };
+        self.toasts.add(
+            toast.text,
+            AddToastOptions {
+                kind: toast.kind.into(),
+                action: Some(action),
+                logs: true,
+                duration: toasts::DurationRequest::Sticky,
+            },
+            Instant::now(),
+        );
     }
 
     pub(super) fn recovery_toast(
@@ -324,6 +360,7 @@ impl AppModel {
                     label: Text::key(key),
                     id,
                 }),
+                logs: false,
                 duration: toasts::DurationRequest::Sticky,
             },
             Instant::now(),
@@ -342,7 +379,7 @@ impl AppModel {
                     roblox_reconnect_id,
                     toast,
                 } => {
-                    if toast.text.key_str() == Some("toast.addAccountClientMissing") {
+                    if toast.text.key_str() == Some(CLIENT_MISSING_KEY) {
                         self.recovery_toast(toast, "settings.platforms", "platforms".into());
                     } else if let Some(id) = roblox_reconnect_id {
                         self.recovery_toast(

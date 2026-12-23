@@ -79,6 +79,8 @@ pub enum ToastEvent {
     Hover(u64, bool),
     /// The dismiss button.
     Close(u64),
+    /// The logs button: opens their folder, the toast stays.
+    OpenLogs,
     /// The action button: run it, the toast goes.
     Action(u64),
 }
@@ -89,7 +91,8 @@ struct Item {
     id: u64,
     message: String,
     kind: ToastType,
-    action: Option<String>,
+    /// The buttons' labels and what each sends.
+    buttons: Vec<(String, ToastEvent)>,
     mounted: f64,
     /// When it left the queue: it flies out from `fixed`.
     leaving: Option<f64>,
@@ -126,7 +129,7 @@ struct Geometry {
     border: f32,
     icon: Rect,
     message: Rect,
-    action: Option<Rect>,
+    buttons: Vec<Rect>,
     close: Rect,
 }
 
@@ -162,7 +165,7 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
         text::measure(ctx, &item.message, &style).unwrap_or(0.0),
         ppp,
     );
-    let action = item.action.as_ref().map(|label| {
+    let button_size = |label: &str| {
         let style = action_style(v);
         let bw = snap::border_width(1.0, ppp);
         let line = style.line_box(ctx).map_or(15.0, |l| l.height);
@@ -171,8 +174,14 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
             w + 2.0 * (ACTION_PAD_X + bw),
             line + 2.0 * (ACTION_PAD_Y + bw),
         )
-    });
-    let fixed = ICON + GAP + GAP + CLOSE + action.map_or(0.0, |a| ACTION_MARGIN + a.x + GAP);
+    };
+    let buttons: Vec<egui::Vec2> = item
+        .buttons
+        .iter()
+        .map(|(label, _)| button_size(label))
+        .collect();
+    let buttons_w: f32 = buttons.iter().map(|b| ACTION_MARGIN + b.x + GAP).sum();
+    let fixed = ICON + GAP + GAP + CLOSE + buttons_w;
     let natural = 2.0 * (border + PAD_X) + fixed + text_w;
     let width = natural.min(max_w);
     let message_w = (width - 2.0 * (border + PAD_X) - fixed).max(0.0);
@@ -190,7 +199,7 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     let content_h = [
         ICON + if error { ERROR_ICON_TOP } else { 0.0 },
         message_h,
-        action.map_or(0.0, |a| a.y),
+        buttons.iter().map(|b| b.y).fold(0.0, f32::max),
         CLOSE,
     ]
     .into_iter()
@@ -208,19 +217,22 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     x += ICON + GAP;
     let message = Rect::from_min_size(pos2(x, place(message_h, 0.0)), vec2(message_w, message_h));
     x += message_w + GAP;
-    let action = action.map(|a| {
-        x += ACTION_MARGIN;
-        let r = Rect::from_min_size(pos2(x, place(a.y, 0.0)), a);
-        x += a.x + GAP;
-        r
-    });
+    let buttons = buttons
+        .into_iter()
+        .map(|b| {
+            x += ACTION_MARGIN;
+            let r = Rect::from_min_size(pos2(x, place(b.y, 0.0)), b);
+            x += b.x + GAP;
+            r
+        })
+        .collect();
     let close = Rect::from_min_size(pos2(x, place(CLOSE, 0.0)), vec2(CLOSE, CLOSE));
     Geometry {
         size: vec2(width, content_h + 2.0 * (border + PAD_Y)),
         border,
         icon,
         message,
-        action,
+        buttons,
         close,
     }
 }
@@ -237,7 +249,15 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
     let mut changed = false;
     for entry in props.toasts {
         let message = entry.text.resolve(props.locale);
-        let action = entry.action.as_ref().map(|a| a.label.resolve(props.locale));
+        let action = entry.action.as_ref().map(|a| {
+            let label = a.label.resolve(props.locale);
+            (label, ToastEvent::Action(entry.id))
+        });
+        let logs = entry.logs.then(|| {
+            let label = translate(props.locale, "toast.openLogs");
+            (label, ToastEvent::OpenLogs)
+        });
+        let buttons = action.into_iter().chain(logs).collect();
         match stack
             .items
             .iter_mut()
@@ -246,7 +266,7 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
             Some(item) => {
                 item.message = message;
                 item.kind = entry.kind;
-                item.action = action;
+                item.buttons = buttons;
             }
             None => {
                 changed = true;
@@ -254,7 +274,7 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
                     id: entry.id,
                     message,
                     kind: entry.kind,
-                    action,
+                    buttons,
                     mounted: now,
                     leaving: None,
                     fixed: None,
@@ -429,17 +449,17 @@ fn paint_toast(
         &message_style(v, item.kind),
     );
 
-    if let (Some(label), Some(r)) = (item.action.clone(), g.action) {
-        let r = at(r);
-        let aid = wid.with("action");
+    for (index, ((label, event), r)) in item.buttons.iter().zip(&g.buttons).enumerate() {
+        let r = at(*r);
+        let aid = wid.with(("action", index));
         let hovered = if leaving {
             false
         } else {
             let response = ui.interact(snap::rect(r, ppp), aid, Sense::click());
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
             if response.clicked() {
-                events.push(ToastEvent::Action(item.id));
+                events.push(*event);
             }
             response.hovered()
         };
@@ -460,7 +480,7 @@ fn paint_toast(
             pos2(r.left() + bw + ACTION_PAD_X, r.top() + bw + ACTION_PAD_Y),
             vec2(r.width() - 2.0 * (bw + ACTION_PAD_X), line),
         );
-        text::paint(&inner, text_rect, &label, &style.nowrap(true));
+        text::paint(&inner, text_rect, label, &style.nowrap(true));
     }
 
     let close = at(g.close);

@@ -187,6 +187,7 @@ impl AppModel {
         self.apply_loading_events(ctx, events);
         self.apply_add_flow_events(flow_events);
         self.finish_palette_switch();
+        self.finish_waiting_switch();
     }
 
     /// Expired toasts go before drawing, and the next expiry wakes the UI.

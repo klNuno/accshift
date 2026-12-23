@@ -178,6 +178,11 @@ impl AppModel {
         let tab = b.nav.active_tab.clone();
         b.accounts
             .cancel_add_flow_if_conflicting(&self.jobs, &tab, &tab, Some(id));
+        // The add still holds the launcher: the switch starts once it is over.
+        if b.accounts.add_settling() {
+            self.waiting_switch = Some((tab, id.to_owned()));
+            return false;
+        }
         let account = b
             .accounts
             .loading
@@ -187,6 +192,30 @@ impl AppModel {
             .find(|a| a.id == id)
             .cloned();
         account.is_some_and(|account| self.switch_account(&account))
+    }
+
+    /// Runs the switch that waited for an add to end. Leaving its tab, a lock
+    /// or a restore drops it.
+    pub(super) fn finish_waiting_switch(&mut self) {
+        let Some((platform, account)) = self.waiting_switch.take() else {
+            return;
+        };
+        let restart = self.backup.restart_needed();
+        let Some(b) = self
+            .booted
+            .as_mut()
+            .filter(|b| !restart && b.nav.active_tab == platform && b.search_allowed())
+        else {
+            return;
+        };
+        // The add may only now have opened the setup to cancel.
+        b.accounts
+            .cancel_add_flow_if_conflicting(&self.jobs, &platform, &platform, Some(&account));
+        if b.accounts.add_settling() {
+            self.waiting_switch = Some((platform, account));
+        } else {
+            self.switch_loaded_account(&account);
+        }
     }
 
     /// A card click: drops a setup of the tab unless it is this card's.
@@ -203,6 +232,9 @@ impl AppModel {
     }
 
     pub(super) fn reconnect_roblox(&mut self, id: String) {
+        if self.refuse_while_switching() {
+            return;
+        }
         if let Some(b) = self
             .booted
             .as_mut()
@@ -214,6 +246,9 @@ impl AppModel {
 
     /// The title bar's plus: starts the add-account flow.
     fn add_account(&mut self) {
+        if self.refuse_while_switching() {
+            return;
+        }
         if let Some(b) = self.booted.as_mut() {
             let tab = b.nav.active_tab.clone();
             b.accounts.add_account(&self.jobs, &mut b.stores, &tab);
@@ -317,6 +352,9 @@ impl AppModel {
                 self.toasts.set_hovered(id, hovered, Instant::now());
             }
             ToastEvent::Close(id) => self.toasts.remove(id),
+            ToastEvent::OpenLogs => {
+                self.logs_job = Some(self.jobs.run(|backend| backend.open_logs_folder()));
+            }
             ToastEvent::Action(id) => {
                 if self.backup.holds_writes()
                     || self.backup.restart_needed()
