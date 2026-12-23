@@ -92,7 +92,7 @@ impl DescriptorService {
             match runtime.path(template) {
                 Ok(path) => plan.simple_step(
                     PlanAction::Delete,
-                    PlanTargetKind::Directory,
+                    cache_kind(&path),
                     path.display().to_string(),
                     NOTE,
                 ),
@@ -162,13 +162,23 @@ impl DescriptorService {
             match runtime.path(template) {
                 Ok(path) => plan.simple_step(
                     PlanAction::Delete,
-                    PlanTargetKind::Directory,
+                    cache_kind(&path),
                     path.display().to_string(),
-                    if path.is_dir() { "" } else { "not present" },
+                    if path.exists() { "" } else { "not present" },
                 ),
                 Err(e) => plan.warn(e.to_string()),
             }
         }
+    }
+}
+
+/// What a cache is on disk. One that is not there yet reads as a folder, what
+/// most of them are.
+fn cache_kind(path: &Path) -> PlanTargetKind {
+    if path.is_file() {
+        PlanTargetKind::File
+    } else {
+        PlanTargetKind::Directory
     }
 }
 

@@ -44,6 +44,7 @@ use super::schema::{
     IdentitySource, OsProfile, PathSpec, PathTemplate, RegistryItem, INSTALL_DIR,
 };
 
+mod clearing;
 mod dry_run;
 mod executable;
 mod fs_probe;

@@ -187,6 +187,15 @@ impl MockBackend {
         }
     }
 
+    /// Whether `preview` answered another digest for `path`, when it answered
+    /// one.
+    pub(super) fn changed_since(&self, preview: &str, path: &str, digest: &str) -> bool {
+        self.recorded_for(preview, &json!({ "path": path }))
+            .and_then(Result::ok)
+            .and_then(|preview| preview.get("digest")?.as_str().map(String::from))
+            .is_some_and(|previewed| !previewed.is_empty() && previewed != digest)
+    }
+
     /// The recorded call whose `keys` argument is `id`.
     pub(super) fn recorded_by_id(&self, command: &str, keys: &[&str], id: &str) -> Option<Value> {
         self.calls

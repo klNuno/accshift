@@ -81,6 +81,7 @@ impl DescriptorService {
         self.still_on(start)?;
         self.restore_snapshot_in(app, &runtime, account_id)?;
         self.clear_caches(app);
+        self.clear_cache_leftovers(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
     }
 
@@ -209,16 +210,14 @@ impl DescriptorService {
             },
         )?;
 
-        self.clear_live_state(&runtime)?;
+        // Nobody is signed in until the flow completes. Said before anything is
+        // cleared: a clear that stops midway leaves part of a session, which a
+        // later switch must not capture over the whole one.
+        self.record_live_account(app, None)
+            .and_then(|()| self.clear_live_state(&runtime))
+            .inspect_err(|_| self.jobs.remove(&setup_id))?;
+        self.clear_cache_leftovers(app);
         self.end_doubt(app);
-        if self
-            .profile()
-            .map(|p| p.identity.current == CurrentSource::Config)
-            .unwrap_or(false)
-        {
-            // Nobody is signed in until the flow completes.
-            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
-        }
         Ok(BeginOutcome::AwaitSignIn(setup_id))
     }
 

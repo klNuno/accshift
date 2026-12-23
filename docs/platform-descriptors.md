@@ -186,7 +186,8 @@ that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
-- `clearOnSetup`: deleted when a setup flow clears the live session.
+- `clearOnSetup`: deleted when a setup flow clears the live session. When it cannot
+  be, the setup stops there and adds nothing.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
   truncated in place on Windows.
 - `clearSnapshotWhenSourceMissing` (default true), on every kind of item: drops a stale snapshot when the live source is gone at
@@ -202,7 +203,7 @@ stopped halfway. If the launcher wrote any item of the state in between, nothing
 undone: the live session stays as it is, no account is shown as signed in, and no
 snapshot already stored is replaced by it.
 
-`caches` are wiped after the incoming session is in place and never captured, and
+`caches`, files or folders, are wiped after the incoming session is in place and never captured, and
 `captureWhen` guards the capture itself: a session the user signed out of by hand
 would otherwise overwrite a good snapshot with an empty one.
 
@@ -316,8 +317,9 @@ Two ways to see what a descriptor would do before it does it.
 **In the app.** "Add from a file" reads the file, validates it and shows the
 sandbox roots and every file, registry value, credential and process a switch would
 read, copy, write or close, for the launcher and its `successor`. Nothing is
-written until the file is actually added, and a descriptor whose id is already
-shipped says so instead of offering a button.
+written until the file is actually added, and only what the preview showed is: a
+file that changed in between has to be previewed again. A descriptor whose id is
+already shipped says so instead of offering a button.
 
 **From the CLI**, for a platform that is already installed:
 

@@ -1,5 +1,6 @@
 //! Per-account snapshots: capture, restore staging and markers.
 
+use super::clearing::remove_captured;
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
@@ -273,29 +274,56 @@ impl DescriptorService {
             .collect()
     }
 
-    /// Clears the live session so a fresh sign-in starts from the login screen.
-    /// Only the setup path calls this; a switch restores over the live state
-    /// instead.
+    /// Clears the live session so a fresh sign-in starts from the login screen,
+    /// or says what of it is still there: the setup would take it for the
+    /// account being added. Only the setup path calls this; a switch restores
+    /// over the live state instead.
     pub(super) fn clear_live_state(&self, runtime: &Runtime<'_>) -> Result<(), String> {
         let state = &runtime.profile.state;
-        for item in StateItem::all(state).filter(|item| item.clear_on_setup()) {
-            match item {
-                StateItem::Credential(item) => cred::delete(&item.target)?,
-                StateItem::File(file) => {
-                    let _ = fs::remove_file(runtime.spec_path(&file.live)?);
-                }
-                StateItem::Value(value) => reg::delete(value.root, &value.key, &value.value),
-                StateItem::Dir(dir) => {
-                    let _ = fs::remove_dir_all(runtime.spec_path(&dir.live)?);
-                }
-            }
+        enum Live<'a> {
+            Path(PathBuf),
+            Dir(PathBuf, &'a DirItem),
+            Value(&'a RegistryItem),
+            Credential(&'a CredentialItem),
         }
-        for template in &runtime.profile.state.caches {
+        // Every path before the first deletion: a list whose first path is
+        // gone answers with the next one, which no capture holds.
+        let live = StateItem::all(state)
+            .filter(|item| item.clear_on_setup())
+            .map(|item| {
+                Ok(match item {
+                    StateItem::File(file) => Live::Path(runtime.spec_path(&file.live)?),
+                    StateItem::Dir(dir) => Live::Dir(runtime.spec_path(&dir.live)?, dir),
+                    StateItem::Value(value) => Live::Value(value),
+                    StateItem::Credential(item) => Live::Credential(item),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut left = None;
+        for item in live {
+            let removed = match item {
+                Live::Path(path) => remove(&path),
+                Live::Dir(path, dir) => remove_captured(&path, dir),
+                Live::Credential(item) => cred::delete(&item.target),
+                Live::Value(value) => {
+                    reg::delete(value.root, &value.key, &value.value);
+                    match reg::read_raw(value.root, &value.key, &value.value) {
+                        Some(_) => Err(format!(
+                            "Could not remove {}",
+                            reg::display(value.root, &value.key, &value.value)
+                        )),
+                        None => Ok(()),
+                    }
+                }
+            };
+            left = left.or(removed.err());
+        }
+        for template in &state.caches {
             if let Ok(path) = runtime.path(template) {
                 let _ = fs::remove_dir_all(&path);
             }
         }
-        Ok(())
+        left.map_or(Ok(()), Err)
     }
 
     /// Frees the keyring entries the snapshot files point at, whichever

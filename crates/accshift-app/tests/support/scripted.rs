@@ -378,12 +378,16 @@ impl Backend for Scripted {
         }
         self.inner.descriptor_preview_file(path)
     }
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport> {
-        self.record("descriptor_install_file", format!("{:?}", (&path,)));
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport> {
+        self.record("descriptor_install_file", format!("{:?}", (&path, &digest)));
         if let Some(answer) = self.next("descriptor_install_file") {
             return answer;
         }
-        self.inner.descriptor_install_file(path)
+        self.inner.descriptor_install_file(path, digest)
     }
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport> {
         self.record("descriptor_remove", format!("{:?}", (&platform_id,)));

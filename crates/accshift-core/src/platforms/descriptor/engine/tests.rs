@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 mod adoption;
 mod captures;
+mod clearing;
 mod closing;
 mod epic;
 mod file_identity;
@@ -128,6 +129,12 @@ fn config_guard() -> std::sync::MutexGuard<'static, ()> {
 fn service(live_root: &Path) -> DescriptorService {
     let descriptor = Descriptor::parse("test", &fixture(live_root)).unwrap();
     DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+}
+
+/// A setup up to the launch, on the launcher installed now.
+fn begin(service: &DescriptorService, ctx: &dyn AppContext) -> Result<BeginOutcome, String> {
+    let start = service.generation()?;
+    service.begin_steps(ctx, &start, &mut false)
 }
 
 fn seed_live_session(live_root: &Path, marker: &[u8]) {

@@ -562,8 +562,9 @@ fn a_descriptor_platform_answers_a_dry_run_and_keeps_labels() {
     let descriptor = template.replace("${LIVE}", &live_json);
     let picked = scratch.root.join("picked.json");
     std::fs::write(&picked, descriptor).unwrap();
-    real.descriptor_install_file(picked.to_str().unwrap())
-        .unwrap();
+    let picked = picked.to_str().unwrap();
+    let digest = real.descriptor_preview_file(picked).unwrap().digest;
+    real.descriptor_install_file(picked, &digest).unwrap();
 
     let plan = real.platform_dry_run("egui-fixture", "a3f0c2d1").unwrap();
     assert_eq!(plan.platform_id, "egui-fixture");
