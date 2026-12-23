@@ -80,24 +80,58 @@ fn a_launcher_signed_out_adds_no_empty_account() {
     assert_waits(&service, &ctx, &live, &[]);
 }
 
+/// The same launcher, which only holds a session when every one of `paths` does.
+fn gated(live: &Path, paths: &[&str]) -> DescriptorService {
+    let mut json = like_jagex(live);
+    let folder = live.display().to_string().replace('\\', "/");
+    let conditions: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            serde_json::json!({
+                "kind": "pathNonEmpty",
+                "path": format!("{folder}/{path}"),
+                "recursive": true
+            })
+        })
+        .collect();
+    for profile in json["os"].as_object_mut().unwrap().values_mut() {
+        profile["state"]["captureWhen"] = conditions.clone().into();
+    }
+    let descriptor = Descriptor::parse("test", &json.to_string()).unwrap();
+    DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+}
+
 /// `captureWhen` and the markers both have to say that there is a session.
 #[test]
 fn what_the_capture_gate_refuses_is_not_a_session() {
     let _config = config_guard();
     let (_, ctx, live) = setup("uncopied-gate");
-    let mut json = like_jagex(&live);
-    let token = format!("{}/token", live.display()).replace('\\', "/");
-    for profile in json["os"].as_object_mut().unwrap().values_mut() {
-        profile["state"]["captureWhen"] =
-            serde_json::json!([{ "kind": "pathNonEmpty", "path": token }]);
-    }
-    let descriptor = Descriptor::parse("test", &json.to_string()).unwrap();
-    let service = DescriptorService::new(descriptor, DescriptorOrigin::Embedded);
+    let service = gated(&live, &["token"]);
     seed_live_session(&live, b"left");
     assert_waits(&service, &ctx, &live, &[]);
     seed_live_session(&live, b"anna");
     fs::write(live.join("token"), b"anna").unwrap();
     assert_added(&service, &ctx, &live, "anna", &[]);
+}
+
+/// A launcher that starts signed out may write one of the two again.
+#[test]
+fn what_is_left_of_a_session_is_not_an_account() {
+    let _config = config_guard();
+    let (_, ctx, live) = setup("uncopied-rest");
+    let service = gated(&live, &["session.json", "auth"]);
+    add(&service, &ctx, &live, ANNA, "anna");
+    let leave_a_rest = || {
+        config_bridge::set_current_account(&ctx, "gog", "").unwrap();
+        seed_live_session(&live, b"signed out");
+        fs::remove_file(live.join("session.json")).unwrap();
+    };
+    leave_a_rest();
+    assert_waits(&service, &ctx, &live, &[ANNA]);
+    leave_a_rest();
+    service.switch(&ctx, ANNA).unwrap();
+    assert_eq!(listed(&service, &ctx), [ANNA]);
+    assert_eq!(live_session(&live), "anna");
 }
 
 #[test]
