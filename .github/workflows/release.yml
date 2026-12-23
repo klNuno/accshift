@@ -301,12 +301,19 @@ jobs:
       # Version/tag consistency and the telemetry URL format are validated once
       # in build-windows; the release job depends on all build jobs, so a
       # failure there still blocks the release.
-      - name: Build the bundles
+      #
+      # Compiled without the signing key: every build script and proc macro of
+      # the dependency tree runs here and could read it.
+      - name: Build the GUI and the CLI
         env:
           ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}
+        run: cargo build --release --locked -p accshift-egui -p accshift-cli
+
+      - name: Build the bundles
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: node crates/accshift-egui/bundle/bundle.mjs --build
+        run: node crates/accshift-egui/bundle/bundle.mjs
 
       # A glibc newer than the container's means the build left it: a binary
       # built there does not start on older distros, and the updater would
@@ -379,16 +386,21 @@ jobs:
       - name: Install the bundler
         run: corepack pnpm install --frozen-lockfile
 
+      # Compiled without the signing key, as on Linux.
+      - name: Build the GUI and the CLI
+        env:
+          ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}
+        run: cargo build --release --locked -p accshift-egui -p accshift-cli
+
       # Bundles are signed ad hoc (bundle.mjs checks the signature with
       # codesign) but not with an Apple Developer identity, nor notarized.
       # Gatekeeper will quarantine the download; the install instructions in
       # the release notes cover removing the quarantine flag.
       - name: Build the bundles
         env:
-          ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: node crates/accshift-egui/bundle/bundle.mjs --build
+        run: node crates/accshift-egui/bundle/bundle.mjs
 
       - name: Stage standalone CLI artifact
         run: |

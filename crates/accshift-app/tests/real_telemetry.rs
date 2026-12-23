@@ -5,7 +5,7 @@
 //! `RealBackend::with_telemetry_endpoint` on the local fake, or with no
 //! endpoint at all.
 
-use accshift_app::real::{app_version, RealBackend, NO_ENDPOINT, SURFACE};
+use accshift_app::real::{app_version, RealBackend, FORGET_NOT_FOUND, NO_ENDPOINT, SURFACE};
 use accshift_app::types::SettingsSnapshot;
 use accshift_app::Backend;
 use accshift_core::telemetry::QueueParams;
@@ -14,7 +14,6 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,12 +66,20 @@ struct Request {
     body: Value,
 }
 
+/// What `/forget` answers, in the Worker's own words.
+#[derive(Debug, Clone, Copy)]
+enum Forget {
+    Deletes,
+    FindsNobody,
+    Fails,
+}
+
 /// A one-request-per-connection HTTP server on a free loopback port. Each
 /// request is recorded; the answer depends on the path.
 struct Fake {
     base: String,
     requests: Arc<Mutex<Vec<Request>>>,
-    fail_forget: Arc<AtomicBool>,
+    forget: Arc<Mutex<Forget>>,
 }
 
 impl Fake {
@@ -80,19 +87,23 @@ impl Fake {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let fail_forget = Arc::new(AtomicBool::new(false));
-        let (log, fail) = (requests.clone(), fail_forget.clone());
+        let forget = Arc::new(Mutex::new(Forget::Deletes));
+        let (log, answer) = (requests.clone(), forget.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (log, fail) = (log.clone(), fail.clone());
-                std::thread::spawn(move || serve(stream, &log, &fail));
+                let (log, answer) = (log.clone(), answer.clone());
+                std::thread::spawn(move || serve(stream, &log, &answer));
             }
         });
         Self {
             base,
             requests,
-            fail_forget,
+            forget,
         }
+    }
+
+    fn on_forget(&self, answer: Forget) {
+        *self.forget.lock().unwrap() = answer;
     }
 
     fn url(&self, prefix: &str) -> String {
@@ -139,7 +150,7 @@ impl Fake {
     }
 }
 
-fn serve(mut stream: TcpStream, log: &Mutex<Vec<Request>>, fail_forget: &AtomicBool) {
+fn serve(mut stream: TcpStream, log: &Mutex<Vec<Request>>, forget: &Mutex<Forget>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut data = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -190,9 +201,14 @@ fn serve(mut stream: TcpStream, log: &Mutex<Vec<Request>>, fail_forget: &AtomicB
     });
 
     let (status, answer) = match path.as_str() {
-        "/t/forget" if fail_forget.load(Ordering::SeqCst) => {
-            ("500 Internal Server Error", json!({}))
-        }
+        "/t/forget" => match *forget.lock().unwrap() {
+            Forget::Deletes => ("200 OK", json!({ "ok": true, "deleted": true })),
+            Forget::FindsNobody => (
+                "200 OK",
+                json!({ "ok": true, "deleted": false, "reason": "not_found" }),
+            ),
+            Forget::Fails => ("500 Internal Server Error", json!({})),
+        },
         "/t/export" => (
             "200 OK",
             json!({ "install_id": body["install_id"], "events": [] }),
@@ -517,7 +533,7 @@ fn opting_out_of_mode_b_forgets_the_id_and_keeps_it_until_acknowledged() {
     let first_id = config(&scratch).telemetry.install_id;
 
     // The endpoint fails: the id stays in the outbox, the mode is off.
-    fake.fail_forget.store(true, Ordering::SeqCst);
+    fake.on_forget(Forget::Fails);
     let error = real.telemetry_set_mode_b(false).unwrap_err();
     assert_eq!(error.message, "status: 500 Internal Server Error");
     let state = real.telemetry_get_state().unwrap();
@@ -541,7 +557,7 @@ fn opting_out_of_mode_b_forgets_the_id_and_keeps_it_until_acknowledged() {
     );
 
     // The retry succeeds: the old id leaves the outbox, the new one stays.
-    fake.fail_forget.store(false, Ordering::SeqCst);
+    fake.on_forget(Forget::Deletes);
     real.telemetry_retry_forget().unwrap();
     let cfg = config(&scratch).telemetry;
     assert!(cfg.pending_forget_install_ids.is_empty());
@@ -565,6 +581,73 @@ fn opting_out_of_mode_b_forgets_the_id_and_keeps_it_until_acknowledged() {
         real.telemetry_export().unwrap_err().message,
         "mode_b_disabled"
     );
+}
+
+#[test]
+fn a_forget_that_found_nobody_keeps_the_id_for_the_next_start() {
+    let fake = Fake::start();
+    let (scratch, real) = on_fake("forget-early", &fake);
+    real.telemetry_complete_onboarding(true, true).unwrap();
+    let id = config(&scratch).telemetry.install_id;
+
+    // Off right after the first batch: the server knows nobody by this id yet,
+    // so nothing was deleted and the id must not be lost.
+    fake.on_forget(Forget::FindsNobody);
+    let off = real.telemetry_set_mode_b(false);
+    let state = real.telemetry_get_state().unwrap();
+    assert!(!state.mode_b_enabled, "the opt-out itself is immediate");
+    assert_eq!(
+        config(&scratch).telemetry.pending_forget_install_ids,
+        std::slice::from_ref(&id),
+        "the id was dropped although nothing was deleted"
+    );
+    assert!(state.forget_pending);
+    assert_eq!(off.unwrap_err().message, FORGET_NOT_FOUND);
+    // Asked again a moment later, the answer is no more final.
+    assert_eq!(
+        real.telemetry_retry_forget().unwrap_err().message,
+        FORGET_NOT_FOUND
+    );
+    assert_eq!(
+        config(&scratch).telemetry.pending_forget_install_ids,
+        std::slice::from_ref(&id)
+    );
+    drop(real);
+
+    // The next start asks by itself, with both modes off, and finds the person.
+    fake.on_forget(Forget::Deletes);
+    let next = RealBackend::with_telemetry_endpoint(scratch.clone(), &fake.url("/t"));
+    next.telemetry_set_mode_a(false).unwrap();
+    assert!(next.start_telemetry_with(quick()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while next.telemetry_get_state().unwrap().forget_pending {
+        assert!(Instant::now() < deadline, "the start did not ask again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let asked = fake.on("/t/forget");
+    assert_eq!(asked.len(), 3);
+    assert!(asked.iter().all(|r| r.body["install_id"] == json!(id)));
+}
+
+#[test]
+fn an_id_nobody_knows_a_day_later_leaves_the_queue() {
+    let fake = Fake::start();
+    let (scratch, real) = on_fake("forget-never", &fake);
+    real.telemetry_complete_onboarding(true, true).unwrap();
+    fake.on_forget(Forget::FindsNobody);
+    assert!(real.telemetry_set_mode_b(false).is_err());
+
+    accshift_core::config::update_config(&*scratch, |cfg| {
+        for first in cfg.telemetry.forget_not_found_at.values_mut() {
+            *first -= 25 * 60 * 60 * 1000;
+        }
+    })
+    .unwrap();
+    real.telemetry_retry_forget().unwrap();
+    let cfg = config(&scratch).telemetry;
+    assert!(cfg.pending_forget_install_ids.is_empty());
+    assert!(cfg.forget_not_found_at.is_empty());
+    assert!(!real.telemetry_get_state().unwrap().forget_pending);
 }
 
 #[test]

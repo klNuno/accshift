@@ -213,7 +213,7 @@ pub trait Backend: Send + Sync {
         from_steam_id: &str,
         to_steam_id: &str,
         app_id: &str,
-    ) -> BackendResult<()>;
+    ) -> BackendResult<GameSettingsCopy>;
     fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>>;
     fn steam_copy_configs(
         &self,

@@ -5,7 +5,7 @@ use super::RealBackend;
 use crate::error::BackendResult;
 use crate::types::{
     BanInfo, BulkEditRequest, BulkEditResult, CopyableGame, Cs2BridgeAccount, Cs2BridgeSettings,
-    Cs2BridgeTestResult, ProfileInfo,
+    Cs2BridgeTestResult, GameSettingsCopy, ProfileInfo,
 };
 use accshift_core::error::PlatformError;
 use accshift_core::platforms::ids;
@@ -152,7 +152,7 @@ pub(super) fn copy_game_settings(
     from_steam_id: &str,
     to_steam_id: &str,
     app_id: &str,
-) -> BackendResult<()> {
+) -> BackendResult<GameSettingsCopy> {
     let result = locked(&backend.ctx, |c| {
         steam::copy_game_settings(
             c,

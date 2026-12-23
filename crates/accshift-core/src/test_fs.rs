@@ -23,6 +23,25 @@ pub fn link_to_itself(path: &Path) -> bool {
     }
 }
 
+/// Makes `link` point to the folder `target`: a junction on Windows, which
+/// needs no privilege, a symbolic link elsewhere.
+pub fn link_folder(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `mklink` reads a forward slash as an option.
+        let plain = |path: &Path| path.components().collect::<PathBuf>();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([plain(link), plain(target)])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "no junction at {}", link.display());
+    }
+}
+
 /// A file holding its bytes, which no read gets while this lives: Windows
 /// keeps it open with no sharing, Unix takes every permission away (and,
 /// for root, whom permissions do not stop, makes it a link to itself).

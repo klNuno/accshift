@@ -177,10 +177,14 @@ async fn fetch_profile_infos_web_api(
             }
         };
 
+        // An error prints its URL, and this one holds the API key.
         let response = match client.get(url).send().await {
             Ok(response) => response,
             Err(e) => {
-                last_error = Some(format!("Failed to fetch player summaries: {}", e));
+                last_error = Some(format!(
+                    "Failed to fetch player summaries: {}",
+                    e.without_url()
+                ));
                 continue;
             }
         };
@@ -196,7 +200,10 @@ async fn fetch_profile_infos_web_api(
         let parsed: PlayerSummariesResponse = match response.json().await {
             Ok(value) => value,
             Err(e) => {
-                last_error = Some(format!("Failed to parse player summaries: {}", e));
+                last_error = Some(format!(
+                    "Failed to parse player summaries: {}",
+                    e.without_url()
+                ));
                 continue;
             }
         };
@@ -379,6 +386,21 @@ async fn read_body_capped(response: reqwest::Response, max: usize) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_request_never_names_the_api_key() {
+        let error = crate::runtime::block_on(fetch_profile_infos_web_api(
+            &crate::http::unreachable_client(),
+            "api-key-value",
+            &["76561198000000001".to_string()],
+        ))
+        .unwrap_err();
+        assert!(
+            error.starts_with("Failed to fetch player summaries"),
+            "{error}"
+        );
+        assert!(!error.contains("api-key-value"), "{error}");
+    }
 
     #[test]
     fn extract_cdata_basic() {

@@ -887,6 +887,11 @@ fn telemetry_identifiers_stay_local_and_merge_back() {
         telemetry: TelemetryConfig {
             install_id: "550e8400-e29b-41d4-a716-446655440000".into(),
             pending_forget_install_ids: vec!["2d4d97cc-e7e7-4818-8475-5dd327c1eb3d".into()],
+            forget_not_found_at: [(
+                "2d4d97cc-e7e7-4818-8475-5dd327c1eb3d".into(),
+                1_785_846_896_000,
+            )]
+            .into(),
             anonymous_id: "797f20fe-94de-4e89-98a2-ae3a3273ad1e".into(),
             ..Default::default()
         },
@@ -896,6 +901,7 @@ fn telemetry_identifiers_stay_local_and_merge_back() {
     let portable = portable_config(&config);
     assert!(portable.telemetry.install_id.is_empty());
     assert!(portable.telemetry.pending_forget_install_ids.is_empty());
+    assert!(portable.telemetry.forget_not_found_at.is_empty());
     assert!(portable.telemetry.anonymous_id.is_empty());
 
     let local = local_config(&config);
@@ -918,7 +924,34 @@ fn telemetry_identifiers_stay_local_and_merge_back() {
         merged.telemetry.pending_forget_install_ids,
         config.telemetry.pending_forget_install_ids
     );
+    assert_eq!(
+        merged.telemetry.forget_not_found_at,
+        config.telemetry.forget_not_found_at
+    );
     assert_eq!(merged.telemetry.anonymous_id, config.telemetry.anonymous_id);
+}
+
+#[test]
+fn the_pending_deletions_of_2_0_3_still_load() {
+    let stored = r#"{
+        "mode_a_enabled": false,
+        "mode_b_enabled": false,
+        "pending_forget_install_ids": ["2d4d97cc-e7e7-4818-8475-5dd327c1eb3d"],
+        "anonymous_id": "797f20fe-94de-4e89-98a2-ae3a3273ad1e",
+        "onboarding_completed": true,
+        "first_run_reported": true
+    }"#;
+    let loaded: TelemetryConfig = serde_json::from_str(stored).unwrap();
+    assert_eq!(
+        loaded.pending_forget_install_ids,
+        ["2d4d97cc-e7e7-4818-8475-5dd327c1eb3d"]
+    );
+    assert!(loaded.forget_not_found_at.is_empty());
+    assert!(!loaded.mode_a_enabled && loaded.onboarding_completed);
+    // Until an id is answered, the file keeps the exact form 2.0.3 wrote.
+    let written = serde_json::to_value(&loaded).unwrap();
+    let before: serde_json::Value = serde_json::from_str(stored).unwrap();
+    assert_eq!(written, before);
 }
 
 #[test]

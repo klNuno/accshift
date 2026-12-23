@@ -21,6 +21,7 @@ mod real_unreadable;
 mod saves;
 mod shortcuts;
 mod steam_close;
+mod telemetry;
 mod updates;
 mod zoom;
 

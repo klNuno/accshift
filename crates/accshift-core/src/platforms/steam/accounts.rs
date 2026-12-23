@@ -12,7 +12,9 @@ use crate::os;
 
 mod games;
 mod running_game;
-pub use games::{copy_game_settings, get_copyable_games, open_userdata_with_path, CopyableGame};
+pub use games::{
+    copy_game_settings, get_copyable_games, open_userdata_with_path, CopyableGame, GameSettingsCopy,
+};
 #[cfg(test)]
 use games::{extract_appid_and_name, load_library_paths};
 pub(crate) use games::{

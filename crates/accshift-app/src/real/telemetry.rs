@@ -19,11 +19,11 @@ use crate::types::{SettingsSnapshot, TelemetryUiState};
 use accshift_core::config::{self, TelemetryConfig};
 use accshift_core::error::PlatformError;
 use accshift_core::platforms::ids;
-use accshift_core::telemetry::{self, Event, Handle, QueueParams, Worker};
+use accshift_core::telemetry::{self, Event, ForgetOutcome, Handle, QueueParams, Worker};
 use accshift_core::AppContext;
 use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long [`RealBackend::end_telemetry_session`] waits for the final flush
 /// on close.
@@ -36,6 +36,14 @@ pub const SURFACE: &str = "gui";
 /// The error of a telemetry network command on a backend that has no
 /// endpoint ([`RealBackend::with_context`]): nothing leaves the machine.
 pub const NO_ENDPOINT: &str = "telemetry_endpoint_unset";
+
+/// The error of a deletion the server had nothing to apply to yet: the id
+/// stays queued and the next starts ask again.
+pub const FORGET_NOT_FOUND: &str = "telemetry_forget_not_found";
+
+/// How long the server must keep knowing nobody by an id before the app stops
+/// asking.
+const FORGET_GIVE_UP_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The app version, the workspace's, which `tauri.conf.json` repeats.
 pub fn app_version() -> &'static str {
@@ -107,13 +115,19 @@ impl Telemetry {
             .endpoint
             .clone()
             .ok_or_else(|| NO_ENDPOINT.to_string())?;
-        let ua = telemetry::user_agent(app_version());
-        let client = accshift_core::http::blocking_client_builder()
-            .user_agent(ua.clone())
-            .build()
-            .map_err(|e| format!("client: {e}"))?;
+        let (ua, client) = blocking_client()?;
         Ok((endpoint, ua, client))
     }
+}
+
+/// The User-Agent and the client of the calls made outside the queue.
+fn blocking_client() -> Result<(String, reqwest::blocking::Client), String> {
+    let ua = telemetry::user_agent(app_version());
+    let client = accshift_core::http::blocking_client_builder()
+        .user_agent(ua.clone())
+        .build()
+        .map_err(|e| format!("client: {e}"))?;
+    Ok((ua, client))
 }
 
 impl RealBackend {
@@ -158,6 +172,12 @@ impl RealBackend {
         }
         let consent = telemetry::consent_from_config(&cfg.telemetry);
         let tctx = telemetry::context_for(app_version(), SURFACE);
+        spawn_forget_retry(
+            self.ctx.clone(),
+            endpoint.clone(),
+            cfg.telemetry.pending_forget_install_ids,
+            params.first_flush_interval,
+        );
         params.endpoint = endpoint;
         let worker = Worker::spawn(tctx, consent, params);
         let running = Running {
@@ -288,16 +308,68 @@ impl RealBackend {
         }
         self.telemetry.wait_for_pending_send();
         let (endpoint, ua, client) = self.telemetry.direct_client()?;
-        process_pending_forgets(
-            &pending,
-            |install_id| telemetry::forget(&client, &endpoint, &ua, install_id),
-            |install_id| {
-                config::update_config(c, |cfg| {
-                    complete_mode_b_forget(&mut cfg.telemetry, install_id);
-                })
-            },
-        )
+        send_pending_forgets(c, &endpoint, &ua, &client, &pending)
     }
+}
+
+/// Sends a `/forget` per id and writes each answer to the config.
+fn send_pending_forgets(
+    c: &dyn AppContext,
+    endpoint: &str,
+    ua: &str,
+    client: &reqwest::blocking::Client,
+    pending: &[String],
+) -> Result<(), String> {
+    process_pending_forgets(
+        pending,
+        |install_id| telemetry::forget(client, endpoint, ua, install_id),
+        |install_id, outcome| {
+            let mut settled = true;
+            config::update_config(c, |cfg| match outcome {
+                ForgetOutcome::Deleted => complete_mode_b_forget(&mut cfg.telemetry, install_id),
+                ForgetOutcome::NotFound => {
+                    settled = note_mode_b_not_found(&mut cfg.telemetry, install_id, now_unix_ms());
+                }
+            })?;
+            Ok(settled)
+        },
+    )
+}
+
+/// Asks again, once per start, for the deletions an earlier session left
+/// pending. Independent of consent: both modes can be off. It waits as long as
+/// the queue's first flush, when a session opened with the computer has its
+/// network. `pending` is read before the wait, so no batch of this session can
+/// carry one of its ids.
+fn spawn_forget_retry(
+    ctx: accshift_core::AppCtx,
+    endpoint: String,
+    pending: Vec<String>,
+    delay: Duration,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("accshift-telemetry-forget".into())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            let sent = blocking_client().and_then(|(ua, client)| {
+                send_pending_forgets(&*ctx, &endpoint, &ua, &client, &pending)
+            });
+            if let Err(e) = sent {
+                eprintln!("telemetry: pending deletion not confirmed: {e}");
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("telemetry: deletion retry not started: {e}");
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 /// Turns mode B off, clears the install id and queues it for a `/forget`.
@@ -318,6 +390,33 @@ pub fn stage_mode_b_opt_out(cfg: &mut TelemetryConfig) {
 pub fn complete_mode_b_forget(cfg: &mut TelemetryConfig, install_id: &str) {
     cfg.pending_forget_install_ids
         .retain(|pending| pending != install_id);
+    cfg.forget_not_found_at.remove(install_id);
+}
+
+/// Records that the server knows nobody by a pending id. One such answer
+/// proves nothing, the profile of a first batch appears after it was sent. The
+/// id is dropped, and true returned, only when the server still says so more
+/// than a day after it first did.
+pub fn note_mode_b_not_found(cfg: &mut TelemetryConfig, install_id: &str, now_ms: u64) -> bool {
+    if !cfg
+        .pending_forget_install_ids
+        .iter()
+        .any(|pending| pending == install_id)
+    {
+        return true;
+    }
+    let first = cfg
+        .forget_not_found_at
+        .entry(install_id.to_string())
+        .or_insert(now_ms);
+    // A clock set back since would otherwise keep the id for as long as it was
+    // ahead.
+    *first = now_ms.min(*first);
+    if now_ms - *first <= FORGET_GIVE_UP_AFTER_MS {
+        return false;
+    }
+    complete_mode_b_forget(cfg, install_id);
+    true
 }
 
 /// The install ids to forget: the active id
@@ -335,19 +434,25 @@ pub fn telemetry_install_ids(cfg: &TelemetryConfig) -> Vec<String> {
     ids
 }
 
-/// Sends each pending `/forget`: an id is
-/// acknowledged locally only after its `/forget` succeeded, and the first
-/// failure stops the run.
+/// Sends each pending `/forget` and records its answer; `record` tells whether
+/// the id left the queue. The first failure stops the run. An id the server
+/// does not know does not, but the run ends in [`FORGET_NOT_FOUND`] while one
+/// is still queued.
 pub fn process_pending_forgets(
     pending: &[String],
-    mut forget: impl FnMut(&str) -> Result<(), String>,
-    mut acknowledge: impl FnMut(&str) -> Result<(), String>,
+    mut forget: impl FnMut(&str) -> Result<ForgetOutcome, String>,
+    mut record: impl FnMut(&str, ForgetOutcome) -> Result<bool, String>,
 ) -> Result<(), String> {
+    let mut all_settled = true;
     for install_id in pending {
-        forget(install_id)?;
-        acknowledge(install_id)?;
+        let outcome = forget(install_id)?;
+        all_settled &= record(install_id, outcome)?;
     }
-    Ok(())
+    if all_settled {
+        Ok(())
+    } else {
+        Err(FORGET_NOT_FOUND.into())
+    }
 }
 
 /// Backs `Backend::telemetry_get_state`.
@@ -381,7 +486,8 @@ pub(super) fn set_mode_a(backend: &RealBackend, enabled: bool) -> BackendResult<
 
 /// Backs `Backend::telemetry_set_mode_b`. Off stages
 /// the id in the deletion outbox, refreshes consent, then calls `/forget`;
-/// the id leaves the outbox only once the endpoint acknowledged it.
+/// the id leaves the outbox only once the endpoint deleted its data. An error
+/// means the deletion is still pending, the mode is off either way.
 pub(super) fn set_mode_b(backend: &RealBackend, enabled: bool) -> BackendResult<()> {
     let c = &*backend.ctx;
     if enabled {
@@ -585,16 +691,77 @@ mod tests {
                 if id == NEW_ID {
                     Err("worker unavailable".into())
                 } else {
-                    Ok(())
+                    Ok(ForgetOutcome::Deleted)
                 }
             },
-            |id| {
+            |id, _| {
                 acknowledged.push(id.to_string());
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(result, Err("worker unavailable".into()));
         assert_eq!(acknowledged, [OLD_ID]);
+    }
+
+    #[test]
+    fn an_unknown_id_stays_queued_without_blocking_the_others() {
+        let pending = vec![OLD_ID.to_string(), NEW_ID.to_string()];
+        let mut recorded = Vec::new();
+        let result = process_pending_forgets(
+            &pending,
+            |id| {
+                Ok(if id == OLD_ID {
+                    ForgetOutcome::NotFound
+                } else {
+                    ForgetOutcome::Deleted
+                })
+            },
+            |id, outcome| {
+                recorded.push(id.to_string());
+                Ok(outcome == ForgetOutcome::Deleted)
+            },
+        );
+        assert_eq!(result, Err(FORGET_NOT_FOUND.into()));
+        assert_eq!(recorded, [OLD_ID, NEW_ID]);
+    }
+
+    #[test]
+    fn an_unknown_id_is_dropped_after_two_answers_a_day_apart() {
+        const HOUR: u64 = 60 * 60 * 1000;
+        let start = 1_785_846_896_000;
+        let mut cfg = TelemetryConfig {
+            pending_forget_install_ids: vec![OLD_ID.into(), NEW_ID.into()],
+            ..Default::default()
+        };
+        assert!(!note_mode_b_not_found(&mut cfg, OLD_ID, start));
+        // Any number of answers within a day count as one.
+        assert!(!note_mode_b_not_found(&mut cfg, OLD_ID, start + HOUR));
+        assert!(!note_mode_b_not_found(&mut cfg, OLD_ID, start + 24 * HOUR));
+        assert_eq!(cfg.pending_forget_install_ids, [OLD_ID, NEW_ID]);
+
+        assert!(note_mode_b_not_found(
+            &mut cfg,
+            OLD_ID,
+            start + 24 * HOUR + 1
+        ));
+        assert_eq!(cfg.pending_forget_install_ids, [NEW_ID]);
+        assert!(cfg.forget_not_found_at.is_empty());
+        // Settled by another call meanwhile: nothing to write down.
+        assert!(note_mode_b_not_found(&mut cfg, OLD_ID, start));
+        assert!(cfg.forget_not_found_at.is_empty());
+    }
+
+    #[test]
+    fn a_clock_set_back_restarts_the_day() {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let now = 1_785_846_896_000;
+        let mut cfg = TelemetryConfig {
+            pending_forget_install_ids: vec![OLD_ID.into()],
+            ..Default::default()
+        };
+        assert!(!note_mode_b_not_found(&mut cfg, OLD_ID, now + 365 * DAY));
+        assert!(!note_mode_b_not_found(&mut cfg, OLD_ID, now));
+        assert!(note_mode_b_not_found(&mut cfg, OLD_ID, now + DAY + 1));
     }
 
     #[test]

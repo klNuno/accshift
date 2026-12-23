@@ -481,6 +481,62 @@ fn steam_menu_order_and_ids() {
 }
 
 #[test]
+fn copying_settings_reports_what_landed() {
+    let adapter = PlatformAdapter::shipped("steam").unwrap();
+    let backend = support::scripted("demo");
+    let loader = SubmenuLoader::SteamCopyableGames {
+        from_steam_id: "7656".to_string(),
+        to_steam_id: "other".to_string(),
+    };
+    backend.push(
+        "steam_get_copyable_games",
+        Ok(json!([{ "app_id": "730", "name": "CS2" }])),
+    );
+    let games = adapter.load_submenu(&loader, &backend).unwrap();
+    assert_eq!(ids(&games), ["steam.copy.settings.7656.730"]);
+    let Some(MenuCommand::Task(task)) = games[0].command() else {
+        panic!("copy task");
+    };
+    for (copied, total, error, expected) in [
+        (
+            3,
+            3,
+            Value::Null,
+            Text::with("steam.copiedSettingsToCurrent", [("game", "CS2")]),
+        ),
+        (
+            0,
+            0,
+            Value::Null,
+            Text::with("steam.copiedNoSettings", [("game", "CS2")]),
+        ),
+        (
+            1,
+            3,
+            json!("locked"),
+            Text::with(
+                "steam.copiedSettingsPartial",
+                [("game", "CS2"), ("copied", "1"), ("total", "3")],
+            ),
+        ),
+    ] {
+        backend.push(
+            "steam_copy_game_settings",
+            Ok(json!({ "copied": copied, "total": total, "error": error })),
+        );
+        let outcome = adapter.run_task(task, &backend, &settings(0));
+        assert_eq!(outcome.toasts(), vec![&expected]);
+    }
+
+    // No game to copy from: the menu says why instead of listing nothing.
+    backend.push("steam_get_copyable_games", Ok(json!([])));
+    let none = adapter.load_submenu(&loader, &backend).unwrap();
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].label, Text::key("bulkEdit.noConfigs"));
+    assert_eq!(none[0].command(), Some(&MenuCommand::Close));
+}
+
+#[test]
 fn steam_menu_current_account() {
     let me = account("7656");
     let actions = steam_context_menu_actions(&me, Some("7656"), None);

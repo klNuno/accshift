@@ -33,8 +33,9 @@ pub use descriptors::{SELECT_FILTERS, SELECT_TITLE};
 pub use platform::busy_status;
 pub use runtime::CANCEL_SETUP_LOCK_TIMEOUT;
 pub use telemetry::{
-    app_version, complete_mode_b_forget, process_pending_forgets, stage_mode_b_opt_out,
-    telemetry_install_ids, NO_ENDPOINT, SHUTDOWN_FLUSH_DEADLINE, SURFACE,
+    app_version, complete_mode_b_forget, note_mode_b_not_found, process_pending_forgets,
+    stage_mode_b_opt_out, telemetry_install_ids, FORGET_NOT_FOUND, NO_ENDPOINT,
+    SHUTDOWN_FLUSH_DEADLINE, SURFACE,
 };
 
 use crate::backend::Backend;
@@ -377,7 +378,7 @@ impl Backend for RealBackend {
         from_steam_id: &str,
         to_steam_id: &str,
         app_id: &str,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<GameSettingsCopy> {
         steam::copy_game_settings(self, from_steam_id, to_steam_id, app_id)
     }
     fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>> {

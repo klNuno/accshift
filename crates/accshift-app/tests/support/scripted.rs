@@ -511,7 +511,7 @@ impl Backend for Scripted {
         from_steam_id: &str,
         to_steam_id: &str,
         app_id: &str,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<GameSettingsCopy> {
         self.record(
             "steam_copy_game_settings",
             format!("{:?}", (&from_steam_id, &to_steam_id, &app_id)),
