@@ -271,3 +271,43 @@ fn a_switch_without_its_client_leads_to_the_platform_settings() {
     assert_eq!(toast.action.as_ref().unwrap().id, "platforms");
     assert!(!toast.logs);
 }
+
+fn shown_switching(app: &AppModel, id: &str) -> bool {
+    let b = app.booted().unwrap();
+    let mut cards = b
+        .accounts
+        .view
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            accshift_app::display::DisplayItem::Account(card) => Some(card),
+            _ => None,
+        });
+    cards.any(|card| card.account.id == id && card.switching)
+}
+
+#[test]
+fn a_waiting_card_shows_its_switch_until_it_is_dropped() {
+    let ctx = Context::default();
+    let app = fixture(&ctx);
+    let (mut app, mut held) = add_being_cancelled(&ctx, app);
+    app.apply_one(&ctx, Action::AccountSwitch(OTHER.into()));
+    frame(&mut app, &ctx);
+    assert!(
+        shown_switching(&app, OTHER),
+        "WAITING_CARD: nothing shows on the card"
+    );
+    // Leaving the tab drops it: the card goes back, with no message.
+    app.apply_one(&ctx, Action::TabChange("roblox".into()));
+    frame(&mut app, &ctx);
+    app.apply_one(&ctx, Action::TabChange("steam".into()));
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.booted().unwrap().accounts.loading.loads_in_flight()
+    });
+    assert!(!shown_switching(&app, OTHER));
+    held.release("platform_cancel_setup");
+    settle(&mut app, &ctx);
+    frames(&mut app, &ctx);
+    assert_eq!(app.mock.as_ref().unwrap().seen(SWITCH), 0);
+    assert!(toast_keys(&app).is_empty(), "{:?}", toast_keys(&app));
+}

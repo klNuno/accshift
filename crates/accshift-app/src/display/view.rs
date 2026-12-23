@@ -28,6 +28,9 @@ pub struct CardContext<'a> {
     pub pending_setup_account: Option<&'a PlatformAccount>,
     /// `Some` while the bulk edit bar is open, with its selection.
     pub bulk_selection: Option<&'a BTreeSet<String>>,
+    /// The account whose switch waits for an add to end: it shows as
+    /// switching.
+    pub waiting_switch: Option<&'a str>,
     /// The item being dragged, if any.
     pub drag_item: Option<&'a ItemRef>,
     /// Collapsed section keys from the pipeline.
@@ -262,7 +265,8 @@ fn account_card(ctx: &CardContext<'_>, account: &PlatformAccount) -> AccountCard
         last_login_at_sec: account.last_login_at_sec,
         last_login_unknown_key: ctx.last_login_unknown_key(),
         active: !bulk && ctx.loader.current_account_id() == Some(account.id.as_str()),
-        switching: ctx.loader.switching_account_id() == Some(account.id.as_str()),
+        switching: ctx.loader.switching_account_id().or(ctx.waiting_switch)
+            == Some(account.id.as_str()),
         avatar,
         warning,
         dragged: !bulk && ctx.is_dragged(ItemKind::Account, &account.id),

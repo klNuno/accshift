@@ -172,6 +172,8 @@ pub struct Accounts {
     /// The selected ids while the bulk edit mode is open: the cards
     /// turn accent when selected and switch on one click.
     pub bulk_selection: Option<BTreeSet<String>>,
+    /// The account of this tab whose switch waits for an add to end.
+    pub waiting_switch: Option<String>,
     /// The card being pressed or dragged.
     pub drag: DragManager,
     /// The ids of the dragged card's list as last rendered.
@@ -249,6 +251,7 @@ impl Accounts {
             cs2: Cs2Cards::default(),
             tour: None,
             bulk_selection: None,
+            waiting_switch: None,
             drag: DragManager::default(),
             drag_order: Vec::new(),
             add_flow: PlatformAddFlow::new(),
@@ -632,6 +635,7 @@ impl Accounts {
             active_tab: tab,
             pending_setup_account: self.setup.as_ref().map(|(account, _)| account),
             bulk_selection: self.bulk_selection.as_ref(),
+            waiting_switch: self.waiting_switch.as_deref(),
             drag_item: self.drag.drag_item(),
             collapsed_sections: self.pipeline.collapsed_sections(),
         };

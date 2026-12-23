@@ -143,7 +143,8 @@ impl AppModel {
     }
 
     /// What the grid shows besides the accounts: the tour's fake accounts,
-    /// which replace the grid while it runs, and the bulk edit selection.
+    /// which replace the grid while it runs, the bulk edit selection and the
+    /// switch that waits for an add.
     fn sync_grid_modes(&mut self) {
         let Some(b) = self.booted.as_mut() else {
             return;
@@ -153,6 +154,11 @@ impl AppModel {
             .bulk
             .is_open()
             .then(|| b.bulk.selected_ids().iter().cloned().collect());
+        b.accounts.waiting_switch = self
+            .waiting_switch
+            .as_ref()
+            .filter(|waiting| waiting.platform == b.nav.active_tab)
+            .map(|waiting| waiting.account.clone());
     }
 
     /// One frame of the accounts: loads, switches, the add flow and avatar
