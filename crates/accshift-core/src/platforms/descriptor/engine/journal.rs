@@ -476,12 +476,15 @@ impl DescriptorService {
     /// Whether only the journal can say that the live state is in doubt. The
     /// launcher's own id is read as it is. Without any id, a record that names
     /// nobody is also what a cancelled add leaves, before a sign-in to keep.
+    /// For a launcher that names a session late, the record is enough: nobody
+    /// has it, and it is not replaced, until the next start names it.
     fn writes_doubt_down(&self) -> bool {
         self.profile().is_ok_and(|profile| {
             let identity = &profile.identity;
             matches!(identity.source, IdentitySource::Synthetic)
                 || identity.current == CurrentSource::Identity
                     && !matches!(identity.source, IdentitySource::LogTail { .. })
+                    && late_session(&identity.source).is_none()
         })
     }
 

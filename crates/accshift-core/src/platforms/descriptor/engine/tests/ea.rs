@@ -261,6 +261,30 @@ fn a_session_the_app_replaced_and_did_not_name_is_not_captured() {
     }
 }
 
+/// The app was used before accshift ran again: the copy of the account it
+/// opened is spent, and the live session is the only one left.
+#[test]
+fn a_session_used_after_a_cut_is_never_replaced_without_a_copy() {
+    for step in 0..=2 {
+        let ea = machine("ea-cut").with_two_accounts();
+        super::interrupted::cut_switch(&ea.service, &*ea.ctx, ONE, step);
+        let opened = ea.start().unwrap();
+        let other = if opened == ONE { TWO } else { ONE };
+        let live = ea.cookie();
+
+        let error = ea.switch(other).unwrap_err();
+        assert!(unnamed_session(&error).is_some(), "{error}");
+        assert_eq!(ea.cookie(), live, "replaced, cut at step {step}");
+
+        // What a switch that failed does.
+        assert_eq!(ea.start().as_ref(), Some(&opened));
+        let live = ea.cookie();
+        ea.switch(other).unwrap();
+        assert_eq!(ea.captured(&opened), live, "step {step}");
+        assert_eq!(ea.start().as_deref(), Some(other), "step {step}");
+    }
+}
+
 /// Nothing tells it from the one of somebody else, until the app starts again.
 #[test]
 fn a_session_renewed_while_the_app_is_open_waits_for_its_next_start() {
