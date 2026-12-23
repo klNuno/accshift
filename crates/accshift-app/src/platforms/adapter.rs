@@ -965,7 +965,6 @@ impl PlatformAdapter {
             AdapterKind::Roblox => roblox::switch_error_toast(message),
             AdapterKind::Riot => riot::switch_error_toast(message),
             AdapterKind::Generic(_) => generic::still_running_toast(message),
-            _ => None,
         }
     }
 
