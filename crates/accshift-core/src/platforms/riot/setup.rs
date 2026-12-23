@@ -81,6 +81,14 @@ pub(super) fn setup_launch_still_wanted(cfg: &config::AppConfig, profile_id: &st
             .is_some_and(|profile| profile.snapshot_state == "setup_pending")
 }
 
+/// Whether the setup was cancelled before its launch ran and nothing replaced
+/// it since: no profile is current, and the live session is untouched.
+fn setup_cancelled_before_launch(cfg: &config::AppConfig, profile_id: &str) -> bool {
+    setup_launch(profile_id).is_none()
+        && cfg.riot.current_profile_id.is_empty()
+        && find_profile(cfg, profile_id).is_none()
+}
+
 /// Body of the detached setup launch: take the operation lock, check the
 /// setup still wants its launch, run it, record the outcome.
 ///
@@ -88,21 +96,43 @@ pub(super) fn setup_launch_still_wanted(cfg: &config::AppConfig, profile_id: &st
 /// without taking it here the quit and the session wipe could run in the
 /// middle of a switch. The outcome is recorded before the lock is released,
 /// so the setup poll (which takes the same lock) never sees a stale state.
+///
+/// Until the session is cleared, the account signed in is still the previous
+/// profile's: a failure or a cancel before that gives the current mark back to
+/// it. `reopen` starts the client again when the setup had closed it and its
+/// launch never ran, under the lock only: the operation that holds it may be
+/// closing or starting the client itself.
 pub(super) fn run_riot_setup_launch(
     app_handle: &dyn AppContext,
     profile_id: &str,
     previous_profile_id: &str,
     lock_timeout: Duration,
     launch: impl FnOnce() -> Result<(), CloseError>,
+    reopen: Option<&dyn Fn() -> Result<(), String>>,
 ) {
+    let give_back = || {
+        restore_previous_profile(app_handle, profile_id, previous_profile_id);
+        if let Some(Err(error)) = reopen.map(|reopen| reopen()) {
+            log_platform_error(
+                app_handle,
+                "riot.setup_launch",
+                "Could not relaunch Riot Client after a setup that never started",
+                error,
+            );
+        }
+    };
     let outcome = crate::lock::with_exclusive(app_handle, lock_timeout, || {
         let cfg = config::load_config(app_handle);
+        if setup_cancelled_before_launch(&cfg, profile_id) {
+            give_back();
+            return Ok(());
+        }
         if !setup_launch_still_wanted(&cfg, profile_id) {
             forget_setup_launch(profile_id);
             return Ok(());
         }
         let result = launch();
-        if let Err(CloseError::Refused(_)) = &result {
+        if let Err(CloseError::Refused(_) | CloseError::AfterClose(_)) = &result {
             restore_previous_profile(app_handle, profile_id, previous_profile_id);
         }
         let result = result.map_err(String::from);
@@ -116,8 +146,21 @@ pub(super) fn run_riot_setup_launch(
         Ok(Ok(())) => return,
         Ok(Err(error)) => error,
         Err(lock_error) => {
-            let error = format!("Could not start the Riot account setup: {lock_error}");
-            finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
+            let mut error = format!("Could not start the Riot account setup: {lock_error}");
+            let given_back = crate::lock::with_exclusive(app_handle, lock_timeout, || {
+                let cfg = config::load_config(app_handle);
+                if setup_launch_still_wanted(&cfg, profile_id)
+                    || setup_cancelled_before_launch(&cfg, profile_id)
+                {
+                    give_back();
+                }
+                finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
+            });
+            if let Err(lock_error) = given_back {
+                restore_previous_profile(app_handle, profile_id, previous_profile_id);
+                finish_setup_launch(profile_id, SetupLaunch::Failed(error.clone()));
+                error = format!("{error}; the client was not started again: {lock_error}");
+            }
             error
         }
     };
@@ -129,29 +172,33 @@ pub(super) fn run_riot_setup_launch(
     );
 }
 
-/// A setup launch the League guard refused closed and cleared nothing: the
-/// account signed in is still the previous profile's. Make that profile
-/// current again, or a cancel of the setup leaves the live session with no
-/// profile, and the next setup skips its backup.
+/// A setup launch that failed before it cleared the session: the account
+/// signed in is still the previous profile's. Make that profile current
+/// again, or a cancel of the setup leaves the live session with no profile,
+/// and the next setup skips its backup. After a cancel that came first, no
+/// profile is current any more.
 pub(super) fn restore_previous_profile(
     app_handle: &dyn AppContext,
     profile_id: &str,
     previous_profile_id: &str,
 ) {
-    let mut cfg = config::load_config(app_handle);
-    if previous_profile_id.is_empty()
-        || previous_profile_id == profile_id
-        || cfg.riot.current_profile_id != profile_id
-        || find_profile(&cfg, previous_profile_id).is_none()
-    {
+    if previous_profile_id.is_empty() || previous_profile_id == profile_id {
         return;
     }
-    cfg.riot.current_profile_id = previous_profile_id.to_string();
-    if let Err(error) = config::save_config(app_handle, &cfg) {
+    // Not always under the operation lock: read and saved in one step.
+    let restored = config::update_config(app_handle, |cfg| {
+        let current_id = &cfg.riot.current_profile_id;
+        let still_ours = current_id == profile_id
+            || (current_id.is_empty() && find_profile(cfg, profile_id).is_none());
+        if still_ours && find_profile(cfg, previous_profile_id).is_some() {
+            cfg.riot.current_profile_id = previous_profile_id.to_string();
+        }
+    });
+    if let Err(error) = restored {
         log_platform_error(
             app_handle,
             "riot.setup_launch",
-            "Could not make the previous Riot profile current after a refused setup",
+            "Could not make the previous Riot profile current after a failed setup",
             error,
         );
     }
@@ -169,15 +216,17 @@ pub(super) fn relaunch_after_quit(
 }
 
 /// [`relaunch_after_quit`] for a close the League guard may refuse: a refusal
-/// before anything was closed leaves the running client alone.
+/// before anything was closed leaves the running client alone. The error says
+/// how far the work went; a relaunch that fails alone comes after the clear.
 pub(super) fn relaunch_unless_refused(
     work: Result<(), CloseError>,
     launch: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), CloseError> {
-    if let Err(CloseError::Refused(refusal)) = work {
-        return Err(CloseError::Refused(refusal));
+    if matches!(&work, Err(error) if error.is_refusal()) {
+        return work;
     }
-    relaunch_after_quit(work.map_err(String::from), launch).map_err(CloseError::AfterClose)
+    let launched = launch().map_err(CloseError::AfterClear);
+    work.and(launched)
 }
 
 /// Whether the login is kept ("Stay signed in"): the API says so, or the
@@ -277,22 +326,35 @@ pub(super) fn prepare_clean_riot_launch(install_dir: Option<&Path>) -> Result<()
     kill_riot_client_processes("starting Riot account setup")?;
     thread::sleep(std::time::Duration::from_millis(POST_KILL_SETTLE_MS));
     ensure_riot_client_closed().map_err(CloseError::AfterClose)?;
-    clear_live_riot_setup_state(install_dir).map_err(CloseError::AfterClose)
+    clear_live_riot_setup_state(install_dir).map_err(CloseError::AfterClear)
 }
+
+/// What [`spawn_riot_setup_launch`] runs in the background.
+pub(super) type SetupLaunchJob = Box<dyn FnOnce() + Send>;
 
 /// Quit the client, clear its session and relaunch it on the login screen, in
 /// the background. The setup poll refuses to capture until this records that
 /// its own launch finished, so the previous account's session can never be
-/// captured into the new profile.
+/// captured into the new profile. `client_closed`: the setup quit the client
+/// to save its session.
 pub(super) fn spawn_riot_setup_launch(
     app_handle: AppCtx,
     profile_id: String,
     previous_profile_id: String,
     client_path: PathBuf,
+    client_closed: bool,
+    spawn: impl FnOnce(SetupLaunchJob) -> std::io::Result<()>,
+    launch_client: fn(&Path) -> Result<(), String>,
 ) {
     set_setup_launch(&profile_id, SetupLaunch::Running);
-    let failed_profile_id = profile_id.clone();
-    let spawned = crate::platforms::spawn_setup_launch(move || {
+    let (ctx, failed_id, previous_id, path) = (
+        app_handle.clone(),
+        profile_id.clone(),
+        previous_profile_id.clone(),
+        client_path.clone(),
+    );
+    let spawned = spawn(Box::new(move || {
+        let reopen = || launch_client(&client_path);
         run_riot_setup_launch(
             &app_handle,
             &profile_id,
@@ -305,8 +367,7 @@ pub(super) fn spawn_riot_setup_launch(
                 // Relaunch even when the clear stopped halfway, so the client
                 // is not left closed. The failure still fails the setup. A
                 // guard refusal closed nothing: the client keeps running.
-                let launched =
-                    relaunch_unless_refused(prepared, || launch_riot_client(&client_path));
+                let launched = relaunch_unless_refused(prepared, || launch_client(&client_path));
                 // The poll's `lockfile=true` line then dates the new client's
                 // start.
                 log_platform_info(
@@ -321,11 +382,24 @@ pub(super) fn spawn_riot_setup_launch(
                 );
                 launched
             },
+            client_closed.then_some(&reopen as &dyn Fn() -> Result<(), String>),
         );
-    });
+    }));
+    // Still inside the operation that starts the setup, which has the lock.
     if let Err(error) = spawned {
+        restore_previous_profile(&ctx, &failed_id, &previous_id);
+        if client_closed {
+            if let Err(error) = launch_client(&path) {
+                log_platform_error(
+                    &ctx,
+                    "riot.setup_launch",
+                    "Could not relaunch Riot Client after a setup that never started",
+                    error,
+                );
+            }
+        }
         finish_setup_launch(
-            &failed_profile_id,
+            &failed_id,
             SetupLaunch::Failed(format!("Could not start the Riot account setup: {error}")),
         );
     }
@@ -448,8 +522,8 @@ pub(super) fn get_profile_setup_status_internal(
         .as_ref()
         .map(read_riot_login_state)
         .unwrap_or(RiotLoginState::SIGNED_OUT);
-    let settings =
-        riot_settings_state(resolve_riot_install_dir(app_handle).as_deref()).unwrap_or_default();
+    let install_dir = resolve_riot_install_dir(app_handle);
+    let settings = riot_settings_state(install_dir.as_deref()).unwrap_or_default();
     let settings_ready = settings.has_tokens;
     let persisted = setup_login_persisted(&login_state, settings);
     let can_capture = setup_can_capture(&login_state, settings);
@@ -512,8 +586,14 @@ pub(super) fn get_profile_setup_status_internal(
     // A client that survived the quit still holds the rotated tokens in
     // memory: capturing now would save a session the server already dropped.
     if let Err(error) = graceful_riot_quit_checked().and_then(|()| {
-        capture_profile_into_snapshot(app_handle, cfg, profile_id, identity.as_ref())
-            .map_err(CloseError::AfterClose)
+        capture_profile_into_snapshot(
+            app_handle,
+            cfg,
+            profile_id,
+            install_dir.as_deref(),
+            identity.as_ref(),
+        )
+        .map_err(CloseError::AfterClose)
     }) {
         return Err(undo_failed_setup_capture(
             app_handle,
@@ -591,24 +671,24 @@ pub fn begin_profile_setup(app_handle: AppCtx) -> Result<RiotProfileSetupStatus,
     // profile it belongs to. Graceful quit flushes in-memory tokens to disk,
     // then we backup. Without this, the file contains pre-rotation tokens that
     // are invalid.
-    let prev_id = cfg.riot.current_profile_id.clone();
+    let identity = outgoing_identity(detect_live_identity().ok(), install_dir);
+    let prev_id = outgoing_profile_id(&cfg, SETUP_BACKUP_STATES, identity.as_ref(), None);
     let prev_needs_backup = !prev_id.is_empty()
         && find_profile(&cfg, &prev_id)
             .is_some_and(|p| SETUP_BACKUP_STATES.contains(&p.snapshot_state.as_str()));
     if prev_needs_backup {
-        let identity = detect_live_identity().ok();
         return start_setup_after_quit(
             &app_handle,
             graceful_riot_quit_checked,
             || {
                 backup_before_setup(&app_handle, &mut cfg, &prev_id, install_dir, identity)?;
-                start_setup_profile(&app_handle, &mut cfg, &client_path)
+                start_setup_profile(&app_handle, &mut cfg, &client_path, prev_id.clone(), true)
             },
             || launch_riot_client(&client_path),
         );
     }
 
-    start_setup_profile(&app_handle, &mut cfg, &client_path)
+    start_setup_profile(&app_handle, &mut cfg, &client_path, prev_id, false)
 }
 
 /// Quit the client, then back up and start the setup with `work`. From the
@@ -638,7 +718,7 @@ pub(super) fn start_setup_after_quit<T>(
     started
 }
 
-/// Save the current profile's live session before a setup clears it. A
+/// Save the outgoing profile's live session before a setup clears it. A
 /// failure stops the setup: the session would otherwise exist nowhere.
 pub(super) fn backup_before_setup(
     app_handle: &dyn AppContext,
@@ -692,15 +772,15 @@ pub(super) fn backup_before_setup(
 }
 
 /// Create (or reuse) the pending setup profile, make it current and start the
-/// clean launch.
+/// clean launch. `previous_profile_id` is made current again when that launch
+/// fails before it clears the session: its account is still the one signed in.
 pub(super) fn start_setup_profile(
     app_handle: &AppCtx,
     cfg: &mut config::AppConfig,
     client_path: &Path,
+    previous_profile_id: String,
+    client_closed: bool,
 ) -> Result<RiotProfileSetupStatus, String> {
-    // Made current again when the League guard refuses the setup launch: its
-    // account is still the one signed in.
-    let previous_profile_id = cfg.riot.current_profile_id.clone();
     if let Some(existing) = find_pending_setup_profile(cfg).cloned() {
         cfg.riot.current_profile_id = existing.id.clone();
         config::save_config(app_handle, cfg)?;
@@ -709,6 +789,9 @@ pub(super) fn start_setup_profile(
             existing.id.clone(),
             previous_profile_id,
             client_path.to_path_buf(),
+            client_closed,
+            crate::platforms::spawn_setup_launch,
+            launch_riot_client,
         );
         return Ok(make_setup_status(&existing, "waiting_for_client", ""));
     }
@@ -736,6 +819,9 @@ pub(super) fn start_setup_profile(
         profile_id.clone(),
         previous_profile_id,
         client_path.to_path_buf(),
+        client_closed,
+        crate::platforms::spawn_setup_launch,
+        launch_riot_client,
     );
     let created = find_profile(cfg, &profile_id)
         .cloned()
@@ -808,11 +894,6 @@ pub fn cancel_profile_setup(app_handle: AppCtx, profile_id: String) -> Result<()
     Ok(())
 }
 
-/// Start the client without restoring, clearing or backing up another account.
-pub fn open_client_for_reconnect(app: AppCtx) -> Result<(), String> {
-    launch_riot_client(&resolve_riot_client_path(&app)?)
-}
-
 /// Unlike a first manual capture, reconnect must prove ownership even for
 /// the current profile. A display name or an unclaimed profile is not proof.
 pub(super) fn verified_reconnect<'a>(
@@ -830,31 +911,46 @@ pub fn reconnect_profile(app: AppCtx, profile_id: &str) -> Result<(), String> {
     let access =
         read_riot_local_api_access().map_err(|_| crate::platforms::RECONNECT_UNVERIFIED)?;
     let login = read_riot_login_state(&access);
-    let settings =
-        riot_settings_state(resolve_riot_install_dir(&app).as_deref()).unwrap_or_default();
+    let install_dir = resolve_riot_install_dir(&app);
+    let settings = riot_settings_state(install_dir.as_deref()).unwrap_or_default();
     let live = detect_live_identity_with_access(&access).ok();
     let identity = verified_reconnect(profile, live.as_ref())?;
     if !setup_can_capture(&login, settings) {
         return Err(crate::platforms::RIOT_SETUP_NOT_PERSISTED.into());
     }
     crate::platforms::session_marks::supersede_watch(&app, "riot");
-    capture_profile_into_snapshot(&app, &mut cfg, &id, Some(identity))
+    capture_profile_into_snapshot(&app, &mut cfg, &id, install_dir.as_deref(), Some(identity))
 }
 
 pub fn capture_profile(app_handle: AppCtx, profile_id: String) -> Result<(), String> {
     let profile_id = normalize_profile_id(&profile_id)?;
-    crate::platforms::session_marks::supersede_watch(&app_handle, "riot");
-    let live_identity = detect_live_identity().ok();
-    let mut cfg = config::load_config(&app_handle);
-    let Some(profile) = find_profile(&cfg, &profile_id) else {
+    capture_signed_in_session(
+        &app_handle,
+        &profile_id,
+        resolve_riot_install_dir(&app_handle).as_deref(),
+        detect_live_identity().ok().as_ref(),
+    )
+}
+
+/// The capture behind [`capture_profile`]. A refusal comes before anything is
+/// touched: the saved session, the profile's mark and a running session watch
+/// stay as they were.
+pub(super) fn capture_signed_in_session(
+    app_handle: &dyn AppContext,
+    profile_id: &str,
+    install_dir: Option<&Path>,
+    live_identity: Option<&RiotDetectedIdentity>,
+) -> Result<(), String> {
+    let cfg = config::load_config(app_handle);
+    let Some(profile) = find_profile(&cfg, profile_id) else {
         return Err("Riot profile not found".into());
     };
-    if check_live_identity(profile, live_identity.as_ref()) == IdentityCheck::Mismatch {
+    if check_live_identity(profile, live_identity) == IdentityCheck::Mismatch {
         log_platform_info(
-            &app_handle,
+            app_handle,
             "riot.capture_profile",
             "Refused a capture: the signed-in Riot account is not this profile's",
-            format!("profile={}", crate::platforms::redact_id(&profile_id)),
+            format!("profile={}", crate::platforms::redact_id(profile_id)),
         );
         return Err("The Riot Client is signed in to a different account than this profile. Sign in to this profile's account, then capture again.".into());
     }
@@ -862,24 +958,32 @@ pub fn capture_profile(app_handle: AppCtx, profile_id: String) -> Result<(), Str
         &cfg.riot.profiles,
         &cfg.riot.current_profile_id,
         profile,
-        live_identity.as_ref(),
+        riot_settings_file_ready(install_dir).unwrap_or(false),
+        live_identity,
     ) {
         let message = match refusal {
-            CaptureRefusal::UnknownIdentity => {
-                "The Riot Client is closed, or its signed-in account could not be read. Capture is only allowed into the profile that is already current, so another profile is not overwritten with the live session."
+            CaptureRefusal::NoLiveSession | CaptureRefusal::UnknownIdentity => {
+                crate::platforms::RIOT_CAPTURE_SIGN_IN_FIRST
             }
             CaptureRefusal::LiveAccountAlreadyOwned => {
                 "This Riot account is already saved on another profile. Switch to that profile instead of capturing it here."
             }
         };
         log_platform_info(
-            &app_handle,
+            app_handle,
             "riot.capture_profile",
-            "Refused a capture that would copy the live session onto the wrong profile",
-            format!("profile={}", crate::platforms::redact_id(&profile_id)),
+            "Refused a capture that would not save this profile's own session",
+            format!(
+                "profile={} reason={refusal:?}",
+                crate::platforms::redact_id(profile_id)
+            ),
         );
         return Err(message.into());
     }
 
-    capture_profile_into_snapshot(&app_handle, &mut cfg, &profile_id, live_identity.as_ref())
+    // The config is read again after the watch ended: it holds whatever that
+    // watch stored.
+    crate::platforms::session_marks::supersede_watch(app_handle, "riot");
+    let mut cfg = config::load_config(app_handle);
+    capture_profile_into_snapshot(app_handle, &mut cfg, profile_id, install_dir, live_identity)
 }

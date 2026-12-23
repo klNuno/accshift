@@ -83,13 +83,10 @@ pub(super) fn capture_profile_into_snapshot(
     app_handle: &dyn AppContext,
     cfg: &mut config::AppConfig,
     profile_id: &str,
+    install_dir: Option<&Path>,
     identity: Option<&RiotDetectedIdentity>,
 ) -> Result<(), String> {
-    backup_live_snapshot(
-        app_handle,
-        profile_id,
-        resolve_riot_install_dir(app_handle).as_deref(),
-    )?;
+    backup_live_snapshot(app_handle, profile_id, install_dir)?;
     cfg.riot.current_profile_id = profile_id.to_string();
     update_profile_state(
         cfg,

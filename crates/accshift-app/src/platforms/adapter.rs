@@ -500,15 +500,18 @@ impl PlatformAdapter {
                 if state.riot_sessions.is_expired(id)
                     || state.session_marks.state(id) == Some(SessionState::Expired) =>
             {
-                MenuCommand::RiotReconnect(prompt(
-                    "session.reconnectRiot",
-                    "session.verifyAndSave",
-                    PlatformTask::RiotCapture {
-                        profile_id: id.clone(),
-                        display_name: account.display_name.clone(),
-                        verified_only: true,
-                    },
-                ))
+                MenuCommand::Task(PlatformTask::RiotOpenClient {
+                    profile_id: id.clone(),
+                    confirm: prompt(
+                        "session.reconnectRiot",
+                        "session.verifyAndSave",
+                        PlatformTask::RiotCapture {
+                            profile_id: id.clone(),
+                            display_name: account.display_name.clone(),
+                            verified_only: true,
+                        },
+                    ),
+                })
             }
             AdapterKind::Steam => {
                 let message = match state.session_marks.state(id)? {
@@ -686,7 +689,26 @@ impl PlatformAdapter {
                 }));
                 Ok(())
             }
-            PlatformTask::RiotOpenClient => backend.riot_open_client(),
+            PlatformTask::RiotOpenClient {
+                profile_id,
+                confirm,
+            } => {
+                if let Err(error) = backend.riot_open_client(profile_id) {
+                    // The profile can be current already when the launch fails.
+                    if !error.is_pin_locked() {
+                        outcome.push(TaskEffect::RefreshAccounts);
+                    }
+                    // It closes the client like a switch, and is refused like one.
+                    let Some(toast) = riot::switch_error_toast(&error.message) else {
+                        return Err(error);
+                    };
+                    outcome.push(TaskEffect::Toast(toast));
+                    return Ok(());
+                }
+                outcome.push(TaskEffect::RefreshAccounts);
+                outcome.push(TaskEffect::OpenConfirm(confirm.clone()));
+                Ok(())
+            }
             PlatformTask::RiotCapture {
                 profile_id,
                 display_name,
@@ -706,8 +728,15 @@ impl PlatformAdapter {
                         outcome.push(TaskEffect::Toast(Text::key(key)));
                         return Ok(());
                     }
-                } else {
-                    backend.riot_capture_profile(profile_id)?;
+                } else if let Err(error) = backend.riot_capture_profile(profile_id) {
+                    if error.message != accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST {
+                        return Err(error);
+                    }
+                    outcome.push(TaskEffect::Toast(Text::with(
+                        "riot.captureSignInFirst",
+                        [("profile", display_name.as_str())],
+                    )));
+                    return Ok(());
                 }
                 outcome.push(TaskEffect::Toast(Text::with(
                     "riot.capturedSession",

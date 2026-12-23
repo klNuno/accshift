@@ -1198,6 +1198,7 @@
     "pin_lock": "PIN session state",
     "pin_unlock": "PIN session state, reads the live settings store",
     "platform_switch_account": "changes the current account after switchDelayMs; modelled from spec",
+    "riot_open_client": "makes the Riot profile current like platform_switch_account; opens no client",
     "riot_switch_profile_and_launch_game": "switches the Riot profile like platform_switch_account; starts no game"
   }
 }
