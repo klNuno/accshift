@@ -51,6 +51,11 @@ use std::time::Duration;
 /// Cross-process lock budget of every mutating command.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long the last store writes at close wait for a running operation,
+/// their window already hidden. Longer than the slowest switch: Riot waits
+/// 45 s for an identity it cannot confirm, on top of its close and launch.
+pub const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// See the module documentation. One per process: the PIN session, the boot
 /// state and the UI log cap are per instance.
 pub struct RealBackend {
@@ -365,7 +370,7 @@ impl Backend for RealBackend {
         from_steam_id: &str,
         to_steam_id: &str,
         app_id: &str,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<GameSettingsCopy> {
         steam::copy_game_settings(self, from_steam_id, to_steam_id, app_id)
     }
     fn steam_config_games(&self, source: &str) -> BackendResult<Vec<CopyableGame>> {

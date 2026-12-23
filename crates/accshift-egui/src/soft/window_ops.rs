@@ -2,13 +2,42 @@
 
 use std::time::Instant;
 
+use accshift_app::lifecycle::process::{self, ProcessControl, SystemProcess};
 use egui_winit::winit::event_loop::ActiveEventLoop;
+use egui_winit::winit::window::Window;
 
 use crate::window::tray::Tray;
 
 use super::platform::{frame_interval, geometry};
 use super::present::Present;
-use super::{Runner, UserEvent, HEAL_STEPS};
+use super::{Live, Runner, UserEvent, HEAL_STEPS};
+
+/// Takes the window off the screen before the close sequence blocks its
+/// thread, which may last as long as a switch.
+fn put_away(window: &Window) {
+    window.set_visible(false);
+    #[cfg(target_os = "linux")]
+    crate::window::wayland::minimize_now(window);
+}
+
+/// The shell's close sequence, then accshift again when it was launched
+/// during it: this instance took that launch and has no window left for it.
+pub(super) fn close_shell(live: &mut Live) {
+    let geometry = geometry(&live.window);
+    let window = &live.window;
+    let Some(args) = live.shell.close(geometry, || put_away(window)) else {
+        return;
+    };
+    let args: Vec<_> = args.into_iter().map(Into::into).collect();
+    let started = process::current_binary()
+        .and_then(|binary| SystemProcess.spawn(&process::relaunch_program(&binary), &args));
+    if let Err(error) = started {
+        live.shell.log_window_error(
+            "Failed to start accshift again after a launch during its close",
+            &error.to_string(),
+        );
+    }
+}
 
 impl Runner {
     /// The frame interval from the refresh rate of the monitor the window
@@ -160,9 +189,7 @@ impl Runner {
     /// the shell's close sequence, then the loop ends.
     pub(super) fn close(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(live) = &mut self.live {
-            let geometry = geometry(&live.window);
-            let window = &live.window;
-            live.shell.close(geometry, || window.set_visible(false));
+            close_shell(live);
         }
         event_loop.exit();
     }

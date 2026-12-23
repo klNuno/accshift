@@ -275,6 +275,8 @@ pub struct AppModel {
     boot_error: Option<String>,
     booted: Option<Booted>,
     saves: Vec<(StoreId, Pending<BackendResult<Option<String>>>)>,
+    /// The toast that says store writes keep failing, while they do.
+    unsaved_toast: Option<accshift_app::text::Text>,
     external_refresh: external_refresh::ExternalRefresh,
     /// The backup card's jobs and a restore under way.
     backup: backup_flow::BackupFlow,

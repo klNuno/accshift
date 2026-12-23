@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::super::bulk_edit::configs;
 use super::super::vdf::vdf_tokenize_line;
 use super::steam_id_to_account_id;
 use crate::error::AppError;
-use crate::fs_utils;
 use crate::os;
 
 pub(crate) const NON_GAME_APP_IDS: &[&str] = &[
@@ -21,6 +21,16 @@ pub(crate) const NON_GAME_APP_IDS: &[&str] = &[
 pub struct CopyableGame {
     pub app_id: String,
     pub name: String,
+}
+
+/// What a settings copy wrote: `copied` of the `total` files the source has.
+/// `error` is why it stopped before the last one.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSettingsCopy {
+    pub copied: usize,
+    pub total: usize,
+    pub error: Option<String>,
 }
 
 pub(crate) fn steam_user_data_path(steam_path: &Path, steam_id: &str) -> Result<PathBuf, AppError> {
@@ -150,90 +160,29 @@ pub fn open_userdata_with_path(steam_path: &Path, steam_id: &str) -> Result<(), 
     os::open_folder(&canonical)
 }
 
-/// Copies one game's `userdata/<id>/<appid>` folder to another account on
-/// this disk. A running Steam does not block it, as in 1.0.5. The copy stages
-/// the new folder first and tries to restore the previous one if the swap fails.
+/// Merges one game's settings files into another account on this disk. The
+/// saves and every other file of the target stay. A running Steam does not
+/// block it, as in 1.0.5.
 pub fn copy_game_settings(
     steam_path: &Path,
     from_steam_id: &str,
     to_steam_id: &str,
     app_id: &str,
-) -> Result<(), AppError> {
+) -> Result<GameSettingsCopy, AppError> {
     if !app_id.chars().all(|c| c.is_ascii_digit()) || app_id.is_empty() {
         return Err(AppError::FileRead("Invalid app id".into()));
     }
-
-    let from_root = steam_user_data_path(steam_path, from_steam_id)?;
-    let to_root = steam_user_data_path(steam_path, to_steam_id)?;
-    let source = from_root.join(app_id);
-    let target = to_root.join(app_id);
-
+    let source = steam_user_data_path(steam_path, from_steam_id)?.join(app_id);
     if !source.exists() {
         return Err(AppError::UserdataNotFound(source.display().to_string()));
     }
-
-    // Stage the copy next to the target, then swap. A failure mid-copy must
-    // not leave the destination account half-deleted.
-    let staging = to_root.join(format!(".{app_id}.copy-staging"));
-    remove_leftover_dir(&staging)?;
-    fs_utils::copy_dir_recursive(&source, &staging, &[]).map_err(AppError::FileRead)?;
-
-    let backup = to_root.join(format!(".{app_id}.copy-backup"));
-    remove_leftover_dir(&backup)?;
-    swap_in_staged_dir(&staging, &target, &backup)
+    configs::copy_one(steam_path, from_steam_id, to_steam_id, app_id).map_err(AppError::FileRead)
 }
 
-/// Removes what an interrupted copy left behind at `path`.
-fn remove_leftover_dir(path: &Path) -> Result<(), AppError> {
-    if path.exists() {
-        fs::remove_dir_all(path).map_err(|e| AppError::FileRead(e.to_string()))?;
-    }
-    Ok(())
-}
-
-/// Moves `staging` to `target`, keeping the previous target as `backup` until
-/// the move succeeds and putting it back when it does not.
-fn swap_in_staged_dir(staging: &Path, target: &Path, backup: &Path) -> Result<(), AppError> {
-    let had_target = target.exists();
-    if had_target {
-        fs::rename(target, backup).map_err(|e| AppError::FileRead(e.to_string()))?;
-    }
-    match fs::rename(staging, target) {
-        Ok(()) => {
-            if had_target {
-                let _ = fs::remove_dir_all(backup);
-            }
-            Ok(())
-        }
-        Err(e) => {
-            if had_target {
-                let _ = fs::rename(backup, target);
-            }
-            let _ = fs::remove_dir_all(staging);
-            Err(AppError::FileRead(e.to_string()))
-        }
-    }
-}
-
+/// The games of an account that have settings to copy, by name.
 pub fn get_copyable_games(
     steam_path: &Path,
     from_steam_id: &str,
 ) -> Result<Vec<CopyableGame>, AppError> {
-    let from_root = steam_user_data_path(steam_path, from_steam_id)?;
-    let from_games = list_account_games(&from_root)?;
-    let names = load_app_names(steam_path);
-
-    let mut games: Vec<CopyableGame> = from_games
-        .iter()
-        .filter(|app_id| !NON_GAME_APP_IDS.contains(&app_id.as_str()))
-        .filter_map(|app_id| {
-            names.get(app_id).map(|name| CopyableGame {
-                app_id: app_id.clone(),
-                name: name.clone(),
-            })
-        })
-        .collect();
-
-    games.sort_by_key(|g| g.name.to_lowercase());
-    Ok(games)
+    configs::games_with_settings(steam_path, from_steam_id)
 }

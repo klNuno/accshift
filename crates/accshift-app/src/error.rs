@@ -27,6 +27,12 @@ impl BackendError {
     pub fn is_pin_locked(&self) -> bool {
         self.message.starts_with("pin_locked:")
     }
+
+    /// True when an operation (a switch, here or in the CLI) kept the
+    /// cross-process lock longer than the call could wait.
+    pub fn is_lock_contended(&self) -> bool {
+        self.message == accshift_core::lock::LockError::Contended.to_string()
+    }
 }
 
 impl std::fmt::Display for BackendError {

@@ -26,6 +26,19 @@ pub fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder()
 }
 
+/// A client whose first request fails on this machine: its proxy hangs up.
+#[cfg(test)]
+pub(crate) fn unreachable_client() -> reqwest::Client {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || drop(listener.accept()));
+    client_builder()
+        .proxy(reqwest::Proxy::all(proxy).unwrap())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
