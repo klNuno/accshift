@@ -7,11 +7,14 @@
 //   POST /export            - GDPR art. 20, Mode B only
 //
 // This Worker is a thin privacy proxy in front of PostHog. It stores nothing
-// itself: no database, no object storage, no event log.
+// itself: no database, no object storage, no event log. Cloudflare keeps the
+// error lines it prints and nothing about the requests (wrangler.toml).
 //
 // Principles:
 // - Mode A: a random local UUID is HMACed for unique-installation pings only.
-//   Regular usage events keep a daily hash and remain unlinkable across days.
+//   Regular usage events keep a hash that changes every day. The ping leaves
+//   without the details it would share with them (`anonymousPing`), but PostHog
+//   dates the arrival of every event: see "Limits" in the README.
 //   Nothing in Mode A creates a PostHog person profile.
 // - Mode B: the install_id is the PostHog distinct_id, which is what makes
 //   retention and per-installation deletion possible.
@@ -198,8 +201,8 @@ async function handleTrack(request: Request, env: Env, ctx: ExecutionContext): P
   // Mode B: the install_id identifies every event, which is the point of the
   // mode and what makes retention and art. 17 deletion possible.
   //
-  // Mode A: usage events get a hash that rotates daily, so they cannot be
-  // linked across days. `ping` is the one exception: it gets a stable hash
+  // Mode A: usage events get a hash that rotates daily, so no identifier links
+  // them across days. `ping` is the one exception: it gets a stable hash
   // derived from the local random UUID, because counting unique installations
   // is impossible with an identifier that changes every night. That stable
   // hash is purpose-bound (it is HMACed with "basic-ping") and never touches a
@@ -314,8 +317,9 @@ async function handleForget(request: Request, env: Env, ctx: ExecutionContext): 
     console.error("posthog person lookup failed", redactUuids(person.error));
     return json({ error: "upstream_unavailable" }, 502);
   }
-  // Nothing to delete. Answering ok is what lets the client clear the
-  // identifier from its local deletion outbox instead of retrying forever.
+  // Nothing to delete now. `deleted` says so apart from `ok`, because a first
+  // batch PostHog is still ingesting can create the person after this answer:
+  // a later /forget on the same id then finds it.
   if (person.personId === null) {
     return json({ ok: true, deleted: false, reason: "not_found" });
   }
@@ -399,6 +403,8 @@ const POSTHOG_BATCH_PATH = "/batch/";
 const POSTHOG_TIMEOUT_MS = 10000;
 
 export interface PostHogBatchItem {
+  /// Set on the anonymous ping only (`anonymousPing`).
+  uuid?: string;
   event: string;
   distinct_id: string;
   timestamp: string;
@@ -649,10 +655,32 @@ export function eventTimestamp(clientTs: unknown, serverIso: string): string {
   return Math.abs(parsed - server) > MAX_CLOCK_SKEW_MS ? serverIso : clientTs;
 }
 
+// Takes out of a Mode A ping what would tie it to the usage events of the same
+// launch.
+//
+// The ping keeps one identifier for ever and the usage events change theirs
+// every day. Both leave in the same batch, so an instant to the second, an OS
+// build and a locale found on both sides would link each day's hash to the
+// stable one, and the days to each other. Day resolution is all a count of
+// installations needs. Country, OS and app version stay: they are what the
+// ping is counted by.
+//
+// The uuid is random because PostHog mints a time-ordered one for an event
+// that has none, which would put the ping back beside its neighbours.
+function anonymousPing(item: PostHogBatchItem): PostHogBatchItem {
+  const { os_version: _os, locale: _locale, ...properties } = item.properties;
+  return {
+    ...item,
+    uuid: crypto.randomUUID(),
+    timestamp: `${item.timestamp.slice(0, 10)}T00:00:00Z`,
+    properties,
+  };
+}
+
 // Turns a validated /track payload into PostHog batch items.
 //
-// Pure on purpose: this is where the privacy model becomes concrete bytes, so
-// it has to be assertable in a test without a network, a clock or a secret.
+// Free of any network, clock or secret on purpose: this is where the privacy
+// model becomes concrete bytes, so it has to be assertable in a test.
 // Every property that reaches PostHog is written here and nowhere else.
 export function buildBatch(
   mode: "A" | "B",
@@ -722,12 +750,13 @@ export function buildBatch(
         ...(evLocale ? { locale: evLocale } : {}),
       };
     }
-    return {
+    const item: PostHogBatchItem = {
       event: ev.name,
       distinct_id: distinctId,
       timestamp: eventTimestamp(ev.client_ts, timestamp),
       properties,
     };
+    return !isModeB && ev.name === "ping" ? anonymousPing(item) : item;
   });
 }
 
