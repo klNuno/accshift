@@ -39,7 +39,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub use engine::{
-    launcher_replaced, launcher_still_running, unnamed_session, DescriptorOrigin, DescriptorService,
+    launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_session,
+    DescriptorOrigin, DescriptorService,
 };
 pub use schema::{Descriptor, DescriptorError};
 
@@ -654,9 +655,11 @@ mod tests {
         // Galaxy holds its LevelDB LOCK exclusively while running: capturing
         // first always fails file sharing (os error 33, proven live), so the
         // abort-guard would only ever produce errors. Quit first, capture
-        // quiesced files, like Discord already does.
+        // quiesced files, like Discord already does. Jagex names nobody: a
+        // capture taken before a close that is refused would be one more to
+        // file under the account on the next try.
         let (loaded, _) = load_embedded();
-        for id in [ids::GOG, ids::DISCORD] {
+        for id in [ids::GOG, ids::DISCORD, ids::JAGEX] {
             let descriptor = loaded.iter().find(|d| d.id == id).unwrap();
             let profile = descriptor.os.values().next().unwrap();
             assert!(

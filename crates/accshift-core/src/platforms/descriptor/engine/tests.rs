@@ -11,6 +11,7 @@ mod epic;
 mod file_identity;
 mod interrupted;
 mod journal_writes;
+mod previous;
 mod used_after_a_cut;
 
 struct TempCtx {
@@ -445,9 +446,14 @@ fn recapturing_frees_the_previous_capture_keyring_entries() {
     let after_first = crate::secrets::backend::entry_count();
     assert_eq!(after_first, 2, "one entry per encrypted snapshot file");
 
+    // The capture it replaces is kept once, with entries of its own.
+    seed_live_session(&live, b"between");
+    service.save_snapshot(&ctx, "aaaa1111").unwrap();
+    assert_eq!(crate::secrets::backend::entry_count(), 2 * after_first);
+
     seed_live_session(&live, b"second");
     service.save_snapshot(&ctx, "aaaa1111").unwrap();
-    assert_eq!(crate::secrets::backend::entry_count(), after_first);
+    assert_eq!(crate::secrets::backend::entry_count(), 2 * after_first);
 
     // The snapshot still reads back, so nothing live was freed either.
     service.restore_snapshot(&ctx, "aaaa1111").unwrap();

@@ -5,30 +5,93 @@ use super::*;
 
 impl DescriptorService {
     pub(super) fn switch(&self, app: &dyn AppContext, account_id: &str) -> Result<(), String> {
+        let start = self.generation()?;
+        self.switch_to(app, account_id, Capture::Latest, &start, false)
+    }
+
+    /// Brings back the session the account's latest capture replaced, and
+    /// keeps the replaced one in its place: a second call undoes the first.
+    pub(super) fn restore_previous(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+    ) -> Result<(), String> {
+        let account_id = self.validate_account_id(account_id)?;
+        let source = format!("{}.restore_previous_session", self.descriptor.id);
+        let start = self.generation()?;
+        // First: a switch cut halfway names nobody until it is undone.
+        let mut closed = false;
+        let settled = self.settle_before(app, &mut closed);
+        if settled.is_ok() && self.current_account_id(app).as_ref() == Some(&account_id) {
+            return self.switch_to(app, &account_id, Capture::Previous, &start, closed);
+        }
+        // Another account is signed in: only what is stored changes.
+        let result = settled
+            .and_then(|()| self.restore_previous_in(app, &self.runtime(app)?, &account_id, false));
+        if closed {
+            self.relaunch_after_failure(app, &start, &source);
+        }
+        let details = format!("target={}", redact_id(&account_id));
+        match &result {
+            Ok(()) => log_platform_info(app, &source, "Previous session restored", details),
+            Err(error) => log_platform_error(
+                app,
+                &source,
+                "Previous session not restored",
+                format!("{details}; error={error}"),
+            ),
+        }
+        result
+    }
+
+    fn switch_to(
+        &self,
+        app: &dyn AppContext,
+        account_id: &str,
+        capture: Capture,
+        start: &Generation<'_>,
+        mut closed: bool,
+    ) -> Result<(), String> {
         let account_id = self.validate_account_id(account_id)?;
         let source = format!("{}.switch_account", self.descriptor.id);
         log_platform_info(
             app,
             &source,
             &format!("{} switch requested", self.descriptor.short_name),
-            format!("target={}", redact_id(&account_id)),
+            format!(
+                "target={}; previous={}",
+                redact_id(&account_id),
+                capture == Capture::Previous
+            ),
         );
 
-        let start = self.generation()?;
         // Nothing is closed and no marker touched until the target is known
         // to be restorable: failing later leaves the launcher closed and, on
         // a platform we track ourselves, nobody recorded as signed in.
-        {
-            let runtime = self.runtime(app)?;
-            self.require_snapshot(app, &runtime, &account_id)?;
+        match capture {
+            Capture::Latest => self.require_snapshot(app, &self.runtime(app)?, &account_id),
+            // Checked here too: found missing only once the captures are
+            // swapped, a second try would swap them back.
+            Capture::Previous => self
+                .require_launcher(app, start.profile)
+                .and_then(|()| self.require_previous(app, &account_id)),
         }
+        .inspect_err(|_| {
+            if closed {
+                self.relaunch_after_failure(app, start, &source);
+            }
+        })?;
 
-        let mut closed = false;
-        let result = match self.switch_steps(app, &account_id, &start, &mut closed) {
-            Ok(()) => self.launch(app, start.profile),
+        let result = match self.switch_steps(app, &account_id, capture, start, &mut closed) {
+            Ok(()) => self
+                .launch(app, start.profile)
+                .map_err(|error| match capture {
+                    Capture::Latest => error,
+                    Capture::Previous => format!("{RESTORED_NOT_STARTED}{error}"),
+                }),
             Err(error) => {
                 if closed {
-                    self.relaunch_after_failure(app, &start, &source);
+                    self.relaunch_after_failure(app, start, &source);
                 }
                 Err(error)
             }
@@ -57,6 +120,7 @@ impl DescriptorService {
         &self,
         app: &dyn AppContext,
         account_id: &str,
+        capture: Capture,
         start: &Generation<'_>,
         closed: &mut bool,
     ) -> Result<(), String> {
@@ -71,7 +135,15 @@ impl DescriptorService {
         // Snapshot the outgoing account first. Aborting here is the point:
         // going further would overwrite its live session with the target's.
         self.still_on(start)?;
-        self.capture_current_account(app)?;
+        match capture {
+            Capture::Latest => self.capture_current_account(app)?,
+            Capture::Previous => {
+                let runtime = self.runtime(app)?;
+                if self.capture_worth_running(&runtime) {
+                    self.refresh_snapshot(app, &runtime, account_id)?;
+                }
+            }
+        }
 
         if !close_first {
             self.quit_and_wait(closed)?;
@@ -79,10 +151,31 @@ impl DescriptorService {
 
         let runtime = self.runtime(app)?;
         self.still_on(start)?;
-        self.restore_snapshot_in(app, &runtime, account_id)?;
+        match capture {
+            Capture::Latest => self.restore_snapshot_in(app, &runtime, account_id)?,
+            Capture::Previous => self.restore_previous_in(app, &runtime, account_id, true)?,
+        }
         self.clear_caches(app);
         self.clear_cache_leftovers(app);
         config_bridge::touch_account(app, &self.descriptor.id, account_id, now_unix_ms())
+            .or_else(|error| self.accept_undated(app, capture, error))
+    }
+
+    /// The last thing a switch writes is when the account was used. A restore
+    /// said to have failed on that would be tried again, which swaps the
+    /// sessions back.
+    fn accept_undated(
+        &self,
+        app: &dyn AppContext,
+        capture: Capture,
+        error: String,
+    ) -> Result<(), String> {
+        if capture == Capture::Latest {
+            return Err(error);
+        }
+        let source = format!("{}.restore_previous_session", self.descriptor.id);
+        log_platform_error(app, &source, "Last use not recorded", error);
+        Ok(())
     }
 
     /// Starts the launcher again after an operation closed it and then

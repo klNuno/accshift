@@ -9,17 +9,20 @@ use accshift_app::menu::account::{
     FolderInput,
 };
 use accshift_app::menu::{
-    build_context_menu_items, MenuAction, MenuCommand, MenuEntry, PlatformTask,
-    ACCOUNT_CONTEXT_GROUP_ORDER,
+    build_context_menu_items, ConfirmRequest, MenuAction, MenuCommand, MenuEntry, PlatformTask,
+    TaskEffect, ACCOUNT_CONTEXT_GROUP_ORDER,
 };
 use accshift_app::platforms::adapter::{MenuContext, PlatformAdapter};
+use accshift_app::platforms::generic::default_to_account;
 use accshift_app::platforms::path_error::{parse_platform_path_error, platform_path_error_message};
 use accshift_app::platforms::riot::{to_riot_account, RiotProfile};
 use accshift_app::platforms::roblox::{is_session_expired_error, to_roblox_account};
 use accshift_app::platforms::PlatformAccount;
+use accshift_app::settings::sanitize_settings;
 use accshift_app::storage::ClientStorage;
 use accshift_app::stores::{ClientStores, StoreContext};
 use accshift_app::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
 use serde_json::json;
 
 const GENERIC: &str = "Couldn't save the Steam path";
@@ -129,6 +132,7 @@ fn acc1() -> PlatformAccount {
         display_name: "Main".to_string(),
         username: "main".to_string(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 
@@ -312,6 +316,7 @@ fn account_menu_rename_copy_and_appearance() {
         display_name: "Gamer".to_string(),
         username: "g1".to_string(),
         last_login_at_sec: None,
+        previous_session: false,
     };
     let entries = build_account_context_menu(
         &account,
@@ -369,4 +374,117 @@ fn a_roblox_switch_stopped_over_an_unsaved_session_says_nothing_changed() {
         // A toast is one line.
         assert!(text.chars().count() <= 50, "{}: {text}", locale.code());
     }
+}
+
+// ------------------------------------------------ the session a switch replaced
+
+/// A Jagex account as the backend lists it: the launcher never says who is
+/// signed in, so its captures keep the one they replace.
+fn jagex_account(previous: bool) -> PlatformAccount {
+    default_to_account(&json!({
+        "accountId": "j1", "label": "Anna", "snapshotSaved": true, "previousSession": previous
+    }))
+}
+
+fn restore_entry(account: &PlatformAccount, current: Option<&str>) -> Option<ConfirmRequest> {
+    let stores = ClientStores::new(ClientStorage::new(), StoreContext::shipped());
+    let ctx = MenuContext {
+        current_account_id: current,
+        stores: &stores,
+        input_dialog: true,
+    };
+    let jagex = PlatformAdapter::shipped("jagex").unwrap();
+    build_account_context_menu(account, &jagex, &ctx, &AppearanceInput::default(), None)
+        .into_iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Item {
+                id,
+                command: Some(MenuCommand::Confirm(request)),
+                ..
+            } if id == "platform.restorePrevious.j1" => Some(*request),
+            _ => None,
+        })
+}
+
+#[test]
+fn the_previous_session_is_offered_only_while_one_is_kept() {
+    assert_eq!(restore_entry(&jagex_account(false), None), None);
+    // The list of a backend that does not know the field.
+    let account = default_to_account(&json!({ "accountId": "j1", "label": "Anna" }));
+    assert_eq!(restore_entry(&account, None), None);
+    assert!(restore_entry(&jagex_account(true), None).is_some());
+}
+
+#[test]
+fn the_dialog_says_whether_the_launcher_restarts_now() {
+    let task = |signed_in| PlatformTask::RestorePreviousSession {
+        account_id: "j1".to_string(),
+        display_name: "Anna".to_string(),
+        signed_in,
+    };
+    let now = restore_entry(&jagex_account(true), Some("j1")).unwrap();
+    assert_eq!(now.on_confirm, task(true));
+    assert_eq!(en(&now.title), "Restore the previous session of \"Anna\"?");
+    assert!(en(&now.message).contains("the launcher reopens"));
+    assert!(en(&now.message).contains("kept until you switch or add an account"));
+    let later = restore_entry(&jagex_account(true), Some("j2")).unwrap();
+    assert_eq!(later.on_confirm, task(false));
+    assert!(en(&later.message).contains("the next switch to this account"));
+    assert!(en(&later.message).contains("kept until you switch from this account"));
+}
+
+#[test]
+fn restoring_the_previous_session_reloads_the_accounts() {
+    let jagex = PlatformAdapter::shipped("jagex").unwrap();
+    let settings = sanitize_settings(&json!(null), &StoreContext::shipped());
+    let task = PlatformTask::RestorePreviousSession {
+        account_id: "j1".to_string(),
+        display_name: "Anna".to_string(),
+        signed_in: true,
+    };
+    let command = "platform_restore_previous_session";
+    let backend = support::scripted("dev");
+
+    backend.push(command, Ok(json!(null)));
+    let outcome = jagex.run_task(&task, &backend, &settings, &CloseGame::NO);
+    assert_eq!(backend.calls(command), [r#"("jagex", "j1")"#]);
+    assert_eq!(
+        outcome.effects,
+        [
+            TaskEffect::Toast(Text::with(
+                "platform.previousRestored",
+                [("display", "Anna")]
+            )),
+            TaskEffect::RefreshAccounts,
+        ]
+    );
+
+    // A launcher that stayed open is named, in the language of the app.
+    backend.push(
+        command,
+        Err("Jagex Launcher is still running and could not be closed (JagexLauncher.exe). Close it, then try again."),
+    );
+    let outcome = jagex.run_task(&task, &backend, &settings, &CloseGame::NO);
+    assert_eq!(outcome.effects.len(), 1);
+    assert_eq!(
+        outcome.toasts()[0].key_str(),
+        Some("toast.launcherStillRunning")
+    );
+
+    // Swapped, but the launcher is closed: a second try would swap back.
+    backend.push(
+        command,
+        Err("The previous session is back, but its launcher did not start: Could not launch Jagex Launcher"),
+    );
+    let outcome = jagex.run_task(&task, &backend, &settings, &CloseGame::NO);
+    assert_eq!(
+        outcome.effects,
+        [
+            TaskEffect::Toast(Text::with(
+                "platform.previousRestoredNotStarted",
+                [("display", "Anna")]
+            )),
+            TaskEffect::RefreshAccounts,
+        ]
+    );
 }

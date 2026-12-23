@@ -62,6 +62,9 @@ pub fn dispatch(
             &a.str("accountId"),
             &a.decode("closeGame").unwrap_or_default(),
         )),
+        "platform_restore_previous_session" => {
+            json(b.platform_restore_previous_session(&a.str("platformId"), &a.str("accountId")))
+        }
         "platform_begin_setup" => {
             json(b.platform_begin_setup(&a.str("platformId"), &a.value("params")))
         }
@@ -299,6 +302,7 @@ pub const COMMANDS: &[&str] = &[
     "platform_get_current_account",
     "platform_switch_account",
     "platform_forget_account",
+    "platform_restore_previous_session",
     "platform_begin_setup",
     "platform_get_setup_status",
     "platform_cancel_setup",

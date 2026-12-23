@@ -122,6 +122,7 @@ impl PendingSetupAccount {
             display_name: self.display_name.resolve(locale),
             username: self.username.resolve(locale),
             last_login_at_sec: None,
+            previous_session: false,
         }
     }
 }

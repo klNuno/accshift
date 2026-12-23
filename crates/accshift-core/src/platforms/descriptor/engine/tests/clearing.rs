@@ -262,7 +262,7 @@ fn a_cache_that_is_a_file_goes_like_one_that_is_a_folder() {
     seed_caches(&live);
     let start = service.generation().unwrap();
     service
-        .switch_steps(&*ctx, "aaaa1111", &start, &mut false)
+        .switch_steps(&*ctx, "aaaa1111", Capture::Latest, &start, &mut false)
         .unwrap();
     let left = |name: &str| live.join(name).exists();
     assert!(!left("webcache"));

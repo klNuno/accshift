@@ -606,6 +606,7 @@ fn roblox_reconnect_refuses_another_account_without_clearing_either_mark() {
             display_name: "Sample".into(),
             username: "user".into(),
             last_login_at_sec: None,
+            previous_session: false,
         },
         &accshift_app::platforms::adapter::MenuContext {
             current_account_id: None,

@@ -190,6 +190,7 @@ fn account(id: &str, name: &str, username: &str) -> PlatformAccount {
         display_name: name.into(),
         username: username.into(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 

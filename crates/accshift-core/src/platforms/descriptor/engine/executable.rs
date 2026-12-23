@@ -88,6 +88,19 @@ impl DescriptorService {
         self.locate_executable("")
     }
 
+    /// Whether [`Self::launch`] would find its binary.
+    pub(super) fn require_launcher(
+        &self,
+        app: &dyn AppContext,
+        profile: &OsProfile,
+    ) -> Result<(), String> {
+        if profile.launch.is_some() {
+            let by_hand = config_bridge::path_override(app, &self.descriptor.id);
+            self.locate_executable_of(profile, &by_hand)?;
+        }
+        Ok(())
+    }
+
     /// Starts the launcher the operation began on, never the other one.
     pub(super) fn launch(&self, app: &dyn AppContext, profile: &OsProfile) -> Result<(), String> {
         #[cfg(test)]

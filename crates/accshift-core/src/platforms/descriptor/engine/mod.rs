@@ -30,6 +30,7 @@ use crate::platforms::{
 };
 use crate::snapshot_crypto::{
     self, decrypted_copy_file, free_dir_secrets, read_decrypted_bytes, DirCopyOptions,
+    PREVIOUS_CAPTURE_DIR,
 };
 use crate::{AppContext, AppCtx};
 
@@ -82,6 +83,8 @@ pub struct DescriptorAccount {
     pub label: String,
     pub last_used_at: Option<u64>,
     pub snapshot_saved: bool,
+    /// The capture the latest one replaced is still there to bring back.
+    pub previous_session: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,6 +92,13 @@ pub struct DescriptorAccount {
 struct DescriptorStartupSnapshot {
     accounts: Vec<DescriptorAccount>,
     current_account: String,
+}
+
+/// Which of an account's captures a switch puts in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    Latest,
+    Previous,
 }
 
 /// Where the first half of a setup flow left off.
@@ -396,6 +406,12 @@ fn reads_untracked_sessions(profile: &OsProfile) -> bool {
         && !matches!(profile.identity.source, IdentitySource::Synthetic)
 }
 
+/// Whether nothing on the machine says whose session is live, so a capture may
+/// be filed under the wrong account and the one it replaces is worth keeping.
+fn keeps_previous(profile: &OsProfile) -> bool {
+    matches!(profile.identity.source, IdentitySource::Synthetic)
+}
+
 /// Whether the id is read out of the session itself: a hook reads it there, and
 /// so do the sources that name a session file.
 fn session_names_itself(source: &IdentitySource) -> bool {
@@ -519,6 +535,16 @@ pub fn launcher_still_running(message: &str) -> Option<(&str, &str)> {
         .split_once(STILL_RUNNING)
 }
 
+/// Opens the error of a restore that went through and only left the launcher
+/// closed.
+const RESTORED_NOT_STARTED: &str = "The previous session is back, but its launcher did not start: ";
+
+/// Whether the error of a restore only says that the launcher did not start.
+/// The sessions are swapped: asking again would swap them back.
+pub fn restored_without_launcher(message: &str) -> bool {
+    message.starts_with(RESTORED_NOT_STARTED)
+}
+
 /// What follows the launcher's name when its session belongs to nobody known.
 const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign out there, or sign back in if you already did, then try again.";
 
@@ -600,6 +626,10 @@ impl PlatformService for DescriptorService {
         _params: Value,
     ) -> Result<(), PlatformError> {
         self.switch(&app, account_id).map_err(typed_error)
+    }
+
+    fn restore_previous_session(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {
+        self.restore_previous(&app, account_id).map_err(typed_error)
     }
 
     fn forget_account(&self, app: AppCtx, account_id: &str) -> Result<(), PlatformError> {

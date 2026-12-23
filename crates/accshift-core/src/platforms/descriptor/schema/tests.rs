@@ -105,6 +105,15 @@ fn parent_segments_are_refused_in_templates() {
 }
 
 #[test]
+fn the_folder_of_the_previous_capture_is_not_a_snapshot_name() {
+    let error = with_windows(|v| {
+        v["os"]["windows"]["state"]["files"][0]["snapshot"] = ".Accshift-Previous".into();
+    })
+    .unwrap_err();
+    assert_eq!(error.field, "os.windows.state.files[0].snapshot");
+}
+
+#[test]
 fn segments_windows_reads_as_another_path_are_refused() {
     type Edit = fn(&mut serde_json::Value);
     let cases: [(&str, Edit); 10] = [

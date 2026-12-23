@@ -127,6 +127,14 @@ impl Place {
         Ok(())
     }
 
+    /// Whether `step` writes there.
+    fn is_of(&self, step: &Undo) -> bool {
+        match self {
+            Place::Path { live, .. } => step.live() == Some(live),
+            Place::Value { .. } | Place::Credential { .. } => step.live().is_none(),
+        }
+    }
+
     /// Whether anyone but the restore wrote there. An item caught between its
     /// two renames is missing while its copy waits.
     fn touched(&self, steps: &[Undo]) -> bool {
@@ -298,6 +306,14 @@ impl DescriptorService {
                     .any(|place| place.touched(&journal.steps));
             if used {
                 journal.in_doubt = self.only_the_launcher_names();
+                // Only accshift writes in the account folders: a swap of two
+                // captures is undone, or one cut halfway would lose both.
+                let (live, mut swaps) = std::mem::take(&mut journal.steps)
+                    .into_iter()
+                    .partition(|step| journal.places.iter().any(|place| place.is_of(step)));
+                journal.steps = live;
+                failures = roll_back(&mut swaps, &mut journal.staging);
+                journal.steps.append(&mut swaps);
             } else {
                 failures = roll_back(&mut journal.steps, &mut journal.staging);
                 if !failures.is_empty() {
@@ -366,9 +382,10 @@ impl DescriptorService {
     }
 
     /// The restore the last journal tells of. The descriptor may have changed
-    /// since: nothing outside its roots is touched, whatever the file says. The
-    /// launcher may have been replaced too: both generations have their roots,
-    /// when the one that is not installed still has folders here.
+    /// since: nothing outside its roots and the account folders is touched,
+    /// whatever the file says. The launcher may have been replaced too: both
+    /// generations have their roots, when the one that is not installed still
+    /// has folders here.
     fn read_journal(&self, app: &dyn AppContext) -> Result<Option<RestoreJournal>, String> {
         let path = self.journal_path(app)?;
         let bytes = match fs::read(&path) {
@@ -391,14 +408,16 @@ impl DescriptorService {
             }
         };
         let runtime = self.runtime(app)?;
+        let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
         let sandboxes = self
             .generations()
             .filter_map(|profile| Sandbox::new(&profile.roots, &runtime.resolver).ok())
             .collect::<Vec<_>>();
         let allowed = |path: &Path| {
-            sandboxes
-                .iter()
-                .any(|sandbox| sandbox.ensure_allowed(path).is_ok())
+            path.parent() == Some(snapshots.as_path())
+                || sandboxes
+                    .iter()
+                    .any(|sandbox| sandbox.ensure_allowed(path).is_ok())
         };
         journal.steps.retain(|step| match step {
             Undo::File { live, .. } | Undo::Dir { live, .. } => {
@@ -501,7 +520,8 @@ impl DescriptorService {
     }
 
     /// The startup pass. A running launcher holds the files, so its restore
-    /// waits for the next operation, which closes it.
+    /// waits for the next operation, which closes it. A swap of two captures
+    /// touches none of them, and the account has no capture until it is undone.
     pub(crate) fn settle_at_startup(&self, app: &dyn AppContext) -> Result<(), String> {
         let snapshots = crate::storage::platform_snapshots_dir(app, self.id())?;
         remove(&snapshots.join(IDENTITY_SCRATCH_DIR))?;
@@ -510,7 +530,10 @@ impl DescriptorService {
         for account in fs::read_dir(&snapshots).into_iter().flatten().flatten() {
             snapshot_crypto::settle_interrupted_captures(&account.path())?;
         }
-        if !self.journal_path(app)?.exists() || self.is_running() {
+        let swap_only = |journal: RestoreJournal| !journal.done && journal.places.is_empty();
+        if !self.journal_path(app)?.exists()
+            || self.is_running() && !self.read_journal(app)?.is_some_and(swap_only)
+        {
             return Ok(());
         }
         self.undo_interrupted_restore(app)

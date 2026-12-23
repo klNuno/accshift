@@ -547,6 +547,7 @@ fn pending_switch_blocks_a_second_account_on_another_tab() {
         username: "other".into(),
         display_name: "Other".into(),
         last_login_at_sec: None,
+        previous_session: false,
     };
     assert!(!app.switch_account(&account));
     held.release("platform_switch_account");
@@ -756,6 +757,43 @@ fn a_riot_reconnect_during_another_switch_says_who_is_busy() {
 fn persona_shortcut_refuses_a_busy_menu_switch() {
     check_busy_persona_shortcut(false, true);
     check_busy_persona_shortcut(true, true);
+}
+
+#[test]
+fn restoring_a_session_counts_as_a_switch() {
+    use accshift_app::{actions::AppEffect, menu::PlatformTask};
+    let ctx = Context::default();
+    let (mut app, mock) = app_with(&ctx, json!({}), "");
+    settle(&mut app, &ctx);
+    app.apply_one(&ctx, Action::TabChange("riot".into()));
+    let command = "platform_restore_previous_session";
+    let mut held = super::held::HeldCommands::new(&mock);
+    held.hold(command);
+    let restore = |signed_in| {
+        vec![AppEffect::RunPlatformTask(
+            PlatformTask::RestorePreviousSession {
+                account_id: "riot-1".into(),
+                display_name: "main".into(),
+                signed_in,
+            },
+        )]
+    };
+    // Signed in or not: the account may be the next one switched to.
+    for (runs, signed_in) in [(1, true), (2, false)] {
+        app.apply_effects(&ctx, restore(signed_in));
+        assert_eq!(
+            app.menu_switch.as_ref().map(|s| s.platform.as_str()),
+            Some("riot")
+        );
+        // A second one waits for nothing: it is refused while the first runs.
+        app.apply_effects(&ctx, restore(signed_in));
+        app.apply_effects(&ctx, restore(!signed_in));
+        held.release(command);
+        assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+        settle(&mut app, &ctx);
+        assert_eq!(mock.seen(command), runs);
+        held.hold(command);
+    }
 }
 
 #[test]

@@ -33,6 +33,7 @@ fn account(id: &str, pending_setup: bool, single_click_switch: bool) -> DisplayI
             display_name: id.into(),
             username: id.into(),
             last_login_at_sec: None,
+            previous_session: false,
         },
         name: id.into(),
         username: id.into(),

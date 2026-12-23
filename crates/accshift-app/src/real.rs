@@ -236,6 +236,13 @@ impl Backend for RealBackend {
     ) -> BackendResult<()> {
         platform::forget_account(self, platform_id, account_id, close_game)
     }
+    fn platform_restore_previous_session(
+        &self,
+        platform_id: &str,
+        account_id: &str,
+    ) -> BackendResult<()> {
+        platform::restore_previous_session(self, platform_id, account_id)
+    }
     /// Blocks while the platform's launcher is stopped and its session
     /// cleared; the egui wizard then polls `platform_get_setup_status`.
     fn platform_begin_setup(

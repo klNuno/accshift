@@ -119,6 +119,7 @@ fn gog_account() -> PlatformAccount {
         display_name: "Gamer".into(),
         username: "g1".into(),
         last_login_at_sec: None,
+        previous_session: false,
     }
 }
 
