@@ -548,6 +548,186 @@ fn native_text_input_keeps_focus_for_vertical_arrows() {
     }
 }
 
+/// A text field the pointer, the keyboard and the field menu act on.
+struct FieldRig {
+    ctx: Context,
+    app: AppModel,
+    value: String,
+}
+
+impl FieldRig {
+    fn new() -> FieldRig {
+        FieldRig::holding("alpha beta")
+    }
+
+    fn holding(value: &str) -> FieldRig {
+        let ctx = Context::default();
+        let (app, _) = external_app(&ctx);
+        let mut rig = FieldRig {
+            ctx,
+            app,
+            value: value.into(),
+        };
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        rig
+    }
+
+    /// The texts this frame sent to the clipboard.
+    fn frame(&mut self, events: Vec<Event>) -> Vec<String> {
+        use crate::ui::components::controls::text_input::{self, InputKind, TextInputProps};
+        let vars = &self.app.booted().unwrap().theme.vars;
+        let style = text_input::settings_style(vars);
+        let mut raw = input(true, false);
+        raw.events = events;
+        let value = &mut self.value;
+        let mut output = self.ctx.run_ui(raw, |ui| {
+            text_input::text_input(
+                ui,
+                Rect::from_min_size(pos2(50.0, 120.0), vec2(200.0, 40.0)),
+                Id::unique("menu-field"),
+                value,
+                &TextInputProps {
+                    style: &style,
+                    kind: InputKind::Text,
+                    placeholder: "",
+                    label: "Note",
+                    max_len: None,
+                    enabled: true,
+                    vars,
+                    dark: true,
+                },
+            );
+        });
+        output.textures_delta.clear();
+        let commands = output.platform_output.commands.into_iter();
+        commands
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Just after character boundary `i` of a text shown from its start: past
+    /// the border and the padding.
+    fn at(&self, i: usize) -> egui::Pos2 {
+        use crate::ui::components::controls::text_input::settings_style;
+        let vars = &self.app.booted().unwrap().theme.vars;
+        let font = settings_style(vars).font;
+        let xs = crate::ui::text::offsets(&self.ctx, &self.value, &font).unwrap();
+        pos2(61.0 + xs[i] + 1.0, 140.0)
+    }
+
+    fn button(&mut self, i: usize, button: egui::PointerButton, pressed: bool) {
+        let pos = self.at(i);
+        self.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+
+    fn select(&mut self, from: usize, to: usize) {
+        self.button(from, egui::PointerButton::Primary, true);
+        self.frame(vec![Event::PointerMoved(self.at(to))]);
+        self.button(to, egui::PointerButton::Primary, false);
+    }
+
+    /// A right click before character `i`, then the menu entry `what`.
+    fn menu(&mut self, i: usize, what: &str) -> Vec<String> {
+        use crate::ui::components::controls::field_menu;
+        self.button(i, egui::PointerButton::Secondary, true);
+        self.button(i, egui::PointerButton::Secondary, false);
+        assert!(field_menu::take_request(&self.ctx).is_some());
+        assert!(field_menu::run(&self.ctx, &format!("field.{what}")));
+        let paste = (what == "paste").then(|| Event::Paste("X".into()));
+        self.frame(paste.into_iter().collect())
+    }
+}
+
+#[test]
+fn a_right_click_puts_the_caret_where_paste_inserts() {
+    // Regression: the text went in at the caret of the last left click.
+    let mut rig = FieldRig::new();
+    rig.menu(6, "paste");
+    assert_eq!(rig.value, "alpha Xbeta", "a field with no focus yet");
+
+    let mut rig = FieldRig::new();
+    rig.select(9, 9);
+    rig.menu(2, "paste");
+    assert_eq!(rig.value, "alXpha beta");
+
+    // Outside the selection: it goes, the text is only added.
+    let mut rig = FieldRig::new();
+    rig.select(0, 5);
+    rig.menu(8, "paste");
+    assert_eq!(rig.value, "alpha beXta");
+}
+
+#[test]
+fn a_right_click_in_the_selection_keeps_it_for_the_menu() {
+    let mut rig = FieldRig::new();
+    rig.select(0, 5);
+    assert_eq!(rig.menu(2, "copy"), ["alpha"]);
+    assert_eq!(rig.menu(2, "cut"), ["alpha"]);
+    assert_eq!(rig.value, " beta");
+
+    let mut rig = FieldRig::new();
+    rig.select(0, 5);
+    rig.menu(2, "paste");
+    assert_eq!(rig.value, "X beta");
+
+    let mut rig = FieldRig::new();
+    rig.select(0, 5);
+    rig.menu(8, "selectAll");
+    assert_eq!(rig.menu(2, "copy"), ["alpha beta"]);
+}
+
+#[test]
+fn a_click_in_a_field_too_narrow_for_its_text_lands_where_it_was_shown() {
+    // Regression: the field took the focus and scrolled to its caret, at the
+    // end, before it looked at what was under the pointer.
+    let long = "C:/Program Files (x86)/Some Launcher/Some Folder/launcher.exe";
+    let mut rig = FieldRig::holding(long);
+    rig.menu(3, "paste");
+    assert_eq!(rig.value, long.replacen("C:/", "C:/X", 1));
+
+    let mut rig = FieldRig::holding(long);
+    rig.select(3, 3);
+    rig.frame(vec![Event::Text("X".into())]);
+    assert_eq!(rig.value, long.replacen("C:/", "C:/X", 1), "a left click");
+}
+
+#[test]
+fn a_right_click_ignores_a_selection_the_field_no_longer_shows() {
+    // Regression: Paste replaced the whole text, still selected from the Tab
+    // that had entered the field.
+    let mut rig = FieldRig::new();
+    let key = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.frame(vec![key(true), key(false)]);
+    rig.frame(vec![]);
+    assert_eq!(
+        rig.ctx.memory(|m| m.focused()),
+        Some(Id::unique("menu-field"))
+    );
+    rig.ctx
+        .memory_mut(|m| m.surrender_focus(Id::unique("menu-field")));
+    rig.frame(vec![]);
+    rig.menu(6, "paste");
+    assert_eq!(rig.value, "alpha Xbeta");
+}
+
 #[test]
 fn a_boot_that_reset_a_store_or_failed_a_migration_says_so() {
     let ctx = Context::default();
