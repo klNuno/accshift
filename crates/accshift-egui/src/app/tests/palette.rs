@@ -389,6 +389,38 @@ fn palette_reads_the_lists_it_lacks_when_it_opens() {
 }
 
 #[test]
+fn palette_keeps_a_list_newer_than_its_own_read() {
+    // Regression: a list the open palette had asked for landed over the one
+    // another screen read meanwhile.
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let mock = app.mock.clone().unwrap();
+    let mut held = held::HeldCommands::new(&mock);
+    held.hold("platform_get_accounts");
+    app.set_palette_open(&ctx, true);
+    pump::until(&mut app, &ctx, frame, |_| {
+        mock.waiting("platform_get_accounts") == 1
+    });
+    let mut newer = app.booted().unwrap().accounts.loading.loader.accounts()[0].clone();
+    newer.id = "67890".into();
+    newer.username = "newerlogin".into();
+    let b = app.booted.as_mut().unwrap();
+    b.accounts.palette_lists.remember("roblox", &[newer]);
+    held.release("platform_get_accounts");
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.booted().unwrap().accounts.palette_lists.reading()
+    });
+    assert_eq!(
+        (
+            results(&app, "newerlogin").len(),
+            results(&app, "hiddenstar").len()
+        ),
+        (1, 0),
+        "OLD_LIST: the older read replaced the newer list"
+    );
+}
+
+#[test]
 fn palette_says_no_result_before_every_list_is_read() {
     let ctx = Context::default();
     let app = fixture(&ctx);

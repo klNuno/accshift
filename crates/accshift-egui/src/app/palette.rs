@@ -53,6 +53,11 @@ impl PaletteLists {
         self.known.insert(platform.to_owned(), accounts.to_vec());
     }
 
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool {
+        !self.loads.is_empty()
+    }
+
     pub(super) fn leave_tab(&mut self, loader: &AccountLoader) {
         self.pending = None;
         if let Some(id) = loader.adapter_id() {
@@ -140,7 +145,10 @@ impl AppModel {
             Poll::Ready(Err(_)) | Poll::Gone => false,
         });
         for (id, accounts) in read {
-            lists.remember(&id, &accounts);
+            // The tab may have been read since: its own list is newer.
+            if !lists.known.contains_key(&id) {
+                lists.remember(&id, &accounts);
+            }
         }
     }
 
