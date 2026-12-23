@@ -286,14 +286,15 @@ pub fn open_client_for_reconnect(app_handle: AppCtx, profile_id: String) -> Resu
     result
 }
 
-/// The work of [`open_client_for_reconnect`]. A target already in place (it
-/// is current, and its account is the one signed in or nobody can say) only
-/// needs the client. When its account is signed in while another profile is
-/// current, its session is saved to it and it becomes current. Otherwise the
-/// signed-in account is saved into its own profile, the live session is
-/// cleared and the target becomes current, in that order: until the clear, a
-/// failure leaves the outgoing profile current on its own session, and the
-/// target's saved session and mark stay as they are.
+/// The work of [`open_client_for_reconnect`]. A current target only needs the
+/// client, except when the account signed in is another profile's. So an
+/// account no profile holds stays signed in: the user signs it out. When the
+/// target's account is signed in while another profile is current, its session
+/// is saved to it and it becomes current. Otherwise the signed-in account is
+/// saved into its own profile, the live session is cleared and the target
+/// becomes current, in that order: until the clear, a failure leaves the
+/// outgoing profile current on its own session, and the target's saved session
+/// and mark stay as they are.
 pub(super) fn open_login_for_profile(
     app_handle: &dyn AppContext,
     target_id: &str,
