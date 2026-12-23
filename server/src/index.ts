@@ -564,6 +564,8 @@ export const PLATFORM_IDS: ReadonlySet<string> = new Set([
   "gog",
   "jagex",
   "discord",
+  "ea",
+  "rockstar",
 ]);
 
 export const STREAMER_MODES: ReadonlySet<string> = new Set(["auto", "off", "other"]);
