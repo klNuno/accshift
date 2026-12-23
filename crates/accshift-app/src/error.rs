@@ -31,7 +31,10 @@ impl BackendError {
     /// True when an operation (a switch, here or in the CLI) kept the
     /// cross-process lock longer than the call could wait.
     pub fn is_lock_contended(&self) -> bool {
-        self.message == accshift_core::lock::LockError::Contended.to_string()
+        use accshift_core::lock::LockError::{Busy, Contended};
+        [Busy, Contended]
+            .iter()
+            .any(|error| self.message == error.to_string())
     }
 }
 
