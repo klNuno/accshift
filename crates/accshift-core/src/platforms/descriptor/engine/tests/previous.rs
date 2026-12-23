@@ -6,10 +6,10 @@ use super::*;
 use crate::secrets::backend::entry_count;
 use crate::test_fs::TempDir;
 
-const ANNA: &str = "aaaa1111";
-const CARLA: &str = "cccc3333";
+pub(super) const ANNA: &str = "aaaa1111";
+pub(super) const CARLA: &str = "cccc3333";
 
-fn setup(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
+pub(super) fn setup(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     let root = scratch(tag);
     let live = root.join("live");
     let service = DescriptorService::new(
@@ -21,7 +21,7 @@ fn setup(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
 
 /// The fixture as Jagex declares it: a settings file marks a capture too, and
 /// it stays where it is when the player signs out.
-fn like_jagex(live: &Path) -> Value {
+pub(super) fn like_jagex(live: &Path) -> Value {
     let mut json: Value = serde_json::from_str(&fixture(live)).unwrap();
     let folder = live.display().to_string().replace('\\', "/");
     for profile in json["os"].as_object_mut().unwrap().values_mut() {
@@ -36,17 +36,23 @@ fn like_jagex(live: &Path) -> Value {
     json
 }
 
-const SETTINGS: &str = "settings.json";
+pub(super) const SETTINGS: &str = "settings.json";
 
 /// What signing out in the launcher leaves.
-fn sign_out(live: &Path) {
+pub(super) fn sign_out(live: &Path) {
     fs::remove_file(live.join("session.json")).unwrap();
     fs::remove_dir_all(live.join("auth")).unwrap();
     fs::write(live.join(SETTINGS), b"signed out").unwrap();
 }
 
 /// Adds an account the way the setup does: its session is live and captured.
-fn add(service: &DescriptorService, ctx: &TempCtx<TempDir>, live: &Path, id: &str, session: &str) {
+pub(super) fn add(
+    service: &DescriptorService,
+    ctx: &TempCtx<TempDir>,
+    live: &Path,
+    id: &str,
+    session: &str,
+) {
     seed_live_session(live, session.as_bytes());
     service.save_snapshot(ctx, id).unwrap();
     config_bridge::touch_account(ctx, "gog", id, 1).unwrap();
@@ -61,7 +67,7 @@ fn overwritten(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     (service, ctx, live)
 }
 
-fn overwrite(service: &DescriptorService, ctx: &TempCtx<TempDir>, live: &Path) {
+pub(super) fn overwrite(service: &DescriptorService, ctx: &TempCtx<TempDir>, live: &Path) {
     add(service, ctx, live, ANNA, "anna");
     seed_live_session(live, b"boris");
     service.capture_current_account(ctx).unwrap();
@@ -75,12 +81,16 @@ fn session_in(dir: &Path, read: impl Fn(&Path) -> Result<Vec<u8>, String>) -> St
     String::from_utf8(file).unwrap()
 }
 
-fn live_session(live: &Path) -> String {
+pub(super) fn live_session(live: &Path) -> String {
     session_in(live, |path| fs::read(path).map_err(|e| e.to_string()))
 }
 
 /// The account's latest capture and the one before it.
-fn captures(service: &DescriptorService, ctx: &TempCtx<TempDir>, id: &str) -> [String; 2] {
+pub(super) fn captures(
+    service: &DescriptorService,
+    ctx: &TempCtx<TempDir>,
+    id: &str,
+) -> [String; 2] {
     let latest = service.snapshot_root(ctx, id).unwrap();
     [latest.clone(), latest.join(PREVIOUS_CAPTURE_DIR)]
         .map(|dir| session_in(&dir, read_decrypted_bytes))

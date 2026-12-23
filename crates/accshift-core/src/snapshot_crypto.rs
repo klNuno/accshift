@@ -152,11 +152,23 @@ pub fn same_content(left: &Path, right: &Path) -> bool {
     let (Ok(left), Ok(right)) = (files_under(left), files_under(right)) else {
         return false;
     };
-    left.keys().eq(right.keys())
-        && left.values().zip(right.values()).all(|(left, right)| {
-            read_decrypted_bytes(left)
-                .is_ok_and(|data| read_decrypted_bytes(right).is_ok_and(|other| other == data))
+    left.len() == right.len() && each_is_in(&left, &right)
+}
+
+/// Whether every file of the snapshot item `part` is in `whole` too, with the
+/// same content. `false` when either cannot be read.
+pub fn is_part_of(part: &Path, whole: &Path) -> bool {
+    files_under(part)
+        .is_ok_and(|part| files_under(whole).is_ok_and(|whole| each_is_in(&part, &whole)))
+}
+
+fn each_is_in(part: &BTreeMap<PathBuf, PathBuf>, whole: &BTreeMap<PathBuf, PathBuf>) -> bool {
+    part.iter().all(|(name, file)| {
+        whole.get(name).is_some_and(|other| {
+            read_decrypted_bytes(file)
+                .is_ok_and(|data| read_decrypted_bytes(other).is_ok_and(|other| other == data))
         })
+    })
 }
 
 /// Every file of a snapshot item, by its path inside it.
