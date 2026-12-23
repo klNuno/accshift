@@ -483,7 +483,7 @@ impl DescriptorService {
             .then(|| self.captured_identity(app, &self.runtime(app).ok()?, &account_id))
             .flatten()
             .filter(|id| self.id_is_valid(id));
-        config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
+        // The row goes last: while it is there, the user can ask again.
         if let Some(real_id) = real_id {
             let listed = config_bridge::accounts(app, &self.descriptor.id)
                 .iter()
@@ -497,6 +497,7 @@ impl DescriptorService {
             // or capture finds it again and forgetting appears not to work.
             config_bridge::block_account(app, &self.descriptor.id, &account_id)?;
         }
+        config_bridge::remove_account(app, &self.descriptor.id, &account_id)?;
         // Only touch the filesystem for a well-formed id: it is joined into
         // the snapshot path.
         if self.id_is_valid(&account_id) {

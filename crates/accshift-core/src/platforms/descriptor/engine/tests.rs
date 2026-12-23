@@ -1045,6 +1045,11 @@ fn capturing_a_forgotten_account_does_not_put_it_back() {
 
     service.forget(&ctx, UUID_ONE).unwrap();
     service.capture_current_account(&ctx).unwrap();
+    // Once a switch is recorded, the log is read another way, and it may spell
+    // the id in capitals.
+    config_bridge::set_last_switch(&ctx, "ubisoft", UUID_TWO, 0, Some(0), None).unwrap();
+    write_log(&live, &UUID_ONE.to_uppercase(), Duration::ZERO);
+    service.capture_current_account(&ctx).unwrap();
     assert!(config_bridge::accounts(&ctx, "ubisoft").is_empty());
     assert_eq!(
         config_bridge::blocklist(&ctx, "ubisoft"),
