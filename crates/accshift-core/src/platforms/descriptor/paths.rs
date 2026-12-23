@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::{PlatformError, PlatformErrorKind};
 
-use super::schema::{PathTemplate, Roots, INSTALL_DIR};
+use super::schema::{PathTemplate, Roots, DOCUMENTS, INSTALL_DIR};
 
 /// The values a template can be resolved against.
 ///
@@ -21,6 +21,8 @@ use super::schema::{PathTemplate, Roots, INSTALL_DIR};
 pub struct PathResolver {
     env: HashMap<String, String>,
     install_dir: Option<PathBuf>,
+    /// Whether this is the machine itself, to be asked for its folders.
+    real: bool,
 }
 
 impl PathResolver {
@@ -29,6 +31,7 @@ impl PathResolver {
         Self {
             env: std::env::vars().collect(),
             install_dir: None,
+            real: true,
         }
     }
 
@@ -45,6 +48,7 @@ impl PathResolver {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
             install_dir: None,
+            real: false,
         }
     }
 
@@ -68,6 +72,10 @@ impl PathResolver {
                 .as_ref()
                 .filter(|dir| has_folder(dir))
                 .map(|dir| dir.to_string_lossy().into_owned());
+        }
+        if self.real && cfg!(windows) && name.eq_ignore_ascii_case(DOCUMENTS) {
+            // No variable holds it: the user or OneDrive may have moved it.
+            return dirs::document_dir().and_then(|dir| dir.into_os_string().into_string().ok());
         }
         // An empty variable counts as unset, as the XDG spec says for its
         // own: expanding it would put the path at the filesystem root.
@@ -319,6 +327,23 @@ mod tests {
 
     fn template(raw: &str) -> PathTemplate {
         PathTemplate::new(raw)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_documents_folder_is_the_one_windows_names() {
+        let documents = dirs::document_dir().expect("a documents folder");
+        for name in ["${Documents}/Demo", "${DOCUMENTS}/Demo"] {
+            let path = PathResolver::from_process_env().resolve(&template(name));
+            assert_eq!(path.unwrap(), documents.join("Demo"));
+        }
+        // A fabricated machine never answers with the folders of this one.
+        assert!(resolver().resolve(&template("${Documents}/Demo")).is_err());
+        let moved = PathResolver::from_env([("Documents", "D:\\Papers")]);
+        assert_eq!(
+            moved.resolve(&template("${Documents}/Demo")).unwrap(),
+            PathBuf::from("D:\\Papers\\Demo")
+        );
     }
 
     #[test]

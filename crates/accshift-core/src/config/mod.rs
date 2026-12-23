@@ -161,7 +161,9 @@ pub struct LastSwitch {
     pub log_len: Option<u64>,
     /// Fingerprint of the bytes just before `log_len`. A log that grew past
     /// the offset but no longer carries them was rewritten and is scanned
-    /// whole. Absent on older rows and when the log could not be read.
+    /// whole. Absent on older rows and when the log could not be read. For a
+    /// launcher that names its account beside the session instead of in a log,
+    /// the fingerprint of the session file the switch put in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_mark: Option<u64>,
 }

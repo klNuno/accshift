@@ -10,6 +10,7 @@
 //! template and checks it against the descriptor's roots. There is no other
 //! way to obtain one, so a step added later cannot skip the sandbox.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, LastSwitch};
 use crate::error::{PlatformError, PlatformErrorKind};
 use crate::platforms::setup_jobs::{SetupJobs, DEFAULT_SETUP_TTL_MS};
 use crate::platforms::{
@@ -284,18 +285,25 @@ impl DescriptorService {
     /// for it: resolving the executable reads the config and hits the disk,
     /// and most operations never need it.
     fn runtime(&self, app: &dyn AppContext) -> Result<Runtime<'_>, String> {
-        self.build_runtime(|| config_bridge::path_override(app, &self.descriptor.id))
+        self.build_runtime(|| Cow::Owned(config::load_config(app)))
     }
 
-    /// [`Self::runtime`] for a caller that already holds the config: the
-    /// user's path override is asked for only when a template needs it.
-    fn build_runtime(&self, path_override: impl FnOnce() -> String) -> Result<Runtime<'_>, String> {
+    /// [`Self::runtime`] for a caller that already holds the config, asked for
+    /// only when the profile needs something of it.
+    fn build_runtime<'c>(
+        &self,
+        config: impl FnOnce() -> Cow<'c, AppConfig>,
+    ) -> Result<Runtime<'_>, String> {
         #[cfg(test)]
         probe(&self.probes.runtimes);
         let profile = self.profile()?;
         let mut resolver = self.base_resolver();
-        if profile_uses_install_dir(profile) {
-            if let Ok(exe) = self.locate_executable(&path_override()) {
+        let uses_install_dir = profile_uses_install_dir(profile);
+        let lags = late_session(&profile.identity.source).is_some();
+        let cfg = (uses_install_dir || lags).then(config);
+        if let Some(cfg) = cfg.as_deref().filter(|_| uses_install_dir) {
+            let by_hand = config_bridge::path_override_in(cfg, &self.descriptor.id);
+            if let Ok(exe) = self.locate_executable(&by_hand) {
                 if let Some(dir) = exe.parent() {
                     resolver = resolver.with_install_dir(dir);
                 }
@@ -309,6 +317,9 @@ impl DescriptorService {
             profile,
             resolver,
             sandbox,
+            last_switch: cfg
+                .filter(|_| lags)
+                .and_then(|cfg| config_bridge::last_switch_in(&cfg, &self.descriptor.id)),
         })
     }
 }
@@ -338,6 +349,9 @@ struct Runtime<'a> {
     profile: &'a OsProfile,
     resolver: PathResolver,
     sandbox: Sandbox,
+    /// The session accshift last put in place, for a launcher that names its
+    /// account late: see [`NativeHook::late_session`](hooks::NativeHook).
+    last_switch: Option<LastSwitch>,
 }
 
 impl Runtime<'_> {
@@ -457,8 +471,16 @@ fn session_names_itself(source: &IdentitySource) -> bool {
     matches!(source, IdentitySource::NativeHook { .. }) || source.session_file().is_some()
 }
 
-/// Whether an add clears what the id is read from: one read after that comes
-/// from a new sign-in.
+/// The session of a launcher that names its account outside it, and late.
+fn late_session(source: &IdentitySource) -> Option<&PathTemplate> {
+    let IdentitySource::NativeHook { name, paths } = source else {
+        return None;
+    };
+    paths.get(hooks::hook(name)?.late_session()?)
+}
+
+/// Whether an add clears what the id is read from, or no longer believes it:
+/// one read after that comes from a new sign-in.
 fn add_clears_identity(profile: &OsProfile) -> bool {
     let source = &profile.identity.source;
     match source.session_file() {

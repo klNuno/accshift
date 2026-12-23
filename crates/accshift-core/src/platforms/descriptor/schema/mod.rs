@@ -16,7 +16,7 @@ mod template;
 mod validate;
 
 pub use self::template::{PathSpec, PathTemplate};
-pub use self::validate::INSTALL_DIR;
+pub use self::validate::{DOCUMENTS, INSTALL_DIR};
 
 /// Schema version this build understands. A descriptor declaring anything else
 /// is refused rather than interpreted with the wrong meaning.

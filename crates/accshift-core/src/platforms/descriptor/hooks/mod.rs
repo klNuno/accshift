@@ -2,7 +2,7 @@
 //!
 //! Some launchers keep the signed-in account somewhere no template can point
 //! at: Discord buries it in raw leveldb bytes, Riot answers a local HTTPS API,
-//! Epic seals it with its token. Everything else about them is still data, so
+//! Epic seals it with its token, Everything else about them is still data, so
 //! rather than keep more hand-written platforms, a descriptor names one of the
 //! hooks below and the engine calls it where its own steps cannot reach.
 //!
@@ -26,11 +26,26 @@ pub(super) mod epic;
 #[derive(Debug, Clone, Default)]
 pub struct HookContext {
     paths: BTreeMap<String, PathBuf>,
+    since: Option<u64>,
 }
 
 impl HookContext {
     pub fn new(paths: BTreeMap<String, PathBuf>) -> Self {
-        Self { paths }
+        Self { paths, since: None }
+    }
+
+    /// The same, for a session put in place at `since`, in Unix milliseconds:
+    /// what the launcher wrote until then names the account that left.
+    pub fn since(self, since: u64) -> Self {
+        Self {
+            since: Some(since),
+            ..self
+        }
+    }
+
+    /// Whether something written at `written` can name the live account.
+    pub fn is_current(&self, written: u64) -> bool {
+        self.since.is_none_or(|since| written > since)
     }
 
     /// The path the descriptor declared under `name`, absent when it named
@@ -62,6 +77,14 @@ pub trait NativeHook: Sync {
     /// `None` means "could not tell", never "signed out": callers must not
     /// treat it as an empty session.
     fn identity(&self, ctx: &HookContext) -> Option<HookIdentity>;
+
+    /// The declared path of the session, for a launcher that writes the id
+    /// outside it and only once it has started on the account. Until then the
+    /// id on disk is the one of the account that left, and the engine answers
+    /// with the account it put in place.
+    fn late_session(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Every hook a descriptor may name. The schema validates against this list,

@@ -5,8 +5,8 @@ use super::*;
 
 mod rules;
 pub(super) use rules::validate_segments;
-pub use rules::INSTALL_DIR;
 use rules::*;
+pub use rules::{DOCUMENTS, INSTALL_DIR};
 
 impl Descriptor {
     /// Parse and validate in one step, so no unvalidated descriptor exists.
