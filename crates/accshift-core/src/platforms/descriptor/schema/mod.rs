@@ -438,7 +438,8 @@ pub enum IdentitySource {
     },
     /// The id is one value of a JSON file captured with the session.
     JsonFile {
-        /// The `live` location of a `state.files` item, as it is written there.
+        /// The `live` location of a `state.files` item, or of the
+        /// `state.jsonMembers` item that has `key`, as it is written there.
         path: PathSpec,
         /// Member names joined by dots.
         key: String,
@@ -560,6 +561,8 @@ pub enum CurrentSource {
 pub struct State {
     #[serde(default)]
     pub files: Vec<FileItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub json_members: Vec<JsonMembersItem>,
     #[serde(default)]
     pub directories: Vec<DirItem>,
     #[serde(default)]
@@ -581,6 +584,7 @@ pub struct State {
 impl State {
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+            && self.json_members.is_empty()
             && self.directories.is_empty()
             && self.registry_values.is_empty()
             && self.credentials.is_empty()
@@ -590,15 +594,67 @@ impl State {
     /// Every name the items take inside an account's snapshot directory.
     pub fn snapshot_names(&self) -> impl Iterator<Item = &str> {
         let files = self.files.iter().map(|item| &item.snapshot);
+        let members = self.json_members.iter().map(|item| &item.snapshot);
         let dirs = self.directories.iter().map(|item| &item.snapshot);
         let values = self.registry_values.iter().map(|item| &item.snapshot);
         let credentials = self.credentials.iter().map(|item| &item.snapshot);
         files
+            .chain(members)
             .chain(dirs)
             .chain(values)
             .chain(credentials)
             .map(String::as_str)
     }
+
+    /// The items holding what `source` reads in a session file, each by
+    /// whether an add clears it.
+    pub fn identity_items<'a>(
+        &'a self,
+        source: &'a IdentitySource,
+    ) -> impl Iterator<Item = bool> + 'a {
+        let path = source.session_file();
+        let member = match source {
+            IdentitySource::JsonFile { key, .. } => key.split('.').next(),
+            _ => None,
+        };
+        let files = self
+            .files
+            .iter()
+            .filter(move |item| Some(&item.live) == path)
+            .map(|item| item.clear_on_setup);
+        let members = self
+            .json_members
+            .iter()
+            .filter(move |item| {
+                Some(&item.live) == path
+                    && member.is_some_and(|member| item.members.iter().any(|name| name == member))
+            })
+            .map(|item| item.clear_on_setup);
+        files.chain(members)
+    }
+}
+
+/// Some top-level members of a JSON file that also holds what is not the
+/// session. The rest of the file is never captured nor changed.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JsonMembersItem {
+    /// Live location of the whole file.
+    pub live: PathSpec,
+    /// File name inside the account's snapshot directory holding the members.
+    pub snapshot: String,
+    /// Names of the members, each taken whole: a dot is part of the name.
+    pub members: Vec<String>,
+    /// Taken out of the live file when a setup flow clears the live session.
+    #[serde(default)]
+    pub clear_on_setup: bool,
+    /// Their presence in a snapshot means the account has one.
+    #[serde(default)]
+    pub snapshot_marker: bool,
+    /// Drop a stale snapshot when the live file has none of them at capture
+    /// time, and take them out of it when the restored account has none.
+    #[serde(default = "default_true")]
+    pub clear_snapshot_when_source_missing: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

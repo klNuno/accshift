@@ -365,6 +365,16 @@ pub(super) fn validate_spec_in_file_roots(
     Ok(())
 }
 
+/// Whether two locations have a candidate in common.
+pub(super) fn may_be_one_file(one: &PathSpec, other: &PathSpec) -> bool {
+    one.candidates().iter().any(|a| {
+        other
+            .candidates()
+            .iter()
+            .any(|b| normalise_template_text(a.as_str()) == normalise_template_text(b.as_str()))
+    })
+}
+
 pub(super) fn validate_in_registry_roots(
     source: &str,
     field: &str,

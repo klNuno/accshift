@@ -64,7 +64,7 @@ copy: an empty `identity.source` or `detect` is refused.
   "detect": { "executableResolves": true },
   "executable": { "fileName": "Acme.exe", "candidates": [] },
   "identity": { "source": {}, "format": {}, "current": "identity" },
-  "state": { "files": [], "directories": [], "registryValues": [], "caches": [] },
+  "state": { "files": [], "jsonMembers": [], "directories": [], "registryValues": [], "caches": [] },
   "close": { "processes": ["Acme.exe"] },
   "launch": {},
   "setup": {}
@@ -165,10 +165,11 @@ unfiltered.
 | `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord` and `epic`. |
 
 `jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
-`live` location of one of the `state.files`, written the same way. A file that a
-switch leaves behind would keep naming the account that left, and the next capture
-would go under it. Give that item `clearOnSetup`, so that an add never takes the
-account that was there for the new one:
+`live` location of one of the `state.files`, written the same way. For `jsonFile` it
+may also be the `live` of a `state.jsonMembers` item whose `members` hold the first
+name of `key`. A file that a switch leaves behind would keep naming the account that
+left, and the next capture would go under it. Give that item `clearOnSetup`, so that
+an add never takes the account that was there for the new one:
 
 ```json
 "identity": {
@@ -251,6 +252,45 @@ would otherwise overwrite a good snapshot with an empty one.
 A `live` value is normally a string. An array means the same thing lives in one
 of several places depending on how the launcher was installed: the first that
 exists wins, and the first listed is used when none do.
+
+#### `jsonMembers`: a session inside a settings file
+
+Some launchers keep the session in the file that also holds the language, the window
+and the rest. Captured whole by `files`, that file would take every setting back in
+time at each switch. `jsonMembers` captures the members you name and nothing else:
+
+```json
+"jsonMembers": [
+  {
+    "live": "${APPDATA}/Acme/config.json",
+    "snapshot": "tokens.json",
+    "members": ["oauth:tokenCache", "oauth:tokenCacheV2"],
+    "snapshotMarker": true,
+    "clearOnSetup": true
+  },
+  {
+    "live": "${APPDATA}/Acme/config.json",
+    "snapshot": "last-account.json",
+    "members": ["lastAccountId"],
+    "clearOnSetup": true
+  }
+]
+```
+
+- `members` are names at the top level of the file. A name is taken whole: `a.b` and
+  `a:b` are each one member, not a path. To hold something deeper, name the member
+  that contains it.
+- A restore writes the captured members into the live file, removes the named ones the
+  account does not have, and leaves every other byte as it is. When the live file does
+  not exist, it is made of the captured members alone.
+- `clearOnSetup` removes the named members and keeps the file.
+- As a `snapshotMarker`, an item whose members are all `null`, `""`, `[]` or `{}` does not
+  count as a session. Put what proves the session in one item, and what only goes with it
+  in another, as above: the two may share a file.
+- `clearSnapshotWhenSourceMissing` applies when the file holds none of the members.
+- A live file that is not a JSON object in UTF-8 stops a capture, a switch or an add
+  before any part of the session changes.
+- A file is either in `files` or in `jsonMembers`, and a member of it in one item only.
 
 ### `close` and `launch`
 

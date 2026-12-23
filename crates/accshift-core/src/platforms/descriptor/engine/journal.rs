@@ -60,6 +60,7 @@ impl Place {
         };
         let mut place = match item {
             StateItem::File(file) => path(runtime.spec_path(&file.live)?),
+            StateItem::Members(item) => path(runtime.spec_path(&item.live)?),
             StateItem::Dir(dir) => path(runtime.spec_path(&dir.live)?),
             StateItem::Value(item) => Place::Value {
                 item: item.clone(),
@@ -248,6 +249,7 @@ impl DescriptorService {
         for item in StateItem::all(&runtime.profile.state) {
             let live = match item {
                 StateItem::File(file) => runtime.spec_path(&file.live)?,
+                StateItem::Members(item) => runtime.spec_path(&item.live)?,
                 StateItem::Dir(dir) => runtime.spec_path(&dir.live)?,
                 StateItem::Value(_) | StateItem::Credential(_) => continue,
             };

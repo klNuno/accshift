@@ -51,6 +51,7 @@ mod executable;
 mod fs_probe;
 mod identity;
 mod journal;
+mod members;
 mod operations;
 mod reads;
 mod restore;
@@ -423,11 +424,7 @@ fn session_names_itself(source: &IdentitySource) -> bool {
 fn add_clears_identity(profile: &OsProfile) -> bool {
     let source = &profile.identity.source;
     match source.session_file() {
-        Some(path) => profile
-            .state
-            .files
-            .iter()
-            .any(|item| item.clear_on_setup && item.live == *path),
+        Some(_) => profile.state.identity_items(source).any(|cleared| cleared),
         None => session_names_itself(source),
     }
 }
@@ -450,6 +447,9 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
         .flat_map(|template| template.placeholders())
         .collect();
     for item in &profile.state.files {
+        placeholders.extend(item.live.placeholders());
+    }
+    for item in &profile.state.json_members {
         placeholders.extend(item.live.placeholders());
     }
     for item in &profile.state.directories {

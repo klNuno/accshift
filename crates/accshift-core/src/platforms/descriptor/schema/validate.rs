@@ -295,14 +295,15 @@ impl OsProfile {
     pub(super) fn validate_state(&self, source: &str, field: &str) -> Result<(), DescriptorError> {
         // Left behind by a switch, the file would still name the account that
         // left, and the next capture would go under it.
-        if let Some(path) = self.identity.source.session_file() {
-            if !self.state.files.iter().any(|item| item.live == *path) {
-                return Err(DescriptorError::new(
-                    source,
-                    format!("{field}.identity.source.path"),
-                    "expected the `live` location of a `state.files` item: the id must follow the session",
-                ));
-            }
+        let id_source = &self.identity.source;
+        if id_source.session_file().is_some()
+            && self.state.identity_items(id_source).next().is_none()
+        {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.identity.source.path"),
+                "expected the `live` location of a `state.files` item, or of the `state.jsonMembers` item that has the key: the id must follow the session",
+            ));
         }
 
         for (index, item) in self.state.files.iter().enumerate() {
@@ -315,6 +316,50 @@ impl OsProfile {
                 false,
             )?;
             validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
+        }
+        for (index, item) in self.state.json_members.iter().enumerate() {
+            let at = format!("{field}.state.jsonMembers[{index}]");
+            validate_spec_in_file_roots(
+                source,
+                &format!("{at}.live"),
+                &item.live,
+                &self.roots,
+                false,
+            )?;
+            validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
+            if item.members.is_empty() || item.members.iter().any(String::is_empty) {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.members"),
+                    "expected the names of the members to keep, found none or an empty one",
+                ));
+            }
+            if self
+                .state
+                .files
+                .iter()
+                .any(|file| may_be_one_file(&file.live, &item.live))
+            {
+                return Err(DescriptorError::new(
+                    source,
+                    format!("{at}.live"),
+                    "expected a file no `state.files` item takes whole",
+                ));
+            }
+            // Two items may share a file, to give their members other flags.
+            let earlier = self.state.json_members[..index]
+                .iter()
+                .filter(|other| may_be_one_file(&other.live, &item.live))
+                .flat_map(|other| &other.members);
+            for (position, name) in item.members.iter().enumerate() {
+                if item.members[..position].contains(name) || earlier.clone().any(|n| n == name) {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{at}.members[{position}]"),
+                        format!("expected each member of a file once, found `{name}` twice"),
+                    ));
+                }
+            }
         }
         for (index, item) in self.state.directories.iter().enumerate() {
             let at = format!("{field}.state.directories[{index}]");
