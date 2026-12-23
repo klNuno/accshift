@@ -804,6 +804,7 @@
   "toast.renameAccountFailed": "Renommage échoué : {error}",
   "toast.copyFailed": "Impossible de copier dans le presse-papiers",
   "toast.refreshFailed": "Le rafraîchissement a échoué. Consulte les logs de l'application pour les détails.",
+  "toast.changesNotSaved": "Tes derniers changements ne sont pas encore enregistrés. {error}",
   "dialog.deleteFolderTitle": "Supprimer « {name} » ?",
   "dialog.deleteFolderMessage": "Les sous-dossiers sont supprimés aussi. Les comptes qu'ils contiennent remontent d'un niveau, ils ne sont pas supprimés.",
   "personas.switchConfirmTitle": "Basculer de persona",

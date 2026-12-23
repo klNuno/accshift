@@ -804,6 +804,7 @@
   "toast.renameAccountFailed": "Rename failed: {error}",
   "toast.copyFailed": "Couldn't copy to the clipboard",
   "toast.refreshFailed": "Refresh failed. Check the app logs for details.",
+  "toast.changesNotSaved": "Your latest changes aren't saved yet. {error}",
   "dialog.deleteFolderTitle": "Delete \"{name}\"?",
   "dialog.deleteFolderMessage": "Subfolders are deleted too. Accounts inside are moved back up, not removed.",
   "personas.switchConfirmTitle": "Switch persona",

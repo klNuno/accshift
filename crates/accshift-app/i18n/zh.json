@@ -804,6 +804,7 @@
   "toast.renameAccountFailed": "重命名失败：{error}",
   "toast.copyFailed": "无法复制到剪贴板",
   "toast.refreshFailed": "刷新失败。详情见应用日志。",
+  "toast.changesNotSaved": "你的最新更改尚未保存。{error}",
   "dialog.deleteFolderTitle": "删除「{name}」？",
   "dialog.deleteFolderMessage": "子文件夹会一并删除。里面的账号会移回上一级，不会被删除。",
   "personas.switchConfirmTitle": "切换身份",

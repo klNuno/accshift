@@ -1,46 +1,85 @@
-//! Store writes: the debounced saves through the job pool each frame, and
-//! the blocking flush on close.
+//! Store writes: the debounced saves through the job pool each frame, the
+//! toast that says they keep failing, and the blocking flush on close.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::error::BackendError;
+use accshift_app::i18n::translate;
 use accshift_app::jobs::Poll;
+use accshift_app::real::{CLOSE_LOCK_TIMEOUT, LOCK_TIMEOUT};
+use accshift_app::storage::{persist, StoreId};
+use accshift_app::text::Text;
 use egui::Context;
 
 use super::AppModel;
 
+/// The failed writes in a row before the user is told. The fourth comes
+/// about 22 s after an edit a running switch holds back, past the slowest
+/// launcher shutdown, and 14 s after one the disk refuses.
+const FAILURES_BEFORE_TOAST: u32 = 4;
+
 impl AppModel {
-    /// The app state flushed on close, after the UI scale's own teardown:
-    /// the pending UI scale, the settings panel's debounced save, the saves
-    /// in flight, then every store write still queued, blocking. The first
-    /// error wins.
+    /// The app state written while the window stays up (an update install,
+    /// a restart): the pending UI scale, the settings panel's debounced
+    /// save, the saves in flight, then every store write still queued,
+    /// blocking. The error names each store that could not be written; it
+    /// stays owed to disk.
     pub fn flush_app_state(&mut self) -> Result<(), String> {
+        self.flush_stores(LOCK_TIMEOUT)
+    }
+
+    /// [`Self::flush_app_state`] for a window already hidden: a switch still
+    /// running gets the time to end, since nothing writes the edits after
+    /// this.
+    pub fn flush_on_close(&mut self) -> Result<(), String> {
+        self.flush_stores(CLOSE_LOCK_TIMEOUT)
+    }
+
+    /// `lock_wait`: how long the queued writes wait for a running operation,
+    /// all together.
+    pub(super) fn flush_stores(&mut self, lock_wait: Duration) -> Result<(), String> {
         self.flush_ui_scale();
         self.flush_settings(Instant::now());
         self.settle_backup_on_close();
         let Some(b) = self.booted.as_mut() else {
             return Ok(());
         };
-        let mut first_error = None;
+        // One that fails is queued again, for the writes below.
         for (id, pending) in self.saves.drain(..) {
             let result = pending
                 .wait()
                 .unwrap_or_else(|| Err(BackendError::new("job panicked")));
-            if let Err(e) = &result {
-                first_error.get_or_insert_with(|| e.message.clone());
-            }
             b.stores.finish_save(id, &result);
         }
-        for save in b.stores.take_all_saves() {
-            let result = self
-                .backend
-                .save_client_storage_store(save.store_id, &save.value);
-            if let Err(e) = &result {
-                first_error.get_or_insert_with(|| e.message.clone());
+        let saves = b.stores.take_all_saves();
+        if saves.is_empty() {
+            return Ok(());
+        }
+        // Taken once for every write, which nest in it on this thread:
+        // each would otherwise wait for the running operation in turn.
+        let lock = self
+            .real_backend
+            .as_ref()
+            .map(|real| accshift_core::lock::acquire_exclusive(&**real.context(), lock_wait))
+            .transpose()
+            .map_err(|error| BackendError::new(error.to_string()));
+        let mut failures = Vec::new();
+        for save in saves {
+            let result = match &lock {
+                Ok(_) => persist(&*self.backend, &save),
+                Err(error) => Err(error.clone()),
+            };
+            if let Err(error) = &result {
+                failures.push(format!("{}: {error}", save.store_id));
             }
             b.stores.finish_save(save.store_id, &result);
         }
-        first_error.map_or(Ok(()), Err)
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
     }
 
     /// Writes the UI scale a shortcut changed and the debounce has not saved
@@ -70,6 +109,10 @@ impl AppModel {
         let Some(b) = self.booted.as_mut() else {
             return;
         };
+        // Written on the first frame the lock screen is gone.
+        if !b.secure.is_pin_locked() {
+            b.stores.storage_mut().resume_locked_saves();
+        }
         let now = Instant::now();
         let next = [b.stores.next_save_due(), panel_deadline]
             .into_iter()
@@ -93,6 +136,7 @@ impl AppModel {
             self.saves.push((store_id, pending));
         }
         let mut reported = false;
+        let mut failed: Vec<(StoreId, BackendError)> = Vec::new();
         self.saves.retain_mut(|(id, pending)| {
             let result = match pending.poll() {
                 Poll::Waiting => return true,
@@ -102,6 +146,14 @@ impl AppModel {
             };
             if let Err(error) = &result {
                 self.backup.save_failed(error);
+                // The backend holds a lock this window may not show yet.
+                if error.is_pin_locked() {
+                    b.secure.handle_backend_locked();
+                }
+                // Once for a write that keeps failing the same way.
+                if b.stores.storage().save_error(id) != Some(error) {
+                    failed.push((*id, error.clone()));
+                }
             }
             b.stores.finish_save(id, &result);
             reported = true;
@@ -114,5 +166,54 @@ impl AppModel {
         if reported {
             ctx.request_repaint();
         }
+        for (store_id, error) in failed {
+            self.log_failed_save(store_id, error);
+        }
+        self.sync_unsaved_toast();
+    }
+
+    fn log_failed_save(&self, store_id: StoreId, error: BackendError) {
+        let details =
+            serde_json::json!({ "storeId": store_id, "error": error.message }).to_string();
+        drop(self.jobs.run(move |backend| {
+            backend.log_app_event(
+                "error",
+                "frontend.storage",
+                "Failed to save client storage store",
+                Some(&details),
+            )
+        }));
+    }
+
+    /// The one toast up while writes keep failing: why, until they land. A
+    /// dismissed one comes back only for another reason.
+    fn sync_unsaved_toast(&mut self) {
+        let Some(b) = self.booted.as_ref() else {
+            return;
+        };
+        let text = b
+            .stores
+            .storage()
+            .failing_save()
+            .filter(|(failures, _)| *failures >= FAILURES_BEFORE_TOAST)
+            .map(|(_, error)| {
+                let why = if error.is_lock_contended() {
+                    translate(b.locale, "platform.setupBusy")
+                } else {
+                    error.message.clone()
+                };
+                Text::with("toast.changesNotSaved", [("error", why)])
+            });
+        if self.unsaved_toast == text {
+            return;
+        }
+        if let Some(old) = self.unsaved_toast.take() {
+            self.toasts.remove_text(&old);
+        }
+        if let Some(text) = &text {
+            let toast = Toast::new(text.clone(), ToastKind::Error);
+            self.toasts.push_sticky(toast, Instant::now());
+        }
+        self.unsaved_toast = text;
     }
 }
