@@ -747,3 +747,65 @@ fn an_id_read_from_a_file_travels_with_the_session() {
         );
     }
 }
+
+fn with_package(mutate: impl Fn(&mut serde_json::Value)) -> Result<Descriptor, DescriptorError> {
+    with_windows(|v| {
+        let profile = &mut v["os"]["windows"];
+        profile["executable"] = serde_json::json!({
+            "fileName": "Chat.exe",
+            "candidates": [{
+                "kind": "package",
+                "family": "Demo.Chat_0123456789abc",
+                "applicationId": "Chat",
+                "binary": "app/Chat.exe",
+            }],
+        });
+        mutate(profile);
+    })
+}
+
+#[test]
+fn a_package_names_its_family_its_application_and_a_binary_inside_it() {
+    with_package(|_| {}).unwrap();
+    for (field, value) in [
+        ("family", "Demo.Chat"),
+        ("family", "Demo Chat_0123456789abc"),
+        ("family", "Demo.Chat_1.0.0.0_x64__0123456789abc"),
+        ("applicationId", ""),
+        ("applicationId", "Chat\\..\\Other"),
+        ("binary", "../Chat.exe"),
+        ("binary", "C:/Chat.exe"),
+        ("binary", "app/Other.exe"),
+    ] {
+        let err = with_package(|p| p["executable"]["candidates"][0][field] = value.into());
+        assert_eq!(
+            err.unwrap_err().field,
+            format!("os.windows.executable.candidates[0].{field}"),
+            "{value}"
+        );
+    }
+    let err = with_package(|p| p["executable"]["candidates"][0]["famly"] = "x".into()).unwrap_err();
+    assert!(err.problem.contains("unknown field `famly`"), "{err}");
+}
+
+#[test]
+fn a_packaged_app_takes_no_arguments() {
+    let err = with_package(|p| p["launch"] = serde_json::json!({ "args": ["--x"] })).unwrap_err();
+    assert_eq!(err.field, "os.windows.launch.args");
+}
+
+#[test]
+fn closing_inside_the_install_folder_needs_a_launcher_to_look_for() {
+    let err = with_windows(|v| {
+        let profile = &mut v["os"]["windows"];
+        profile["close"] = serde_json::json!({
+            "processes": ["Demo.exe"], "insideInstallDir": true,
+        });
+        profile["detect"] = serde_json::json!({ "pathExists": ["${LOCALAPPDATA}/Demo"] });
+        let profile = profile.as_object_mut().unwrap();
+        profile.remove("executable");
+        profile.remove("launch");
+    })
+    .unwrap_err();
+    assert_eq!(err.field, "os.windows.executable");
+}

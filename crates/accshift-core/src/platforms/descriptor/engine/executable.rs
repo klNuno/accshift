@@ -2,6 +2,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::platforms::descriptor::packages;
+use crate::platforms::descriptor::schema::{Launch, PackageCandidate};
 
 impl DescriptorService {
     /// Finds the launcher binary: the user's override first, then the places
@@ -31,7 +33,14 @@ impl DescriptorService {
 
         let by_hand = Some(override_path)
             .filter(|path| !path.is_empty())
-            .and_then(|path| locate_binary(Path::new(path), executable));
+            .and_then(|path| match package_of(executable, Path::new(path)) {
+                // An update moves a package: the path stands for the package,
+                // not for the version it was in that day.
+                Some(package) => {
+                    package_places(package).find_map(|place| locate_binary(&place, executable))
+                }
+                None => locate_binary(Path::new(path), executable),
+            });
         let resolver = self.base_resolver();
         // `${SystemDrive}` is a legitimate anchor, which also reaches
         // `Windows\System32`: a shared descriptor must not turn a switch into a
@@ -68,7 +77,8 @@ impl DescriptorService {
     /// never the older one's, which a migration may leave behind.
     ///
     /// The registry is read once. A generation installed while the app runs is
-    /// found where the descriptor's own paths say.
+    /// found where the descriptor's own paths say. A package moves with each
+    /// update: Windows is asked for it every time.
     pub(super) fn has_successor(&self, next: &OsProfile) -> bool {
         #[cfg(test)]
         if let Some(hook) = self.probes.at_look.lock().unwrap().as_ref() {
@@ -77,9 +87,13 @@ impl DescriptorService {
         }
         next.executable.as_ref().is_some_and(|executable| {
             self.successor_places
-                .get_or_init(|| candidate_places(executable, &self.base_resolver()).collect())
+                .get_or_init(|| fixed_places(executable, &self.base_resolver()).collect())
                 .iter()
                 .any(|place| locate_binary(place, executable).is_some())
+                || executable
+                    .packages()
+                    .flat_map(package_places)
+                    .any(|place| locate_binary(&place, executable).is_some())
         })
     }
 
@@ -110,13 +124,7 @@ impl DescriptorService {
         };
         let by_hand = config_bridge::path_override(app, &self.descriptor.id);
         let executable = self.locate_executable_of(profile, &by_hand)?;
-        let mut command = Command::new(&executable);
-        if launch.working_directory_is_install_dir {
-            if let Some(install_dir) = executable.parent() {
-                command.current_dir(install_dir);
-            }
-        }
-        command.args(launch.args_for(&executable));
+        let mut command = launch_command(profile, launch, &executable);
         crate::os::start_launcher(&mut command).map_err(|e| {
             format!(
                 "Could not launch {} {}: {e}",
@@ -132,18 +140,56 @@ impl DescriptorService {
             .unwrap_or_default()
     }
 
-    pub(super) fn is_running(&self) -> bool {
+    pub(super) fn is_running(&self, app: &dyn AppContext) -> bool {
         let names = self.process_names();
-        !names.is_empty() && self.any_running(&names)
+        let folders = self.launcher_folders(app);
+        !names.is_empty() && self.any_running(&names, folders.as_ref())
     }
 
-    fn any_running(&self, names: &[String]) -> bool {
+    /// Where the launcher's processes run from, `None` when their names are
+    /// enough to tell them.
+    pub(super) fn launcher_folders(&self, app: &dyn AppContext) -> Option<LauncherFolders> {
+        let profile = self.profile().ok()?;
+        let executable = profile
+            .executable
+            .as_ref()
+            .filter(|_| profile.close.inside_install_dir)?;
+        let resolver = self.base_resolver();
+        // Each place it is found at: any of them may be the one that runs.
+        let binaries = fixed_places(executable, &resolver)
+            .filter_map(|place| locate_binary(&place, executable))
+            .filter(|found| !in_windows_directory(&resolver, found))
+            .chain(self.resolve_executable(app))
+            .filter(|binary| package_of(executable, binary).is_none());
+        let mut folders: Vec<PathBuf> = binaries
+            .filter_map(|binary| binary.parent().map(PathBuf::from))
+            .chain(executable.packages().flat_map(packages::folders))
+            // Everything is inside a drive.
+            .filter(|folder| folder.parent().is_some())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        Some(LauncherFolders {
+            real: folders
+                .iter()
+                .filter_map(|folder| fs::canonicalize(folder).ok())
+                .collect(),
+            folders,
+            packages: executable.packages().cloned().collect(),
+        })
+    }
+
+    fn any_running(&self, names: &[String], folders: Option<&LauncherFolders>) -> bool {
         #[cfg(test)]
         if let Some(open) = self.probes.open.lock().unwrap().as_ref() {
             return names.contains(open);
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        crate::os::own_process_running(&refs)
+        let picks = folders.map(|folders| |exe: &Path| folders.hold(exe));
+        crate::os::own_process_running(
+            &refs,
+            picks.as_ref().map(|picks| picks as &dyn Fn(&Path) -> _),
+        )
     }
 
     /// Closes the launcher and waits for it to actually exit, so nothing races
@@ -152,17 +198,24 @@ impl DescriptorService {
     /// `Err` when it is still there: it would go on with the session it holds
     /// in memory and may write it over whatever comes next. `closed` is set
     /// when the caller has to start the launcher again if it goes no further.
-    pub(super) fn quit_and_wait(&self, closed: &mut bool) -> Result<(), String> {
+    pub(super) fn quit_and_wait(
+        &self,
+        app: &dyn AppContext,
+        closed: &mut bool,
+    ) -> Result<(), String> {
         let close = &self.profile()?.close;
         let Some(launcher) = close.processes.first() else {
             return Ok(());
         };
+        let folders = self.launcher_folders(app);
         // The launcher itself comes first in the list.
-        let was_open = self.any_running(std::slice::from_ref(launcher));
+        let was_open = self.any_running(std::slice::from_ref(launcher), folders.as_ref());
+        let picks = folders.map(|folders| move |exe: &Path| folders.hold(exe));
         let refs: Vec<&str> = close.processes.iter().map(String::as_str).collect();
         #[allow(unused_mut)]
         let mut stuck = crate::os::quit_processes_and_wait(
             &refs,
+            picks.as_ref().map(|picks| picks as &dyn Fn(&Path) -> _),
             close.timeout_ms,
             Duration::from_millis(close.settle_ms),
         );
@@ -185,34 +238,116 @@ impl DescriptorService {
     }
 }
 
+/// The folders the launcher's processes run from.
+pub(super) struct LauncherFolders {
+    pub(super) folders: Vec<PathBuf>,
+    /// The same ones, past any link.
+    real: Vec<PathBuf>,
+    packages: Vec<PackageCandidate>,
+}
+
+impl LauncherFolders {
+    /// Whether the program `exe` is the launcher's. Nobody can say when the
+    /// launcher itself is not found.
+    fn hold(&self, exe: &Path) -> Option<bool> {
+        let under = |exe: &Path, folders: &[PathBuf]| {
+            folders.iter().any(|folder| path_starts_with(exe, folder))
+        };
+        // An update may have left a package running from its former folder.
+        let ours = self.packages.iter().any(|package| package.names(exe))
+            || under(exe, &self.folders)
+            || fs::canonicalize(exe).is_ok_and(|exe| under(&exe, &self.real));
+        if ours {
+            return Some(true);
+        }
+        (!self.folders.is_empty()).then_some(false)
+    }
+}
+
+/// What starts the binary that was found. An app from a package goes through
+/// Windows, or it would run without its package.
+pub(super) fn launch_command(profile: &OsProfile, launch: &Launch, binary: &Path) -> Command {
+    let package = profile
+        .executable
+        .as_ref()
+        .and_then(|executable| package_of(executable, binary));
+    if let Some(package) = package {
+        return crate::os::package_command(&package.app_user_model_id());
+    }
+    let mut command = Command::new(binary);
+    if launch.working_directory_is_install_dir {
+        if let Some(install_dir) = binary.parent() {
+            command.current_dir(install_dir);
+        }
+    }
+    command.args(launch.args_for(binary));
+    command
+}
+
+/// The package `path` is in, among those the descriptor names.
+pub(super) fn package_of<'a>(
+    executable: &'a Executable,
+    path: &Path,
+) -> Option<&'a PackageCandidate> {
+    executable.packages().find(|package| {
+        package.names(path)
+            || packages::folders(package)
+                .iter()
+                .any(|folder| path_starts_with(path, folder))
+    })
+}
+
+/// Where the binary of a package is, for each of its installed versions.
+fn package_places(package: &PackageCandidate) -> impl Iterator<Item = PathBuf> + use<> {
+    let binary: PathBuf = package.binary.split(['/', '\\']).collect();
+    packages::folders(package)
+        .into_iter()
+        .map(move |folder| folder.join(&binary))
+}
+
 /// Where the candidates point on this machine, in their order: the binary or a
 /// folder around it, there or not. One that names nothing here is left out.
 fn candidate_places<'a>(
     executable: &'a Executable,
     resolver: &'a PathResolver,
 ) -> impl Iterator<Item = PathBuf> + 'a {
-    let installed = |raw: String| PathBuf::from(raw.trim().trim_end_matches(['\\', '/']));
     executable
         .candidates
         .iter()
-        .flat_map(move |candidate| match candidate {
-            // A candidate naming a variable this machine does not have is not
-            // an error, it is a candidate that does not apply.
-            ExecutableCandidate::Path { template } => {
-                resolver.resolve(template).into_iter().collect()
-            }
-            ExecutableCandidate::Registry { root, key, value } => reg::read(*root, key, value)
-                .map(installed)
-                .into_iter()
-                .collect(),
-            ExecutableCandidate::UninstallEntry {
-                display_name,
-                value,
-            } => reg::uninstall_entries(display_name, value)
-                .into_iter()
-                .map(installed)
-                .collect::<Vec<_>>(),
-        })
+        .flat_map(|candidate| places_of(candidate, resolver))
+}
+
+/// [`candidate_places`] without the packages, which an update moves.
+fn fixed_places<'a>(
+    executable: &'a Executable,
+    resolver: &'a PathResolver,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    executable
+        .candidates
+        .iter()
+        .filter(|candidate| !matches!(candidate, ExecutableCandidate::Package(_)))
+        .flat_map(|candidate| places_of(candidate, resolver))
+}
+
+fn places_of(candidate: &ExecutableCandidate, resolver: &PathResolver) -> Vec<PathBuf> {
+    let installed = |raw: String| PathBuf::from(raw.trim().trim_end_matches(['\\', '/']));
+    match candidate {
+        // A candidate naming a variable this machine does not have is not
+        // an error, it is a candidate that does not apply.
+        ExecutableCandidate::Path { template } => resolver.resolve(template).into_iter().collect(),
+        ExecutableCandidate::Registry { root, key, value } => reg::read(*root, key, value)
+            .map(installed)
+            .into_iter()
+            .collect(),
+        ExecutableCandidate::UninstallEntry {
+            display_name,
+            value,
+        } => reg::uninstall_entries(display_name, value)
+            .into_iter()
+            .map(installed)
+            .collect(),
+        ExecutableCandidate::Package(package) => package_places(package).collect(),
+    }
 }
 
 /// Whether two paths, both there, lead to one file.

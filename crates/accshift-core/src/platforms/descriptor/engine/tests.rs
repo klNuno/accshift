@@ -11,6 +11,8 @@ mod epic;
 mod file_identity;
 mod interrupted;
 mod journal_writes;
+#[cfg(windows)]
+mod packaged;
 mod previous;
 mod used_after_a_cut;
 

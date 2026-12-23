@@ -128,7 +128,7 @@ impl DescriptorService {
         if close_first {
             // This client holds its session in memory and writes it out as it
             // exits, so capturing it while it runs would store nothing.
-            self.quit_and_wait(closed)?;
+            self.quit_and_wait(app, closed)?;
         }
         self.settle_before(app, closed)?;
 
@@ -146,7 +146,7 @@ impl DescriptorService {
         }
 
         if !close_first {
-            self.quit_and_wait(closed)?;
+            self.quit_and_wait(app, closed)?;
         }
 
         let runtime = self.runtime(app)?;
@@ -243,10 +243,10 @@ impl DescriptorService {
         start: &Generation<'_>,
         closed: &mut bool,
     ) -> Result<BeginOutcome, String> {
-        let was_running = self.is_running();
+        let was_running = self.is_running(app);
         let close_first = self.closes_before_capture();
         if close_first {
-            self.quit_and_wait(closed)?;
+            self.quit_and_wait(app, closed)?;
         }
         self.settle_before(app, closed)?;
 
@@ -289,7 +289,7 @@ impl DescriptorService {
         self.capture_current_account(app)?;
 
         if !close_first {
-            self.quit_and_wait(closed)?;
+            self.quit_and_wait(app, closed)?;
         }
         self.still_on(start)?;
 
@@ -474,7 +474,7 @@ impl DescriptorService {
                         .all(|condition| self.condition_holds(&runtime, condition, input)));
 
         if !triggered {
-            let status = if self.is_running() {
+            let status = if self.is_running(app) {
                 "waiting_for_login"
             } else {
                 "waiting_for_client"
@@ -486,7 +486,7 @@ impl DescriptorService {
         // launcher may still hold the session in memory, so it is closed
         // and the conditions re-checked before anything is captured.
         let source = format!("{}.get_setup_status", self.descriptor.id);
-        let still_open = match self.quit_and_wait(&mut false) {
+        let still_open = match self.quit_and_wait(app, &mut false) {
             Ok(()) => None,
             Err(error) if launcher_still_running(&error).is_some() => Some(error),
             Err(error) => return Err(error),

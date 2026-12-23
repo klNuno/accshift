@@ -41,8 +41,25 @@ impl DescriptorService {
             ),
         }
 
+        let only = self.launcher_folders(app).map_or(String::new(), |places| {
+            let folders: Vec<_> = places
+                .folders
+                .iter()
+                .map(|folder| folder.display().to_string())
+                .collect();
+            if folders.is_empty() {
+                "only from the launcher's folder, not found here".to_string()
+            } else {
+                format!("only from {}", folders.join(", "))
+            }
+        });
         for name in &runtime.profile.close.processes {
-            plan.simple_step(PlanAction::Close, PlanTargetKind::Process, name, "");
+            plan.simple_step(
+                PlanAction::Close,
+                PlanTargetKind::Process,
+                name,
+                only.as_str(),
+            );
         }
 
         self.plan_restore(&runtime, &mut plan, &cache_dir);
@@ -54,7 +71,14 @@ impl DescriptorService {
                     .launch
                     .as_ref()
                     .map_or(&[][..], |launch| launch.args_for(&exe));
-                let note = if args.is_empty() {
+                let package = runtime
+                    .profile
+                    .executable
+                    .as_ref()
+                    .and_then(|executable| executable::package_of(executable, &exe));
+                let note = if let Some(package) = package {
+                    format!("as {}", package.app_user_model_id())
+                } else if args.is_empty() {
                     String::new()
                 } else {
                     format!("with arguments: {}", args.join(" "))

@@ -274,6 +274,15 @@ impl Executable {
             filter => filter,
         }
     }
+
+    pub fn packages(&self) -> impl Iterator<Item = &PackageCandidate> {
+        self.candidates
+            .iter()
+            .filter_map(|candidate| match candidate {
+                ExecutableCandidate::Package(package) => Some(package),
+                _ => None,
+            })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -302,6 +311,43 @@ pub enum ExecutableCandidate {
         #[serde(default = "default_install_location")]
         value: String,
     },
+    /// An app installed as a package (MSIX), from the Microsoft Store for one.
+    Package(PackageCandidate),
+}
+
+/// One application of a package. The package's folder carries its version, so
+/// Windows is asked for it each time.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageCandidate {
+    /// The package family name, `<name>_<publisher id>`.
+    pub family: String,
+    /// The application inside the package, as its manifest names it.
+    pub application_id: String,
+    /// The binary, from the package's folder.
+    pub binary: String,
+}
+
+impl PackageCandidate {
+    /// The name Windows starts the application under.
+    pub fn app_user_model_id(&self) -> String {
+        format!("{}!{}", self.family, self.application_id)
+    }
+
+    /// Whether `path` goes through a folder of this package, in any version:
+    /// `<name>_<version>_<architecture>_<resource>_<publisher id>`.
+    pub fn names(&self, path: &std::path::Path) -> bool {
+        let Some((name, publisher)) = self.family.split_once('_') else {
+            return false;
+        };
+        path.components().any(|part| {
+            let part = part.as_os_str().to_string_lossy();
+            let parts: Vec<&str> = part.split('_').collect();
+            parts.len() == 5
+                && parts[0].eq_ignore_ascii_case(name)
+                && parts[4].eq_ignore_ascii_case(publisher)
+        })
+    }
 }
 
 fn default_install_location() -> String {
@@ -659,6 +705,10 @@ pub struct Close {
     /// on exit are captured empty otherwise.
     #[serde(default)]
     pub before_capture: bool,
+    /// Only the processes that run from the launcher's install folder, or from
+    /// its package, are the launcher's. For a name other programs have too.
+    #[serde(default)]
+    pub inside_install_dir: bool,
 }
 
 impl Default for Close {
@@ -668,6 +718,7 @@ impl Default for Close {
             timeout_ms: default_quit_timeout_ms(),
             settle_ms: default_settle_ms(),
             before_capture: false,
+            inside_install_dir: false,
         }
     }
 }

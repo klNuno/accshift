@@ -650,7 +650,14 @@ impl PlatformService for DescriptorService {
 
     fn get_path(&self, app: AppCtx) -> Result<String, PlatformError> {
         let override_path = config_bridge::path_override(&app, &self.descriptor.id);
-        if !override_path.is_empty() {
+        // The path of a package is the one of today, whatever version was
+        // chosen by hand.
+        let packaged = self.profile().is_ok_and(|profile| {
+            profile.executable.as_ref().is_some_and(|executable| {
+                executable::package_of(executable, Path::new(&override_path)).is_some()
+            })
+        });
+        if !override_path.is_empty() && !packaged {
             return Ok(override_path);
         }
         self.resolve_executable(&app)

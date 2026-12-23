@@ -377,7 +377,7 @@ impl DescriptorService {
         if !self.journal_path(app)?.exists() {
             return Ok(());
         }
-        self.quit_and_wait(closed)?;
+        self.quit_and_wait(app, closed)?;
         self.undo_interrupted_restore(app)
     }
 
@@ -532,7 +532,7 @@ impl DescriptorService {
         }
         let swap_only = |journal: RestoreJournal| !journal.done && journal.places.is_empty();
         if !self.journal_path(app)?.exists()
-            || self.is_running() && !self.read_journal(app)?.is_some_and(swap_only)
+            || self.is_running(app) && !self.read_journal(app)?.is_some_and(swap_only)
         {
             return Ok(());
         }

@@ -342,19 +342,26 @@ pub fn kill_processes(process_names: &[&str]) {
     }
 }
 
+/// Tells the launcher from another program with the same process name, by the
+/// path of its executable. `None` when nobody can say: it then counts as the
+/// launcher, and is never killed. Without a pick, the name is enough.
+pub type Picks<'a> = Option<&'a dyn Fn(&Path) -> Option<bool>>;
+
 /// Whether any of `process_names` runs in the current user's own session.
-pub fn own_process_running(process_names: &[&str]) -> bool {
+pub fn own_process_running(process_names: &[&str], picks: Picks<'_>) -> bool {
     let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
-    !own_live_matches(&matchers).is_empty()
+    !own_live_matches(&matchers, picks).is_empty()
 }
 
 /// Shut a client down before touching its files: kill every process in
 /// `process_names`, wait up to `timeout_ms` for them to actually exit, then
 /// sleep `settle` so exit-time flushes (config files, leveldb, ...) land on
 /// disk. Returns the names of what is still alive. No-op when none of the
-/// processes is running. Only the current user's own session counts.
+/// processes is running. Only the current user's own session counts, and what
+/// `picks` rules out is left alone.
 pub fn quit_processes_and_wait(
     process_names: &[&str],
+    picks: Picks<'_>,
     timeout_ms: u32,
     settle: Duration,
 ) -> Vec<String> {
@@ -364,19 +371,21 @@ pub fn quit_processes_and_wait(
     // Scanned again after each round: a helper may start another one while
     // the client goes down.
     let timed_out = loop {
-        let watched: Vec<Pid> = with_refreshed_system(|system| {
-            system
+        let (watched, doubtful) = scan(picks, |system| {
+            let (ours, doubtful): (Vec<_>, Vec<_>) = system
                 .processes()
                 .values()
-                .filter(|p| is_own_match(system, p, &matchers))
-                .map(|p| {
-                    kill_live_process(p);
-                    p.pid()
-                })
-                .collect()
+                .filter(|p| is_own_match(system, p, &matchers, picks))
+                .partition(|p| picked(p, picks) == Some(true));
+            for process in &ours {
+                kill_live_process(process);
+            }
+            let watched: Vec<Pid> = ours.iter().map(|p| p.pid()).collect();
+            (watched, !doubtful.is_empty())
         });
         if watched.is_empty() {
-            break false;
+            // No wait ends what nothing here may kill.
+            break doubtful;
         }
         closed_any = true;
         while pids_alive(&watched) && Instant::now() < deadline {
@@ -390,24 +399,53 @@ pub fn quit_processes_and_wait(
         std::thread::sleep(settle);
     }
     if timed_out {
-        own_live_matches(&matchers)
+        own_live_matches(&matchers, picks)
     } else {
         Vec::new()
     }
 }
 
-fn is_own_match(system: &System, process: &sysinfo::Process, matchers: &[NameMatcher]) -> bool {
-    is_live(process) && matchers.iter().any(|m| m.matches(process)) && is_own(system, process)
+fn is_own_match(
+    system: &System,
+    process: &sysinfo::Process,
+    matchers: &[NameMatcher],
+    picks: Picks<'_>,
+) -> bool {
+    is_live(process)
+        && matchers.iter().any(|m| m.matches(process))
+        && is_own(system, process)
+        && picked(process, picks) != Some(false)
+}
+
+/// See [`Picks`]. Windows may not say what a process runs.
+fn picked(process: &sysinfo::Process, picks: Picks<'_>) -> Option<bool> {
+    let Some(picks) = picks else {
+        return Some(true);
+    };
+    process
+        .exe()
+        .filter(|exe| !exe.as_os_str().is_empty())
+        .and_then(picks)
+}
+
+/// A look at every process, with their executables when `picks` asks for them:
+/// the shared system does not read those.
+fn scan<R>(picks: Picks<'_>, f: impl FnOnce(&System) -> R) -> R {
+    if picks.is_some() {
+        f(&system_with_owners())
+    } else {
+        with_refreshed_system(f)
+    }
 }
 
 /// The entry of `matchers` behind every live process of this session: the name
 /// as the caller wrote it, which the system may cut short.
-fn own_live_matches(matchers: &[NameMatcher]) -> Vec<String> {
-    with_refreshed_system(|system| {
+fn own_live_matches(matchers: &[NameMatcher], picks: Picks<'_>) -> Vec<String> {
+    scan(picks, |system| {
         system
             .processes()
             .values()
-            .filter(|p| is_own_match(system, p, matchers))
+            .filter(|p| is_own_match(system, p, matchers, picks))
             .filter_map(|p| matchers.iter().find(|m| m.matches(p)))
             .map(|m| m.target.to_string())
             .collect()
@@ -590,11 +628,69 @@ mod tests {
             .spawn()
             .unwrap();
 
-        let stuck = quit_processes_and_wait(&[&name], 8_000, Duration::ZERO);
+        let stuck = quit_processes_and_wait(&[&name], None, 8_000, Duration::ZERO);
         assert!(stuck.is_empty(), "{stuck:?}");
         assert!(!child.wait().unwrap().success());
-        assert!(quit_processes_and_wait(&[&name], 8_000, Duration::ZERO).is_empty());
+        assert!(quit_processes_and_wait(&[&name], None, 8_000, Duration::ZERO).is_empty());
         let _ = std::fs::remove_file(&exe);
+    }
+
+    // A command-line tool may share its process name with the launcher:
+    // `claude.exe` is one, in any case.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_of_the_same_name_elsewhere_is_left_alone() {
+        use super::{own_process_running, quit_processes_and_wait};
+        use std::os::windows::process::CommandExt;
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let name = format!("accshift-twin-{}.exe", std::process::id());
+        let root = std::env::temp_dir().join(format!("accshift-twins-{}", std::process::id()));
+        let ping = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32\\PING.EXE");
+        let start = |folder: &str| {
+            let exe = root.join(folder).join(&name);
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::copy(&ping, &exe).unwrap();
+            std::process::Command::new(&exe)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap()
+        };
+        let mut launcher = start("app");
+        let mut helper = start("app\\resources");
+        let mut tool = start("bin");
+
+        let app = root.join("app");
+        let inside = |exe: &Path| Some(exe.starts_with(&app));
+        let names = [name.to_uppercase()];
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert!(own_process_running(&names, Some(&inside)));
+        let stuck = quit_processes_and_wait(&names, Some(&inside), 8_000, Duration::ZERO);
+        let tool_lives = tool.try_wait().unwrap().is_none();
+        let launcher_gone = !own_process_running(&names, Some(&inside));
+
+        // One nobody can place is reported, and neither killed nor waited for.
+        let unsure = |_: &Path| None;
+        let asked = Instant::now();
+        let doubtful = quit_processes_and_wait(&names, Some(&unsure), 8_000, Duration::ZERO);
+        let waited = asked.elapsed();
+        let tool_still_lives = tool.try_wait().unwrap().is_none();
+
+        for child in [&mut launcher, &mut helper, &mut tool] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(stuck.is_empty(), "{stuck:?}");
+        assert!(launcher_gone);
+        assert!(tool_lives, "the tool was killed with the launcher");
+        assert_eq!(doubtful, names);
+        assert!(tool_still_lives);
+        assert!(waited < Duration::from_secs(4), "{waited:?}");
     }
 
     // Regression: the kernel cuts a name at 15 bytes, and the caller compares
@@ -617,7 +713,7 @@ mod tests {
             .spawn()
             .unwrap();
         let matchers = [super::NameMatcher::new(&name)];
-        assert!(super::own_live_matches(&matchers).is_empty());
+        assert!(super::own_live_matches(&matchers, None).is_empty());
 
         let mut stdin = child.stdin.take().unwrap();
         std::io::Write::write_all(&mut stdin, b"\n").unwrap();
@@ -627,7 +723,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the script never ran it");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let found = super::own_live_matches(&matchers);
+        let found = super::own_live_matches(&matchers, None);
         child.kill().unwrap();
         child.wait().unwrap();
         std::fs::remove_file(&exe).unwrap();
@@ -644,7 +740,7 @@ mod tests {
             // Run by a service: every session counts.
             return;
         }
-        let found = super::own_live_matches(&[super::NameMatcher::new("services.exe")]);
+        let found = super::own_live_matches(&[super::NameMatcher::new("services.exe")], None);
         assert!(found.is_empty(), "{found:?}");
         assert!(super::is_process_running("services.exe"));
     }

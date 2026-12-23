@@ -110,9 +110,37 @@ exception):
 | `path`           | `template`                                             |
 | `registry`       | `root`, `key`, `value`                                 |
 | `uninstallEntry` | `displayName`, `value` (defaults to `InstallLocation`) |
+| `package`        | `family`, `applicationId`, `binary`                    |
 
 `uninstallEntry` finds the launcher by the name it is listed under in the
 installed apps, for this user first, then for the whole machine.
+
+`package` is for an app from the Microsoft Store, or any other MSIX package:
+
+```json
+"executable": {
+  "fileName": "Acme.exe",
+  "candidates": [
+    {
+      "kind": "package",
+      "family": "Acme.Launcher_0123456789abc",
+      "applicationId": "App",
+      "binary": "app/Acme.exe"
+    }
+  ]
+}
+```
+
+`Get-AppxPackage *acme*` prints the `PackageFamilyName` for `family`. The
+`AppxManifest.xml` of its `InstallLocation` has the other two, `Id` and `Executable`
+of the right `<Application>`. The last part of `binary` is `fileName`.
+
+Windows is asked where the package is each time, for the current user: its folder
+changes with every update. A path the user picks inside that folder stands for the
+package, not for the version of that day. The app is opened the way the Start menu
+does it, so that it keeps its package, and takes no `launch.args`. `${installDir}` is
+the folder of the binary, which nobody may write in: a packaged app keeps its session
+elsewhere, often under `${LOCALAPPDATA}/Packages/<family>`.
 
 `relativeProbes` covers launchers shipping per-architecture binaries
 (`Binaries/Win64`), and `selectFilter` is the filter of the "choose the
@@ -232,6 +260,13 @@ itself first. When one of them stays open, the operation stops there and changes
 nothing. Only the current user's session counts: another user's launcher and the
 Windows services are left alone. `beforeCapture` moves the shutdown ahead of the capture, for clients that only write their
 session out when they exit.
+
+A name may not be enough: a command-line tool can be called like the launcher, in
+any case. With `insideInstallDir`, only the processes that run from the folder of the
+launcher's binary, or from one below it, count as the launcher. For a `package`, that
+is the whole package, in any version. The others are neither waited for nor closed.
+When the launcher is not found, nobody can tell: a process of that name then stops the
+operation, and stays open.
 
 `launch.args` are passed to the binary, optionally only when the resolved binary
 is named `argsOnlyFor`, which is how a launcher reached through an updater stub
