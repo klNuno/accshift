@@ -26,9 +26,8 @@ Skipping a replay preserves the previous choice. Choosing basic on a replay
 also respects a previous opt-out. Use Settings to turn counters back on.
 
 The `accshift` command-line binary reads the same two switches. It reports one
-event per command, it never sends a daily ping (a command you run five times is
-one person, not five), and with both switches off it starts no reporting at
-all.
+event per command, it never sends a `ping` (a command you run five times is one
+person, not five), and with both switches off it starts no reporting at all.
 
 ## What is never collected
 
@@ -40,9 +39,13 @@ None of the following ever leaves your machine, in any mode:
 - Passwords, tokens, cookies, session files, or anything derived from them
 - Persona names, folder names, custom labels, avatars
 - File paths, directory names, screenshots, window contents
-- Your IP address, which is never stored anywhere
 - Log files. Logs stay on your machine and are only ever shared by hand, when
   you choose to attach one to a bug report
+
+Your IP address is in no event either, but a server sees the address of whoever
+connects to it. Ours uses it to work out your country, to compute the daily hash
+described below and to limit abuse, and never forwards it to the place where the
+events are stored.
 
 An event says "an account was added on Steam". It cannot say which account,
 because the app never puts that in the payload. The Rust code that builds the
@@ -52,38 +55,39 @@ payload is one function, and it is linked at the bottom of this page.
 
 Nineteen events, and that is the complete list.
 
-| Event                     | When                                     | Fields beyond the common ones                                 |
-| ------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
-| `ping`                    | Once a day while the app runs            | `dropped_events`, only if any were                            |
-| `first_run`               | The first launch of an installation      | none                                                          |
-| `app_launched`            | Startup finished                         | `duration_ms`                                                 |
-| `platform_switch`         | You switched an account                  | `platform`, `duration_ms`, `success`, `error_code` on failure |
-| `persona_switch`          | You activated a persona                  | number of platforms, number that succeeded                    |
-| `account_add_started`     | You opened an add-account flow           | `platform`                                                    |
-| `account_add_cancelled`   | You closed one without adding an account | `platform`                                                    |
-| `account_added`           | You finished adding an account           | `platform`                                                    |
-| `operation_failed`        | A named operation failed                 | `operation`, `error_code`, `platform`                         |
-| `update_available`        | An update was found                      | `target_version`                                              |
-| `update_downloaded`       | It finished downloading                  | `target_version`                                              |
-| `update_applied`          | It was installed                         | `target_version`                                              |
-| `update_failed`           | Any of the three above failed            | `target_version`, `error_code`                                |
-| `cli_command`             | A CLI command finished                   | `command`, `success`, `error_code`                            |
-| `streamer_mode_activated` | Streamer mode auto-enabled               | none                                                          |
-| `deep_link_used`          | An `accshift://` link was opened         | none                                                          |
-| `session_ended`           | You closed the window                    | `duration_ms`                                                 |
-| `accounts_snapshot`       | Each app start, enhanced only            | `platform`, how many accounts on it                           |
-| `settings_snapshot`       | Each app start, enhanced only            | the settings listed below                                     |
+| Event                     | When                                     | Fields beyond the common ones                                          |
+| ------------------------- | ---------------------------------------- | ---------------------------------------------------------------------- |
+| `ping`                    | Each launch, then daily while it runs    | `dropped_events`, only if any were                                     |
+| `first_run`               | The first launch of an installation      | none                                                                   |
+| `app_launched`            | Startup finished                         | `duration_ms`                                                          |
+| `platform_switch`         | You switched an account                  | `platform`, `duration_ms`, `success`, `count`, `error_code` on failure |
+| `persona_switch`          | You activated a persona                  | `platforms` (how many), `succeeded` (how many), `count`                |
+| `account_add_started`     | You opened an add-account flow           | `platform`                                                             |
+| `account_add_cancelled`   | You closed one without adding an account | `platform`                                                             |
+| `account_added`           | You finished adding an account           | `platform`                                                             |
+| `operation_failed`        | A named operation failed                 | `operation`, `error_code`, `platform` when there is one                |
+| `update_available`        | An update was found                      | `target_version`                                                       |
+| `update_downloaded`       | It finished downloading                  | `target_version`                                                       |
+| `update_applied`          | It was installed                         | `target_version`                                                       |
+| `update_failed`           | Any of the three above failed            | `target_version`, `error_code`                                         |
+| `cli_command`             | A CLI command finished                   | `command`, `success`, `error_code` on failure                          |
+| `streamer_mode_activated` | Streamer mode auto-enabled               | none                                                                   |
+| `deep_link_used`          | An `accshift://` link was opened         | none                                                                   |
+| `session_ended`           | You closed the window                    | `duration_ms`                                                          |
+| `accounts_snapshot`       | Each app start, enhanced only            | `platform`, `count` (how many accounts on it)                          |
+| `settings_snapshot`       | Each app start, enhanced only            | the settings listed below                                              |
 
 One more event exists and is not in that table because it is not tied to an
-installation at all: `consent_choice`, recorded once when you answer the
-first-launch screen. It carries the answer and the app version, and lands on a
-single shared counter so the three possible answers have a denominator.
+installation at all: `consent_choice`, recorded when you pick the anonymous
+counters or the enhanced tier on the first-launch screen. It carries that answer
+and the app version, and lands on a single shared counter. A refusal is not
+sent, so it is not counted.
 
-Every event also carries seven common fields: the app version, a fixed OS
-identifier (`windows`, `macos`, `linux`), the architecture, the OS version,
-your locale (for example `fr-FR`), whether it came from the app or the CLI, and
-the time it happened, to the second. The server adds one more, the country
-code, derived from your IP address without storing the address itself.
+The app puts seven common fields on every event it sends: the app version, a
+fixed OS identifier (`windows`, `macos`, `linux`), the architecture, the OS
+version, your locale (for example `fr-FR`), whether it came from the app or the
+CLI, and the time it happened, to the second. The server adds one more, the country
+code, derived from your IP address.
 
 `platform` is always a fixed identifier like `steam` or `riot`, never anything
 you typed. So are `error_code`, `operation` and `command`: each is matched
@@ -93,13 +97,20 @@ error message, which routinely contains a file path with your username in it,
 to travel inside one of those fields.
 
 `accounts_snapshot` counts how many accounts exist per platform, and nothing
-else about your library. `settings_snapshot` reports your interface language,
-which platforms are enabled, and whether personas, the PIN lock, the CLI and
-deep links are on. No theme name, because a custom theme is one you named
-yourself. Both are sent in enhanced mode only: the app drops them before upload
-in anonymous mode. Nine low-entropy settings together are a weak fingerprint,
-and the anonymous tier exists precisely so that two events cannot be tied to
-one installation across days.
+else about your library. `settings_snapshot` reports eight settings:
+
+- `ui_language`: your interface language
+- `enabled_platforms`: which platforms are enabled
+- `personas_enabled`, `pin_enabled`, `cli_enabled`, `deep_links_enabled`: whether
+  personas, the PIN lock, the CLI and deep links are on
+- `streamer_mode`: `auto` or `off`
+- `animations`: `system`, `on` or `off`
+
+No theme name, because a custom theme is one you named yourself. Both snapshots
+are sent in enhanced mode only: the app drops them before upload in anonymous
+mode. Each setting says little, but together they are a weak fingerprint, and
+the anonymous tier is built so that your events share no identifier from one day
+to the next.
 
 Every release up to and including 1.0.2 skipped Steam in `accounts_snapshot`,
 because the list it was built from only covered platforms whose accounts live
@@ -119,8 +130,8 @@ window. Less was collected than this page describes, never more. Deploying the
 server is now part of merging a change to it, so the two cannot drift apart
 again.
 
-This table is checked against the code on every release. Where this page and the
-code disagree, the code is right and the page is a bug worth reporting.
+A test compares the list of settings above with the code. Where this page and
+the code disagree, the code is right and the page is a bug worth reporting.
 
 ## What the payload actually looks like
 
@@ -180,11 +191,17 @@ The app does not send refusals to that counter.
 
 Events are sent, and they are deliberately made hard to link together.
 
-A random UUID is generated on your machine. The server never stores it: it
-stores a keyed hash of it, used only to avoid counting the same installation
-twice in the daily active count. Every other event is attributed to a **different
-hash that changes every night**, derived from your IP address and User-Agent. Two
-switches you make on Monday and Tuesday cannot be tied to the same installation.
+A random UUID is generated on your machine. The server never stores it: it puts
+a keyed hash of it on the `ping`, and on nothing else, so that one installation
+is counted once. Every other event is attributed to a **different hash that
+changes every night**, derived from your IP address and User-Agent. A switch you
+make on Monday and one you make on Tuesday carry no identifier in common.
+
+That makes them hard to link, not impossible. The `ping` keeps its hash from day
+to day, and it leaves together with the first events of a launch. Someone who
+can read the raw events, meaning the maintainer or the analytics provider, could
+compare arrival times, country and system, and guess which `ping` goes with
+which events. Nothing in this repository does that.
 
 No user profile is created on the analytics side. This mode exists so the
 project can answer "how many people use this, on what OS, in what country" and
@@ -206,8 +223,11 @@ deletion are possible, because they need an identifier to act on.
 1. Your machine sends the batch to a Cloudflare Worker, which is open source and
    lives in [`server/`](../server) in this repository.
 2. The Worker derives the country code from your IP address, computes the
-   anonymous-mode hashes, and **discards the address**. It stores nothing itself:
-   it has no database.
+   anonymous-mode hashes, and **forwards neither the address nor your
+   User-Agent**. It has no database. Cloudflare, which runs it, may keep
+   technical logs of the requests, address included, for a limited time; what
+   the Worker itself logs is set in
+   [`server/wrangler.toml`](../server/wrangler.toml).
 3. It forwards the events to PostHog, in their EU region, hosted in Germany.
    Every forwarded event explicitly overrides the IP field and disables location
    lookup, so PostHog stores no address and infers no location beyond the
@@ -226,23 +246,26 @@ so the project can see a multi-year trend without keeping any raw event. Those
 totals contain no identifier of any kind: every value is a count, or a country,
 version or platform label, summed over a whole month. The script that does it is
 [`scripts/monthly-stats-snapshot.sh`](../scripts/monthly-stats-snapshot.sh), and
-the five queries it runs are the whole of what is kept long term.
+the six queries it runs are the whole of what is kept long term.
 
 ## Your controls
 
 Everything below is in Settings, Privacy.
 
 - **Change your mind.** Both switches can be flipped at any time, in either
-  direction. Turning everything off stops all sending immediately.
+  direction. Turning everything off stops all analytics immediately.
 - **Export your data** (enhanced mode). Copies everything held against your
   install id to the clipboard as JSON. Anonymous-mode events cannot be exported
   because there is no identifier to look them up by, which is the point of that
   mode.
 - **Delete your data** (enhanced mode). Turning enhanced mode off asks the server
-  to delete everything tied to your install id, and the app keeps retrying until
-  the server confirms. Your profile and its properties are removed immediately;
-  the events themselves are queued for a batch deletion job that the analytics
-  provider runs during off-peak hours, so allow up to a week for that part.
+  to delete everything tied to your install id. If that fails, or if the server
+  knows nobody by that id yet, the app keeps the id and asks again at its next
+  starts, even with both switches off. It stops when the server confirms, or
+  when the server still knows nobody by that id more than a day after it first
+  said so. Your profile and its properties are removed immediately; the events
+  themselves are queued for a batch deletion job that the analytics provider
+  runs during off-peak hours, so allow up to a week for that part.
 
 The enhanced tier runs on your explicit consent, GDPR article 6(1)(a). Export is
 article 20, deletion is article 17. Withdrawing is one click and never degrades

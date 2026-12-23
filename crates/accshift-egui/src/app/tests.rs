@@ -23,6 +23,7 @@ mod real_unreadable;
 mod saves;
 mod shortcuts;
 mod switch_feedback;
+mod telemetry;
 mod updates;
 mod zoom;
 
