@@ -566,9 +566,9 @@ impl DescriptorService {
     }
 
     pub(super) fn unnamed_session_error(&self) -> String {
-        let end = self
-            .profile()
-            .map_or(UNNAMED_SESSION, |profile| unnamed_end(&profile.identity.source));
+        let end = self.profile().map_or(UNNAMED_SESSION, |profile| {
+            unnamed_end(&profile.identity.source)
+        });
         format!("{}{end}", self.descriptor.name)
     }
 
