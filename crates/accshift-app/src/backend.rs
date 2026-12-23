@@ -149,7 +149,13 @@ pub trait Backend: Send + Sync {
     /// Opens a file picker. Cancelling is an error.
     fn descriptor_select_file(&self) -> BackendResult<String>;
     fn descriptor_preview_file(&self, path: &str) -> BackendResult<DescriptorPreview>;
-    fn descriptor_install_file(&self, path: &str) -> BackendResult<UserPlatformReport>;
+    /// Installs the file whose preview answered `digest`; an error when it no
+    /// longer holds the same text.
+    fn descriptor_install_file(
+        &self,
+        path: &str,
+        digest: &str,
+    ) -> BackendResult<UserPlatformReport>;
     fn descriptor_remove(&self, platform_id: &str) -> BackendResult<UserPlatformReport>;
     fn open_descriptors_folder(&self) -> BackendResult<()>;
 

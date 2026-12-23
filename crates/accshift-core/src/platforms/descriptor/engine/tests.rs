@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 mod adoption;
 mod captures;
+mod clearing;
 mod closing;
 mod interrupted;
 mod journal_writes;

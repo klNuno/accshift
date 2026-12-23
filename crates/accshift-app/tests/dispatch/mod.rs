@@ -82,7 +82,9 @@ pub fn dispatch(
         "reload_user_platforms" => json(b.reload_user_platforms()),
         "descriptor_select_file" => json(b.descriptor_select_file()),
         "descriptor_preview_file" => json(b.descriptor_preview_file(&a.str("path"))),
-        "descriptor_install_file" => json(b.descriptor_install_file(&a.str("path"))),
+        "descriptor_install_file" => {
+            json(b.descriptor_install_file(&a.str("path"), &a.str("digest")))
+        }
         "descriptor_remove" => json(b.descriptor_remove(&a.str("platformId"))),
         "open_descriptors_folder" => json(b.open_descriptors_folder()),
         "backup_select_export_path" => {
