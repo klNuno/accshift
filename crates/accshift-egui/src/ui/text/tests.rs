@@ -347,9 +347,12 @@ fn a_character_without_a_face_is_asked_for_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ASKED: AtomicUsize = AtomicUsize::new(0);
     let ctx = draw_no_face(
-        |_| {
+        |c| {
             assert!(std::thread::current().name() == Some("font-fallback"));
-            ASKED.fetch_add(1, Ordering::SeqCst);
+            // A desktop without a Japanese face gets asked for the kana too.
+            if NO_FACE.contains(c) {
+                ASKED.fetch_add(1, Ordering::SeqCst);
+            }
             Vec::new()
         },
         |_| ASKED.load(Ordering::SeqCst) > 0,
