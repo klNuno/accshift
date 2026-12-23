@@ -48,6 +48,7 @@ node crates/accshift-egui/parity/diff.mjs --batch <before dir> <after dir> --out
 - Coordinates are CSS pixels of the viewport (1 CSS px = 1 egui point). Output: `<out>/<id>/<shot>.png`, viewport times scale.
 - `scenario` names a file of `data/`; `os` sets the mock's runtime OS.
 - `streaming` (optional, `true`) makes `detect_streaming_software` report streaming software running (`__mock.streaming`), so a scene seeded with `streamerMode: "auto"` reaches the streamer overlay.
+- `rest` (optional, `true`) keeps the runner from asking for a frame of its own while a step waits, so the app draws as often as in real use: the scenes that measure the processor at rest.
 - `cs2` (optional, an array of `Cs2BridgeAccount` rows) enables the CS2 bridge and answers `cs2_bridge_fetch` and `cs2_bridge_check` with these rows (`__mock.cs2`), so Steam cards show the CS2 badge and section.
 - `fail` (optional, an object) maps commands to the error message they fail with (`__mock.fail`), on both sides: `{ "platform_switch_account": "..." }` makes every switch fail.
 - `failOnce` (optional, egui only, an array of `{ "command", "args", "message" }`): the next call of `command` whose arguments hold every pair of `args` fails with `message`, then the command answers again, so a recording can show a retry that lands. Unlike `fail`, it works on the frozen `demo` scenario.
