@@ -43,6 +43,8 @@ enum Waiting {
     Switch(u64),
     /// A switch that has not started: an add still holds the launcher.
     Queued,
+    /// The answer to the question about the game that held the switch back.
+    QuitGame,
 }
 
 /// The controller and what it waits for.
@@ -181,7 +183,17 @@ impl AppModel {
                 }
             }
         }
-        if linked {
+        let asked = running_game.as_ref().is_some_and(|game| {
+            let account = self
+                .booted
+                .as_ref()
+                .and_then(|b| b.accounts.loading.loader.account(&report.account_id))
+                .cloned();
+            account.is_some_and(|account| self.ask_to_quit_game(ctx, game, Held::Account(account)))
+        });
+        if linked && asked {
+            self.deep_links.waiting = Some(Waiting::QuitGame);
+        } else if linked {
             self.deep_links.waiting = None;
             let answer = match report.status {
                 SwitchStatus::Locked => DeepLinkAnswer::Locked,
@@ -190,16 +202,8 @@ impl AppModel {
             };
             self.step_deep_link(ctx, Step::Answer(answer));
         }
-        // Asked once the link is answered: its own confirm comes first.
-        if let Some(game) = running_game {
-            let account = self
-                .booted
-                .as_ref()
-                .and_then(|b| b.accounts.loading.loader.account(&report.account_id))
-                .cloned();
-            let asked = account
-                .is_some_and(|account| self.ask_to_quit_game(ctx, &game, Held::Account(account)));
-            if let Some(toast) = report.feedback.filter(|_| !asked) {
+        if running_game.is_some() && !asked {
+            if let Some(toast) = report.feedback {
                 self.recovery_toast(
                     toast,
                     "common.retry",
@@ -207,6 +211,20 @@ impl AppModel {
                 );
             }
         }
+    }
+
+    /// The question about a running game is settled: the link that waits for
+    /// it follows the switch a yes started, or answers that there was none.
+    pub(super) fn settle_link_game(&mut self, ctx: &Context, started: bool) {
+        if !matches!(self.deep_links.waiting, Some(Waiting::QuitGame)) {
+            return;
+        }
+        let start = if started {
+            SwitchStart::Started
+        } else {
+            SwitchStart::Refused
+        };
+        self.link_switch_started(ctx, start);
     }
 
     /// Whether the switch that waits for an add answers a link or a shortcut.

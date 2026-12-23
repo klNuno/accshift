@@ -86,7 +86,7 @@ impl AppModel {
                     self.settle_backup_restore(ticket, allowed);
                     self.settle_persona_confirm(ticket, allowed);
                     self.settle_deep_link_confirm(ctx, ticket, allowed);
-                    self.settle_running_game(ticket, allowed);
+                    self.settle_running_game(ctx, ticket, allowed);
                 }
                 AppEffect::CustomMenu(id) => {
                     if let Some(target) = accshift_app::shortcuts::parse_account_menu_id(&id) {
