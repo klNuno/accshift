@@ -55,12 +55,14 @@ pub(super) fn apply_detected_identity(
     let previous_account_puuid = profile.account_puuid.clone();
     let previous_label = profile.label.clone();
 
-    profile.account_name = trim_or_empty(&identity.account_name);
-    profile.account_tag_line = trim_or_empty(&identity.account_tag_line);
     profile.account_puuid = trim_or_empty(&identity.account_puuid);
-
-    if should_sync_label && !next_alias.is_empty() {
-        profile.label = next_alias;
+    // A PUUID read without its name keeps the one already known.
+    if !next_alias.is_empty() {
+        profile.account_name = trim_or_empty(&identity.account_name);
+        profile.account_tag_line = trim_or_empty(&identity.account_tag_line);
+        if should_sync_label {
+            profile.label = next_alias;
+        }
     }
 
     profile.account_name != previous_account_name
@@ -105,28 +107,41 @@ pub(super) fn check_live_identity(
 /// Why a manual capture must stop before it copies the live session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CaptureRefusal {
+    /// The live settings file holds no login: the client is signed out, or
+    /// signed in without "Stay signed in".
+    NoLiveSession,
     /// The client is closed or its account could not be read, and the target
-    /// is not the profile already marked current.
+    /// has a recorded account or is not the profile already marked current.
     UnknownIdentity,
     /// The live puuid is already stored on a different profile.
     LiveAccountAlreadyOwned,
 }
 
 /// A right-click capture copies whatever session is on disk into the chosen
-/// profile and makes that profile current. That is safe for the current
-/// profile, and for an unclaimed profile whose live account is new. It is not
-/// safe when the client cannot name the account, or when another profile
-/// already owns that puuid: the copy would then be the wrong account's files.
+/// profile and makes that profile current. It needs a login on disk: a signed
+/// out file would replace a session that may still work. A profile with a
+/// recorded account also needs the client to name that account, even when it
+/// is current: another account signed in by hand leaves its files behind once
+/// the client closes. A profile without one may adopt a live account that is
+/// new, or be refreshed unnamed while it is current. Anything else would save
+/// the wrong account's files.
+///
+/// [`IdentityCheck::Mismatch`] never gets here: the caller refuses it first, in
+/// words of its own.
 pub(super) fn refuse_manual_capture(
     profiles: &[RiotProfileConfig],
     current_profile_id: &str,
     target: &RiotProfileConfig,
+    has_live_tokens: bool,
     live: Option<&RiotDetectedIdentity>,
 ) -> Option<CaptureRefusal> {
+    if !has_live_tokens {
+        return Some(CaptureRefusal::NoLiveSession);
+    }
     match check_live_identity(target, live) {
-        IdentityCheck::Unknown => {
-            (target.id != current_profile_id).then_some(CaptureRefusal::UnknownIdentity)
-        }
+        IdentityCheck::Unknown => (!target.account_puuid.trim().is_empty()
+            || target.id != current_profile_id)
+            .then_some(CaptureRefusal::UnknownIdentity),
         IdentityCheck::Unclaimed => {
             let live_puuid = live
                 .map(|identity| identity.account_puuid.trim())
@@ -163,6 +178,56 @@ pub(super) enum OutgoingBackup {
     IdentityMismatch,
 }
 
+/// The profile the live session belongs to, before it is replaced or cleared:
+/// the one whose account the client names, else the current one. The current
+/// profile is not proof: a cancelled setup leaves none, and an account can be
+/// signed in inside the client. Two profiles can hold the same account: the
+/// `target_id` of a switch comes first, so its own live session is never taken
+/// for another profile's, then the current one.
+pub(super) fn outgoing_profile_id(
+    cfg: &config::AppConfig,
+    eligible_states: &[&str],
+    live: Option<&RiotDetectedIdentity>,
+    target_id: Option<&str>,
+) -> String {
+    let current_id = &cfg.riot.current_profile_id;
+    let owns_live = |profile: &&RiotProfileConfig| {
+        eligible_states.contains(&profile.snapshot_state.as_str())
+            && check_live_identity(profile, live) == IdentityCheck::Match
+    };
+    target_id
+        .into_iter()
+        .chain([current_id.as_str()])
+        .filter_map(|id| find_profile(cfg, id))
+        .chain(&cfg.riot.profiles)
+        .find(owns_live)
+        .map_or_else(|| current_id.clone(), |profile| profile.id.clone())
+}
+
+/// Whose session is about to be saved and replaced: the account the client
+/// names, else the one its settings file belongs to. A closed client leaves
+/// only the file, and a name without a PUUID proves nothing. Read before the
+/// client is closed and the session cleared.
+pub(super) fn outgoing_identity(
+    client: Option<RiotDetectedIdentity>,
+    install_dir: Option<&Path>,
+) -> Option<RiotDetectedIdentity> {
+    let named = |identity: &RiotDetectedIdentity| !identity.account_puuid.trim().is_empty();
+    if client.as_ref().is_some_and(named) {
+        return client;
+    }
+    let settings = live_path_for(&RIOT_SNAPSHOT_ITEMS[0], install_dir);
+    let contents = settings.ok().flatten().map(fs::read_to_string);
+    contents
+        .and_then(Result::ok)
+        .and_then(|contents| settings_file_identity(&contents))
+        .or(client)
+}
+
+/// What to do with the live session of `profile`. With no identity at all
+/// (`live` is `None`: the client is closed and its settings file, written by
+/// an older version, names nobody) the session is saved into the profile,
+/// expired or not: it is most likely its own.
 pub(super) fn plan_outgoing_backup(
     profile: Option<&RiotProfileConfig>,
     eligible_states: &[&str],
@@ -180,7 +245,7 @@ pub(super) fn plan_outgoing_backup(
         IdentityCheck::Match | IdentityCheck::Unclaimed => OutgoingBackup::Backup {
             adopt_identity: true,
         },
-        // The client is closed or its local API is down. The flushed file is
+        // Neither the client nor its settings file names anyone. The file is
         // most likely the profile's own session with rotated tokens, and
         // skipping it would leave the profile on tokens the server already
         // revoked. Keep the backup, but trust nothing about the identity.
@@ -202,6 +267,9 @@ pub(super) fn adopt_detected_identity(
     }
     profile.account_puuid.clear();
     apply_detected_identity(profile, identity);
+    // The name seen before was another account's.
+    profile.account_name = trim_or_empty(&identity.account_name);
+    profile.account_tag_line = trim_or_empty(&identity.account_tag_line);
     true
 }
 

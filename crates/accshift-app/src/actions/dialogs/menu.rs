@@ -9,7 +9,7 @@ use crate::folders::{FolderInfo, ItemRef};
 use crate::menu::account::{
     build_account_context_menu, color_label_key, AccountFolderChoice, AppearanceInput, FolderInput,
 };
-use crate::menu::{MenuCommand, MenuEntry, MenuSwatch, SubmenuLoader};
+use crate::menu::{ConfirmRequest, MenuCommand, MenuEntry, MenuSwatch, SubmenuLoader};
 use crate::platforms::adapter::MenuContext;
 use crate::platforms::{PlatformAccount, PlatformAdapter};
 use crate::stores::{ClientStores, ACCOUNT_CARD_COLOR_PRESETS, MAX_NOTE_LENGTH};
@@ -361,6 +361,23 @@ impl AppDialogs {
         effects
     }
 
+    /// Opens the confirm dialog of a menu entry, or of a finished task's
+    /// second step; its answer runs the request's task.
+    pub fn open_task_confirm(&mut self, request: &ConfirmRequest) -> Vec<AppEffect> {
+        let mut effects = Vec::new();
+        self.open_confirm(
+            ConfirmDialogState {
+                title: request.title.clone(),
+                message: request.message.clone(),
+                confirm_label: request.confirm_label.clone(),
+                confirm_color: String::new(),
+                purpose: ConfirmPurpose::PlatformTask(request.on_confirm.clone()),
+            },
+            &mut effects,
+        );
+        effects
+    }
+
     fn platform_command(
         &mut self,
         command: &MenuCommand,
@@ -376,23 +393,7 @@ impl AppDialogs {
             MenuCommand::RobloxReconnect(id) => {
                 effects.push(AppEffect::RobloxReconnect(id.clone()))
             }
-            MenuCommand::RiotReconnect(request) | MenuCommand::Confirm(request) => {
-                if matches!(command, MenuCommand::RiotReconnect(_)) {
-                    effects.push(AppEffect::RunPlatformTask(
-                        crate::menu::PlatformTask::RiotOpenClient,
-                    ));
-                }
-                self.open_confirm(
-                    ConfirmDialogState {
-                        title: request.title.clone(),
-                        message: request.message.clone(),
-                        confirm_label: request.confirm_label.clone(),
-                        confirm_color: String::new(),
-                        purpose: ConfirmPurpose::PlatformTask(request.on_confirm.clone()),
-                    },
-                    effects,
-                )
-            }
+            MenuCommand::Confirm(request) => effects.extend(self.open_task_confirm(request)),
             MenuCommand::Input(request) => {
                 self.input_dialog = Some(InputDialogState::new(
                     request.title.clone(),

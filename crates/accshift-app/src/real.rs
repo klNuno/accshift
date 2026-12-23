@@ -430,12 +430,12 @@ impl Backend for RealBackend {
         riot::capture_profile(self, profile_id)
     }
 
-    fn riot_open_client(&self) -> BackendResult<()> {
-        riot::reconnect(self, None)
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()> {
+        riot::open_client(self, profile_id)
     }
 
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {
-        riot::reconnect(self, Some(profile_id))
+        riot::reconnect(self, profile_id)
     }
     fn session_marks_revision(&self) -> u64 {
         accshift_core::platforms::session_marks::revision()

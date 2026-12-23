@@ -372,8 +372,8 @@ impl Backend for MockBackend {
         self.call("riot_capture_profile", json!({ "profileId": profile_id }))
     }
 
-    fn riot_open_client(&self) -> BackendResult<()> {
-        Ok(())
+    fn riot_open_client(&self, profile_id: &str) -> BackendResult<()> {
+        self.call("riot_open_client", json!({ "profileId": profile_id }))
     }
 
     fn riot_reconnect_profile(&self, profile_id: &str) -> BackendResult<()> {
