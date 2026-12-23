@@ -290,6 +290,11 @@ impl BackupFlow {
         !matches!(self.stage, Stage::Idle)
     }
 
+    /// The export or the restore reads or replaces the files.
+    pub(super) fn copies_files(&self) -> bool {
+        self.holds_writes() && !matches!(self.stage, Stage::Draining { .. })
+    }
+
     /// A store write ended with `error` while the boundary drains.
     pub(super) fn save_failed(&mut self, error: &BackendError) {
         if let Stage::Draining { failed, .. } = &mut self.stage {
@@ -560,6 +565,7 @@ impl AppModel {
             self.backup.set_notice(text, true);
             return;
         }
+        self.end_undo_offer();
         // The draft is part of the setup an export saves; written after a
         // restore, it would put the old setup back.
         self.flush_settings(Instant::now());
@@ -572,13 +578,17 @@ impl AppModel {
         });
     }
 
-    /// The boundary: hands out the debounced writes, then waits until no
-    /// store, descriptor or theme write and no refresh is running before
-    /// the export or restore job starts.
+    /// The boundary: waits for an account being forgotten, hands out the
+    /// debounced writes, then waits until no store, descriptor or theme write
+    /// and no refresh is running before the export or restore job starts.
     fn drain_boundary(&mut self) {
         let Stage::Draining { failed, .. } = &self.backup.stage else {
             return;
         };
+        // It takes the account out of the stores written below.
+        if self.undo.forgetting() {
+            return;
+        }
         // A write that failed cancels the backup and stays owed to disk:
         // handed out again here, it would hold the boundary up.
         let cancelled = failed.is_some();

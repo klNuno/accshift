@@ -14,7 +14,7 @@ pub enum DropCommit {
         from: Option<String>,
         to: Option<String>,
     },
-    /// The new order of every card of `folder`, folders first.
+    /// The new order of every card shown in `folder`, folders first.
     Reorder {
         folder: Option<String>,
         items: Vec<ItemRef>,
@@ -29,10 +29,29 @@ impl DropCommit {
                 stores.move_item(&item, from.as_deref(), to.as_deref(), active_tab, None)
             }
             Self::Reorder { folder, items } => {
+                let before = stores.items_in_folder(folder.as_deref(), active_tab);
+                let items = with_unseen(before, items);
                 stores.reorder_items(folder.as_deref(), active_tab, items)
             }
         }
     }
+}
+
+/// `items` with the accounts of `before` the grid did not show, each after
+/// the account it followed.
+fn with_unseen(before: &[ItemRef], mut items: Vec<ItemRef>) -> Vec<ItemRef> {
+    let is_account = |item: &&ItemRef| item.kind == ItemKind::Account;
+    let mut previous: Option<&ItemRef> = None;
+    for item in before.iter().filter(is_account) {
+        if !items.iter().any(|shown| shown.same(item)) {
+            let after = |previous: &ItemRef| items.iter().position(|i| i.same(previous));
+            let first = items.iter().position(|i| i.kind == ItemKind::Account);
+            let index = previous.and_then(after).map(|index| index + 1);
+            items.insert(index.or(first).unwrap_or(items.len()), item.clone());
+        }
+        previous = Some(item);
+    }
+    items
 }
 
 /// What a release did.

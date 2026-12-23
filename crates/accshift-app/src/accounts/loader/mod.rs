@@ -227,7 +227,12 @@ impl PrimeGuard {
 pub struct AccountLoader {
     /// The active adapter's platform id.
     adapter_id: Option<String>,
+    /// The list as loaded, the hidden accounts included.
+    loaded: Vec<PlatformAccount>,
+    /// `loaded` without the hidden ones: what the app shows and picks from.
     accounts: Vec<PlatformAccount>,
+    /// Platform and account ids kept out of `accounts`, across loads and tabs.
+    hidden: Vec<(String, String)>,
     accounts_version: u64,
     current_account: String,
     loading: bool,
@@ -310,10 +315,45 @@ impl AccountLoader {
         &self.accounts
     }
 
+    /// [`Self::accounts`] and the hidden ones, still there for what must find
+    /// them.
+    pub fn loaded_accounts(&self) -> &[PlatformAccount] {
+        &self.loaded
+    }
+
     /// Replaces the accounts and bumps their version.
     pub fn set_accounts(&mut self, accounts: Vec<PlatformAccount>) {
-        self.accounts = accounts;
+        self.loaded = accounts;
+        self.accounts = self
+            .loaded
+            .iter()
+            .filter(|account| {
+                let platform = self.adapter_id.as_deref();
+                !platform.is_some_and(|platform| self.is_hidden(platform, &account.id))
+            })
+            .cloned()
+            .collect();
         self.accounts_version += 1;
+    }
+
+    /// The accounts, as platform and account ids, the app hides from now on,
+    /// whatever a load finds. An account that left the list shows again.
+    pub fn set_hidden(&mut self, hidden: Vec<(String, String)>) {
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            let loaded = std::mem::take(&mut self.loaded);
+            self.set_accounts(loaded);
+        }
+    }
+
+    pub fn hidden(&self) -> &[(String, String)] {
+        &self.hidden
+    }
+
+    pub fn is_hidden(&self, platform_id: &str, account_id: &str) -> bool {
+        self.hidden
+            .iter()
+            .any(|(platform, id)| platform == platform_id && id == account_id)
     }
 
     /// Bumped by each change of the account list.
@@ -341,10 +381,10 @@ impl AccountLoader {
         }
         let needle = raw.to_lowercase();
         let same = |value: &str| crate::js::trim(value).to_lowercase() == needle;
-        if let Some(direct) = self.accounts.iter().find(|account| same(&account.id)) {
+        if let Some(direct) = self.loaded.iter().find(|account| same(&account.id)) {
             return Some(&direct.id);
         }
-        self.accounts
+        self.loaded
             .iter()
             .find(|account| same(&account.username) || same(&account.display_name))
             .map(|account| account.id.as_str())
@@ -445,7 +485,7 @@ impl AccountLoader {
     /// Drops the avatar states of accounts that are gone.
     fn prune_orphaned_avatar_states(&mut self) {
         for id in self.avatars.ids() {
-            if self.account(&id).is_none() {
+            if !self.loaded.iter().any(|account| account.id == id) {
                 self.avatars.remove(&id);
             }
         }
@@ -453,10 +493,13 @@ impl AccountLoader {
 
     /// Takes an account out of the list, its avatar and its warning.
     pub fn remove_account(&mut self, account_id: &str) {
-        let before = self.accounts.len();
-        self.accounts.retain(|account| account.id != account_id);
-        if self.accounts.len() != before {
-            self.accounts_version += 1;
+        let mut loaded = std::mem::take(&mut self.loaded);
+        let before = loaded.len();
+        loaded.retain(|account| account.id != account_id);
+        if loaded.len() == before {
+            self.loaded = loaded;
+        } else {
+            self.set_accounts(loaded);
         }
         if self.current_account == account_id {
             self.current_account.clear();

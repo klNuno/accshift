@@ -190,6 +190,8 @@ pub struct FolderNavigation {
     current_folder_id: Option<String>,
     current_items: Vec<ItemRef>,
     search_query: String,
+    /// The accounts the grid leaves out, as platform and account ids.
+    hidden: Vec<(String, String)>,
     /// Bumped by each [`FolderNavigation::set_current_items`], so callers
     /// can tell the items changed.
     items_version: u64,
@@ -262,11 +264,28 @@ impl FolderNavigation {
         !crate::js::trim(&self.search_query).is_empty()
     }
 
+    /// The accounts, as platform and account ids, the grid leaves out from
+    /// the next [`Self::refresh_current_items`] on. The stores keep them.
+    pub fn set_hidden(&mut self, hidden: Vec<(String, String)>) {
+        self.hidden = hidden;
+    }
+
+    fn shows(&self, item: &ItemRef, active_tab: &str) -> bool {
+        item.kind == ItemKind::Folder
+            || !self
+                .hidden
+                .iter()
+                .any(|(platform, id)| platform == active_tab && *id == item.id)
+    }
+
     /// Rereads the open folder's items from the stores.
     pub fn refresh_current_items(&mut self, stores: &ClientStores, active_tab: &str) {
         let items = stores
             .items_in_folder(self.current_folder_id.as_deref(), active_tab)
-            .to_vec();
+            .iter()
+            .filter(|item| self.shows(item, active_tab))
+            .cloned()
+            .collect();
         self.set_current_items(items);
     }
 }
@@ -440,6 +459,10 @@ impl DisplayPipeline {
         let pending = input.pending_setup_account;
         let sections = expanded_mode.then(|| {
             let mut sections = input.stores.root_sections(input.active_tab);
+            for section in &mut sections {
+                let shows = |item: &ItemRef| input.navigation.shows(item, input.active_tab);
+                section.account_items.retain(shows);
+            }
             if let Some(pending) = pending {
                 place_in_root_section(&mut sections, &pending.id);
             }

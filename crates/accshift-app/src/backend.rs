@@ -250,6 +250,8 @@ pub trait Backend: Send + Sync {
     /// `params`: as a Steam switch takes them.
     fn steam_clear_browser_cache(&self, params: &Value) -> BackendResult<()>;
     fn steam_is_running(&self) -> BackendResult<bool>;
+    /// The running game that holds back what closes Steam, by name.
+    fn steam_running_game(&self) -> BackendResult<Option<String>>;
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult>;
     fn steam_get_account_games(&self, steam_id: &str) -> BackendResult<Vec<CopyableGame>>;
 

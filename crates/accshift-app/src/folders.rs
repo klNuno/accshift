@@ -49,7 +49,7 @@ impl ItemRef {
             id: id.into(),
         }
     }
-    fn same(&self, other: &ItemRef) -> bool {
+    pub(crate) fn same(&self, other: &ItemRef) -> bool {
         self.kind == other.kind && self.id == other.id
     }
 }

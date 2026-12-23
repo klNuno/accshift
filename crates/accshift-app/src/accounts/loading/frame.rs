@@ -302,7 +302,7 @@ impl AccountLoading {
             if let Some(platform_id) = outcome.after_load {
                 let ids: Vec<String> = self
                     .loader
-                    .accounts()
+                    .loaded_accounts()
                     .iter()
                     .map(|account| account.id.clone())
                     .collect();

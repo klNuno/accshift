@@ -395,6 +395,10 @@ impl AppModel {
             ctx.request_repaint();
             return;
         }
+        self.end_undo_offer();
+        if self.after_forgets(|app, ctx| app.apply_update(ctx)) {
+            return;
+        }
         let outputs = self.updates.flow.apply();
         self.apply_update_outputs(ctx, outputs);
     }

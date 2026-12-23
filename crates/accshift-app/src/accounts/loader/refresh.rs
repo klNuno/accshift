@@ -84,7 +84,7 @@ impl AccountLoader {
     ) -> bool {
         let applied = self.should_continue(ticket);
         if applied {
-            let mut accounts = std::mem::take(&mut self.accounts);
+            let mut accounts = std::mem::take(&mut self.loaded);
             let changed = match &results {
                 ProfileResults::Batch {
                     accounts: targets,
@@ -104,9 +104,10 @@ impl AccountLoader {
                     changed
                 }
             };
-            self.accounts = accounts;
             if changed {
-                self.accounts_version += 1;
+                self.set_accounts(accounts);
+            } else {
+                self.loaded = accounts;
             }
         }
         self.prune_orphaned_avatar_states();

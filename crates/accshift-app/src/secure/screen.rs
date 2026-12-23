@@ -120,6 +120,10 @@ pub struct SecureScreen {
     /// locked on that alone, even when this window holds no PIN: only a code
     /// the backend accepts clears it.
     backend_locked: bool,
+    /// The app still runs what a locked backend would refuse.
+    backend_lock_held: bool,
+    /// The screen locked meanwhile: the backend is told once it ended.
+    backend_lock_owed: bool,
     afk_listeners_attached: bool,
     afk_wave_active: bool,
     afk_wave_stop_deadline: Option<Instant>,
@@ -152,6 +156,8 @@ impl SecureScreen {
             settle_deadline: None,
             unlock: None,
             backend_locked: false,
+            backend_lock_held: false,
+            backend_lock_owed: false,
             afk_listeners_attached: false,
             afk_wave_active: false,
             afk_wave_stop_deadline: None,
@@ -355,6 +361,12 @@ impl SecureScreen {
         self.engage_lock(None);
     }
 
+    /// While `held`, the screen can lock but the backend is told only after,
+    /// if the screen is still locked then.
+    pub fn hold_backend_lock(&mut self, held: bool) {
+        self.backend_lock_held = held;
+    }
+
     // ------------------------------------------------------------ frame
 
     /// One frame: read the inputs, apply a finished unlock, fire due timers,
@@ -416,6 +428,14 @@ impl SecureScreen {
             self.engage_lock(Some(jobs));
         }
 
+        // An unlock under way decides first.
+        if self.backend_lock_owed && !self.backend_lock_held && !self.is_pin_unlocking {
+            self.backend_lock_owed = false;
+            if self.is_pin_locked {
+                tell_backend_lock(jobs);
+            }
+        }
+
         // Four digits typed: unlock.
         if self.is_pin_locked
             && !self.is_pin_unlocking
@@ -467,7 +487,11 @@ impl SecureScreen {
     /// Locks the screen. `None` skips telling the backend.
     fn engage_lock(&mut self, tell_backend: Option<&Jobs>) {
         if let Some(jobs) = tell_backend {
-            tell_backend_lock(jobs);
+            if self.backend_lock_held {
+                self.backend_lock_owed = true;
+            } else {
+                tell_backend_lock(jobs);
+            }
         }
         self.is_pin_locked = true;
         self.is_pin_retry_locked = false;

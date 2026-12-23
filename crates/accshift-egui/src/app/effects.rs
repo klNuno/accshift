@@ -18,6 +18,7 @@ use accshift_app::text::Text;
 use egui::Context;
 
 use super::running_game::Held;
+use super::undo::Forget;
 use super::{Action, AppModel};
 use crate::ui::components::controls::field_menu;
 
@@ -207,6 +208,23 @@ impl AppModel {
         let Some(adapter) = b.accounts.registry.adapter(&b.nav.active_tab) else {
             return false;
         };
+        if let PlatformTask::Forget {
+            platform_id,
+            account_id,
+            toast,
+        } = &task
+        {
+            let forget = Forget {
+                platform: platform_id.clone(),
+                account: account_id.clone(),
+                text: toast.clone(),
+                adapter,
+                task,
+                close_game,
+            };
+            self.request_forget(forget);
+            return true;
+        }
         let platform = match &task {
             PlatformTask::SteamOpenClient { .. }
             | PlatformTask::SteamSwitchMode { .. }
@@ -216,6 +234,12 @@ impl AppModel {
         };
         if platform.is_some() && self.refuse_while_switching() {
             return false;
+        }
+        let (again, game) = (task.clone(), close_game.clone());
+        if self.after_tab_forgets(&task.accounts(), move |app, _| {
+            app.run_platform_task(again, game);
+        }) {
+            return true;
         }
         let account_id = match &task {
             PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
@@ -297,7 +321,7 @@ impl AppModel {
     }
 
     /// What a finished menu task asks of the app.
-    fn apply_task_effect(&mut self, ctx: &Context, effect: TaskEffect) {
+    pub(super) fn apply_task_effect(&mut self, ctx: &Context, effect: TaskEffect) {
         match effect {
             TaskEffect::Toast(text) => {
                 self.toasts
@@ -354,6 +378,12 @@ impl AppModel {
     ) -> bool {
         if self.refuse_while_switching() {
             return false;
+        }
+        let (again, game) = (account.clone(), close_game.clone());
+        if self.after_tab_forgets(&[&account.id], move |app, _| {
+            app.start_account_switch(&again, game);
+        }) {
+            return true;
         }
         let Some(b) = self.booted.as_mut() else {
             return false;

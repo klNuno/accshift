@@ -1,6 +1,8 @@
 //! The client stores: settings, folders, personas and the small shared
 //! stores.
 
+use accshift_app::display::FolderNavigation;
+use accshift_app::drag::DropCommit;
 use accshift_app::folders::{load_folder_store, FolderStore, ItemKind, ItemRef};
 use accshift_app::personas::{persona_assignments_for_save, AssignmentsForSave, PersonaAssignment};
 use accshift_app::settings::{
@@ -881,4 +883,32 @@ fn a_refresh_rebuilds_the_typed_copy_and_a_local_write_does_not() {
     });
     assert_eq!(stores.settings().language.code(), "ru");
     assert_eq!(stores.settings().animations, AnimationsMode::System);
+}
+
+#[test]
+fn an_account_off_the_grid_keeps_its_place_when_the_cards_around_it_move() {
+    let account = |id: &str| ItemRef::account(id);
+    let mut stores = ClientStores::new(ClientStorage::default(), StoreContext::shipped());
+    let ids: Vec<String> = ["a", "b", "c", "d"].map(str::to_string).to_vec();
+    stores.sync_loaded_accounts(&ids, "steam");
+    let mut navigation = FolderNavigation::new();
+    navigation.set_hidden(vec![("steam".into(), "b".into())]);
+    navigation.refresh_current_items(&stores, "steam");
+    assert_eq!(
+        navigation.account_items(),
+        ["a", "c", "d"].map(account).to_vec()
+    );
+
+    let reorder = |stores: &mut ClientStores, shown: [&str; 3]| {
+        let items = shown.map(account).to_vec();
+        DropCommit::Reorder {
+            folder: None,
+            items,
+        }
+        .apply(stores, "steam");
+        let items = stores.items_in_folder(None, "steam").iter();
+        items.map(|item| item.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(reorder(&mut stores, ["d", "a", "c"]), ["d", "a", "b", "c"]);
+    assert_eq!(reorder(&mut stores, ["c", "a", "d"]), ["c", "a", "b", "d"]);
 }

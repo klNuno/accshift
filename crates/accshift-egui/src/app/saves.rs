@@ -36,12 +36,14 @@ impl AppModel {
         self.flush_stores(CLOSE_LOCK_TIMEOUT)
     }
 
-    /// `lock_wait`: how long the queued writes wait for a running operation,
-    /// all together.
+    /// `lock_wait`: how long the accounts still to forget, then the queued
+    /// writes, wait for a running operation, all together.
     pub(super) fn flush_stores(&mut self, lock_wait: Duration) -> Result<(), String> {
         self.flush_ui_scale();
         self.flush_settings(Instant::now());
         self.settle_backup_on_close();
+        let until = Instant::now() + lock_wait;
+        self.finish_forgets(lock_wait);
         let Some(b) = self.booted.as_mut() else {
             return Ok(());
         };
@@ -61,7 +63,10 @@ impl AppModel {
         let lock = self
             .real_backend
             .as_ref()
-            .map(|real| accshift_core::lock::acquire_exclusive(&**real.context(), lock_wait))
+            .map(|real| {
+                let left = until.saturating_duration_since(Instant::now());
+                accshift_core::lock::acquire_exclusive(&**real.context(), left)
+            })
             .transpose()
             .map_err(|error| BackendError::new(error.to_string()));
         let mut failures = Vec::new();

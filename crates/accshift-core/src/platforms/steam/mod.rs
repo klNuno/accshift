@@ -1,5 +1,5 @@
 use crate::config;
-use crate::error::{PlatformError, PlatformErrorKind};
+use crate::error::{AppError, PlatformError, PlatformErrorKind};
 use crate::os;
 use crate::platforms::{
     log_platform_error, log_platform_failure, log_platform_info, PlatformService, SetupStatus,
@@ -135,6 +135,15 @@ fn log_switch_requested(
 /// The Steam client runs now.
 pub fn is_running() -> bool {
     accounts::is_steam_running()
+}
+
+/// The running game that holds back what closes Steam, by name. Ends nothing.
+pub fn running_game(app_handle: AppCtx) -> Option<String> {
+    let steam_path = resolve_steam_path(&app_handle).ok()?;
+    match accounts::refuse_running_game(&steam_path, &CloseGame::NO) {
+        Err(AppError::SteamGameRunning(name)) => Some(name),
+        _ => None,
+    }
 }
 
 /// The game a refused switch or bulk edit names, read back from its message.

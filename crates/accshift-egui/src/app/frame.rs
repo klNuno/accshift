@@ -38,6 +38,7 @@ impl AppModel {
         self.pump_saves(&ctx);
         self.track_focus_modality(&ctx);
         self.pump_submenus();
+        self.pump_forgets(&ctx);
         self.pump_tasks(&ctx);
         self.tick_onboarding(&ctx, now);
         self.tick_bulk_edit(&ctx);

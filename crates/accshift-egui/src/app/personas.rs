@@ -73,6 +73,8 @@ pub struct PersonasPanel {
     failed: Vec<String>,
     /// Each platform's accounts, set once every platform answered.
     pub accounts_by_platform: BTreeMap<String, Vec<PlatformAccount>>,
+    /// The accounts no picker offers, as platform and account ids.
+    hidden: Vec<(String, String)>,
     /// Some platform has not answered yet.
     pub accounts_loading: bool,
     /// The platforms whose accounts failed to load.
@@ -106,6 +108,7 @@ impl PersonasPanel {
             loaded,
             failed: Vec::new(),
             accounts_by_platform: BTreeMap::new(),
+            hidden: Vec::new(),
             accounts_loading: true,
             account_load_failed: Vec::new(),
             avatars: HashMap::new(),
@@ -118,6 +121,23 @@ impl PersonasPanel {
     /// `editing = persona` (or `"new"`): the wizard opens, its page enters.
     pub fn edit(&mut self, persona: Option<Persona>) {
         self.editing = Some(PersonaWizard::new(persona, self));
+    }
+
+    /// The accounts of a platform a persona can take.
+    pub fn choices(&self, platform_id: &str) -> Vec<PlatformAccount> {
+        let hidden = |account: &PlatformAccount| {
+            let same = |(p, id): &(String, String)| p == platform_id && *id == account.id;
+            self.hidden.iter().any(same)
+        };
+        let accounts = self.accounts_by_platform.get(platform_id);
+        let shown = accounts.into_iter().flatten().filter(|a| !hidden(a));
+        shown.cloned().collect()
+    }
+
+    pub(super) fn forget_account(&mut self, platform_id: &str, account_id: &str) {
+        if let Some(accounts) = self.accounts_by_platform.get_mut(platform_id) {
+            accounts.retain(|account| account.id != account_id);
+        }
     }
 
     /// The avatar of an account, when one is known.
@@ -342,6 +362,7 @@ impl AppModel {
             _ => {}
         }
         if let Some(panel) = self.personas.panel.as_mut() {
+            panel.hidden = b.accounts.loading.loader.hidden().to_vec();
             let loading = panel.accounts_loading;
             let caches = Arc::clone(b.accounts.loading.caches());
             panel.tick(
@@ -679,34 +700,7 @@ impl AppModel {
     /// A settled confirm: the switch or the delete it was asked for.
     pub(super) fn settle_persona_confirm(&mut self, ticket: ConfirmTicket, allowed: bool) {
         if let Some(persona) = self.personas.switch.confirm_settled(ticket, allowed) {
-            if self.persona_blocked() {
-                return;
-            }
-            let Some(plan) = self.persona_plan(persona) else {
-                return;
-            };
-            self.skipped_platforms(&plan);
-            let Some(b) = self.booted.as_mut() else {
-                return;
-            };
-            if !b.stores.personas().iter().any(|saved| {
-                saved.id == plan.persona.id
-                    && plan
-                        .persona
-                        .assignments
-                        .iter()
-                        .all(|a| saved.assignments.contains(a))
-            }) {
-                return;
-            }
-            b.personas.start_switch(
-                &self.jobs,
-                &b.accounts.registry,
-                b.accounts.runtime_os,
-                b.stores.settings(),
-                plan.persona,
-                switching_platform(b).is_some(),
-            );
+            self.start_persona(persona);
             return;
         }
         let Some(b) = self.booted.as_mut() else {
@@ -721,6 +715,45 @@ impl AppModel {
                 b.personas.remove(&mut b.stores, &id);
             }
         }
+    }
+
+    /// The confirmed switch, once no forget runs on its launchers.
+    pub(super) fn start_persona(&mut self, persona: Persona) {
+        if self.persona_blocked() {
+            return;
+        }
+        for a in &persona.assignments {
+            self.settle_forget(&a.platform_id, Some(&a.account_id));
+        }
+        let again = persona.clone();
+        if self.after_forgets(move |app, _| app.start_persona(again)) {
+            return;
+        }
+        let Some(plan) = self.persona_plan(persona) else {
+            return;
+        };
+        self.skipped_platforms(&plan);
+        let Some(b) = self.booted.as_mut() else {
+            return;
+        };
+        if !b.stores.personas().iter().any(|saved| {
+            saved.id == plan.persona.id
+                && plan
+                    .persona
+                    .assignments
+                    .iter()
+                    .all(|a| saved.assignments.contains(a))
+        }) {
+            return;
+        }
+        b.personas.start_switch(
+            &self.jobs,
+            &b.accounts.registry,
+            b.accounts.runtime_os,
+            b.stores.settings(),
+            plan.persona,
+            switching_platform(b).is_some(),
+        );
     }
 }
 

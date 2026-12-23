@@ -450,6 +450,8 @@ impl AppModel {
     /// The window is about to hide: covers the grid for its last frame when
     /// streamer mode may need it. True when that frame is owed.
     pub fn cover_to_hide(&mut self) -> bool {
+        // No frame counts a hidden toast down.
+        self.end_undo_offer();
         self.booted
             .as_mut()
             .is_some_and(|b| b.streamer.cover_to_hide(std::time::Instant::now()))

@@ -250,11 +250,7 @@ fn body_h(wizard: &PersonaWizard, input: &PersonasInput, width: f32, ppp: f32) -
             } else {
                 13.0 * 1.5
             };
-            let accounts = input
-                .panel
-                .accounts_by_platform
-                .get(platform)
-                .map_or(&[][..], Vec::as_slice);
+            let accounts = input.panel.choices(platform);
             let list = if input.panel.accounts_loading || accounts.is_empty() {
                 HINT_H
             } else {

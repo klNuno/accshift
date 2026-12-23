@@ -63,10 +63,28 @@ impl PaletteLists {
         if let Some(id) = loader.adapter_id() {
             if loader.error().is_some() {
                 self.known.remove(id);
-            } else if !loader.loading() || !loader.accounts().is_empty() {
-                self.remember(id, loader.accounts());
+            } else if !loader.loading() || !loader.loaded_accounts().is_empty() {
+                self.remember(id, loader.loaded_accounts());
             }
         }
+    }
+
+    pub(super) fn forget(&mut self, platform: &str, account: &str) {
+        if let Some(accounts) = self.known.get_mut(platform) {
+            accounts.retain(|known| known.id != account);
+        }
+    }
+
+    /// The lists that hold an account the app hides, without it.
+    fn without_hidden(&self, loader: &AccountLoader) -> BTreeMap<&str, Vec<PlatformAccount>> {
+        let mut lists = BTreeMap::new();
+        for (platform, _) in loader.hidden() {
+            if let Some((id, accounts)) = self.known.get_key_value(platform) {
+                let shown = accounts.iter().filter(|a| !loader.is_hidden(id, &a.id));
+                lists.insert(id.as_str(), shown.cloned().collect());
+            }
+        }
+        lists
     }
 }
 
@@ -169,6 +187,8 @@ impl AppModel {
             .filter(|p| settings.enabled_platforms.contains(&p.id))
             .collect();
         let loader = &b.accounts.loading.loader;
+        let lists = &b.accounts.palette_lists;
+        let shown = lists.without_hidden(loader);
         let enabled_defs: Vec<_> = enabled
             .iter()
             .filter_map(|p| {
@@ -176,7 +196,8 @@ impl AppModel {
                 let accounts = if p.id == b.nav.active_tab {
                     Some(loader.accounts())
                 } else {
-                    b.accounts.palette_lists.known.get(&p.id).map(Vec::as_slice)
+                    let known = shown.get(p.id.as_str()).or_else(|| lists.known.get(&p.id));
+                    known.map(Vec::as_slice)
                 };
                 Some(PalettePlatform { def, accounts })
             })

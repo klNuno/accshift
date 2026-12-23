@@ -338,6 +338,9 @@ impl Backend for MockBackend {
     fn steam_is_running(&self) -> BackendResult<bool> {
         Ok(!self.current("steam").is_empty())
     }
+    fn steam_running_game(&self) -> BackendResult<Option<String>> {
+        Ok(self.lock().steam_game.clone())
+    }
     fn steam_bulk_edit(&self, request: BulkEditRequest) -> BackendResult<BulkEditResult> {
         let request = json!({
             "steamIds": request.steam_ids,

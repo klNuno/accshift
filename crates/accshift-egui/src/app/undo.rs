@@ -1,22 +1,48 @@
 //! The "Undo" of a deletion. The toast that announces it carries the button,
 //! and the toast leaving the screen is the end of the offer: one clock, which
 //! the pointer over the toast stops.
+//!
+//! - A folder is deleted and saved at once: the offer holds what puts it back.
+//! - An account is only hidden while the offer stands. Its forget runs once,
+//!   when the offer ends: with its toast, another deletion, an operation on
+//!   its platform, a backup, the PIN lock or the window closing. What needs
+//!   the launchers then waits for it ([`AppModel::after_forgets`]).
 
-use std::time::Instant;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use accshift_app::actions::toasts::{AddToastOptions, DurationRequest, ToastAction};
+use accshift_app::error::BackendResult;
 use accshift_app::folders::DeletedFolder;
+use accshift_app::jobs::{Pending, Poll};
+use accshift_app::menu::{PlatformTask, TaskEffect, TaskOutcome};
+use accshift_app::platforms::PlatformAdapter;
 use accshift_app::text::Text;
+use accshift_core::platforms::steam::switch_params::CloseGame;
+use egui::Context;
 
+use super::running_game::Held;
 use super::AppModel;
 
 /// How long a deletion can be undone.
 const UNDO_MS: u64 = 10_000;
 
-/// The deletion the user can still undo, one at a time.
+/// An operation to start once no forget runs.
+type Waiting = Box<dyn FnOnce(&mut AppModel, &Context)>;
+
+/// The deletion the user can still undo, one at a time, and the forgets that
+/// follow.
 #[derive(Default)]
 pub(super) struct Undo {
     offered: Option<Offer>,
+    /// The forgets that ask Steam for a running game before their card goes.
+    probes: Vec<(Forget, Pending<BackendResult<Option<String>>>)>,
+    /// The accounts being forgotten, the first by `job`.
+    forgets: VecDeque<Forget>,
+    job: Option<Pending<TaskOutcome>>,
+    /// What waits for them, the last thing asked for.
+    waiting: Option<Waiting>,
 }
 
 struct Offer {
@@ -27,6 +53,45 @@ struct Offer {
 enum Deletion {
     /// Gone from the stores already: what puts it back.
     Folder(DeletedFolder),
+    Account(Forget),
+}
+
+/// An account to forget. Hidden from the offer on, whole until the task ran.
+pub(super) struct Forget {
+    pub(super) platform: String,
+    pub(super) account: String,
+    /// What the toast says.
+    pub(super) text: Text,
+    pub(super) task: PlatformTask,
+    pub(super) adapter: Arc<PlatformAdapter>,
+    pub(super) close_game: CloseGame,
+}
+
+impl Undo {
+    fn offered_forget(&self) -> Option<&Forget> {
+        match &self.offered.as_ref()?.deletion {
+            Deletion::Account(forget) => Some(forget),
+            Deletion::Folder(_) => None,
+        }
+    }
+
+    /// A forget is under way.
+    pub(super) fn forgetting(&self) -> bool {
+        !self.forgets.is_empty()
+    }
+
+    /// The backend must still accept a forget: it cannot lock yet.
+    pub(super) fn needs_backend(&self) -> bool {
+        self.forgetting() || !self.probes.is_empty() || self.offered_forget().is_some()
+    }
+
+    /// The accounts the app shows nowhere, as platform and account ids.
+    fn hidden(&self) -> Vec<(String, String)> {
+        let hidden = self.forgets.iter().chain(self.offered_forget());
+        hidden
+            .map(|forget| (forget.platform.clone(), forget.account.clone()))
+            .collect()
+    }
 }
 
 impl AppModel {
@@ -34,6 +99,28 @@ impl AppModel {
     pub(super) fn offer_folder_undo(&mut self, deleted: DeletedFolder) {
         let text = Text::with("toast.folderDeleted", [("name", deleted.name())]);
         self.offer_undo(text, Deletion::Folder(deleted));
+    }
+
+    /// The user agreed to forget an account. Steam is asked for a running
+    /// game first, unless they agreed to quit one: the question comes before
+    /// the card goes, not at the end of the offer.
+    pub(super) fn request_forget(&mut self, forget: Forget) {
+        if forget.platform == "steam" && forget.close_game == CloseGame::NO {
+            let job = self.jobs.run(|backend| backend.steam_running_game());
+            self.undo.probes.push((forget, job));
+        } else {
+            self.offer_forget(forget);
+        }
+    }
+
+    fn offer_forget(&mut self, forget: Forget) {
+        if let Some(b) = self.booted.as_mut() {
+            if b.nav.active_tab == forget.platform && b.bulk.is_selected(&forget.account) {
+                b.bulk.toggle_account(&forget.account);
+            }
+        }
+        self.offer_undo(forget.text.clone(), Deletion::Account(forget));
+        self.sync_hidden();
     }
 
     fn offer_undo(&mut self, text: Text, deletion: Deletion) {
@@ -52,18 +139,46 @@ impl AppModel {
     }
 
     /// Settles the deletion as done, its toast gone with the button.
-    fn end_undo_offer(&mut self) {
-        if let Some(offer) = self.undo.offered.take() {
-            self.toasts.remove(offer.toast);
+    pub(super) fn end_undo_offer(&mut self) {
+        let Some(offer) = self.undo.offered.take() else {
+            return;
+        };
+        self.toasts.remove(offer.toast);
+        if let Deletion::Account(forget) = offer.deletion {
+            self.undo.forgets.push_back(forget);
+            self.run_next_forget();
         }
     }
 
-    /// The offer ends with its toast, whatever took it off the screen.
+    /// The offer ends with its toast, whatever took it off the screen, and
+    /// before the PIN lock.
     pub(super) fn tick_undo(&mut self) {
+        if self.backup.restart_needed() {
+            self.drop_forgets();
+            return;
+        }
+        let locked = self
+            .booted
+            .as_ref()
+            .is_some_and(|b| b.secure.is_pin_locked());
         let offer = self.undo.offered.as_ref();
-        if offer.is_some_and(|offer| self.toasts.get(offer.toast).is_none()) {
+        if offer.is_some_and(|offer| locked || self.toasts.get(offer.toast).is_none()) {
             self.end_undo_offer();
         }
+    }
+
+    /// The restored files are not the ones the user deleted from.
+    fn drop_forgets(&mut self) {
+        if !self.undo.needs_backend() {
+            return;
+        }
+        if let Some(offer) = self.undo.offered.take() {
+            self.toasts.remove(offer.toast);
+        }
+        self.undo.probes.clear();
+        self.undo.forgets.clear();
+        self.undo.job = None;
+        self.sync_hidden();
     }
 
     /// The click on a toast's button, when it is the "Undo" one.
@@ -71,20 +186,214 @@ impl AppModel {
         let Some(offer) = self.undo.offered.take_if(|offer| offer.toast == toast) else {
             return false;
         };
+        let folder = matches!(offer.deletion, Deletion::Folder(_));
         // The stores belong to the backup until it is over.
-        if self.backup.holds_writes() || self.backup.restart_needed() {
+        if folder && (self.backup.holds_writes() || self.backup.restart_needed()) {
             self.undo.offered = Some(offer);
             return true;
         }
         self.toasts.remove(toast);
-        match offer.deletion {
-            Deletion::Folder(deleted) => {
-                if let Some(b) = self.booted.as_mut() {
-                    b.stores.restore_folder(&deleted);
-                }
-                self.refresh_current_items();
+        if let Deletion::Folder(deleted) = offer.deletion {
+            if let Some(b) = self.booted.as_mut() {
+                b.stores.restore_folder(&deleted);
             }
+            self.refresh_current_items();
+        } else {
+            self.sync_hidden();
         }
         true
+    }
+
+    /// An operation is about to run on `platform`, on `account` when it names
+    /// one: it undoes the forget of that very account, and starts the one of
+    /// another account there.
+    pub(super) fn settle_forget(&mut self, platform: &str, account: Option<&str>) {
+        let forget = self.undo.offered_forget();
+        let Some(forget) = forget.filter(|forget| forget.platform == platform) else {
+            return;
+        };
+        if account != Some(forget.account.as_str()) {
+            self.end_undo_offer();
+        } else if let Some(offer) = self.undo.offered.take() {
+            self.toasts.remove(offer.toast);
+            self.sync_hidden();
+        }
+    }
+
+    /// Whether an operation must wait for a forget under way: `then` starts
+    /// it again once none runs.
+    pub(super) fn after_forgets(
+        &mut self,
+        then: impl FnOnce(&mut AppModel, &Context) + 'static,
+    ) -> bool {
+        let waits = self.undo.forgetting();
+        if waits {
+            self.undo.waiting = Some(Box::new(then));
+        }
+        waits
+    }
+
+    /// [`Self::settle_forget`] then [`Self::after_forgets`] for what runs on
+    /// the active tab; a tab left meanwhile drops it.
+    pub(super) fn after_tab_forgets(
+        &mut self,
+        accounts: &[&str],
+        then: impl FnOnce(&mut AppModel, &Context) + 'static,
+    ) -> bool {
+        let Some(tab) = self.booted.as_ref().map(|b| b.nav.active_tab.clone()) else {
+            return false;
+        };
+        for account in accounts {
+            let hidden = self.undo.offered_forget();
+            if hidden.is_some_and(|forget| forget.account == **account) {
+                self.settle_forget(&tab, Some(account));
+            }
+        }
+        self.settle_forget(&tab, None);
+        self.after_forgets(move |app, ctx| {
+            if app.booted().is_some_and(|b| b.nav.active_tab == tab) {
+                then(app, ctx);
+            }
+        })
+    }
+
+    /// A newer switch replaces what waited.
+    pub(super) fn drop_waiting_operation(&mut self) {
+        self.undo.waiting = None;
+    }
+
+    fn run_next_forget(&mut self) {
+        // The files are being copied or replaced.
+        if self.undo.job.is_some() || self.backup.copies_files() {
+            return;
+        }
+        let (Some(forget), Some(b)) = (self.undo.forgets.front(), self.booted.as_ref()) else {
+            return;
+        };
+        let settings = b.stores.settings().clone();
+        let adapter = Arc::clone(&forget.adapter);
+        let (task, close_game) = (forget.task.clone(), forget.close_game.clone());
+        let run = move |backend: &dyn accshift_app::backend::Backend| {
+            adapter.run_task(&task, backend, &settings, &close_game)
+        };
+        self.undo.job = Some(self.jobs.run(run));
+    }
+
+    /// Lands what Steam answered and the forget under way, then starts what
+    /// comes next.
+    pub(super) fn pump_forgets(&mut self, ctx: &Context) {
+        for (forget, mut job) in std::mem::take(&mut self.undo.probes) {
+            let game = match job.poll() {
+                Poll::Waiting => {
+                    self.undo.probes.push((forget, job));
+                    continue;
+                }
+                Poll::Ready(game) => game.ok().flatten(),
+                Poll::Gone => None,
+            };
+            // Unknown: the forget itself refuses to close a game.
+            let Some(game) = game else {
+                self.offer_forget(forget);
+                continue;
+            };
+            if !self.ask_to_quit_game(ctx, &game, Held::Task(forget.task)) {
+                self.report_running_game(&game);
+            }
+        }
+        if let Some(mut job) = self.undo.job.take() {
+            match job.poll() {
+                Poll::Waiting => self.undo.job = Some(job),
+                Poll::Ready(outcome) => self.land_forget(ctx, outcome),
+                Poll::Gone => self.land_forget(ctx, TaskOutcome::default()),
+            }
+        }
+        self.run_next_forget();
+        if self.undo.forgetting() {
+            return;
+        }
+        if let Some(run) = self.undo.waiting.take() {
+            let locked = self
+                .booted
+                .as_ref()
+                .is_none_or(|b| b.secure.is_pin_locked());
+            if !locked && !self.backup.restart_needed() {
+                run(self, ctx);
+            }
+        }
+    }
+
+    /// The first forget ended. A failed one shows its account again.
+    fn land_forget(&mut self, ctx: &Context, outcome: TaskOutcome) {
+        let Some(forget) = self.undo.forgets.pop_front() else {
+            return;
+        };
+        let is_removal = |effect: &TaskEffect| matches!(effect, TaskEffect::RemoveAccount { .. });
+        let forgotten = outcome.effects.iter().any(is_removal);
+        for effect in outcome.effects {
+            let told = match &effect {
+                // The toast came with the offer.
+                TaskEffect::Toast(_) => forgotten,
+                // What waits asks its own question.
+                TaskEffect::SteamGameRunning { .. } => self.undo.waiting.is_some(),
+                _ => false,
+            };
+            if !told {
+                self.apply_task_effect(ctx, effect);
+            }
+        }
+        if forgotten {
+            self.drop_from_lists(&forget.platform, &forget.account);
+        }
+        self.sync_hidden();
+    }
+
+    /// The lists read before the account was forgotten, which the removal
+    /// from the stores and the grid leaves alone.
+    fn drop_from_lists(&mut self, platform: &str, account: &str) {
+        let Some(b) = self.booted.as_mut() else {
+            return;
+        };
+        b.accounts.palette_lists.forget(platform, account);
+        self.shortcuts.forget_listed(platform, account);
+        if let Some(panel) = self.personas.panel.as_mut() {
+            panel.forget_account(platform, account);
+        }
+    }
+
+    fn sync_hidden(&mut self) {
+        let hidden = self.undo.hidden();
+        if let Some(b) = self.booted.as_mut() {
+            b.accounts.set_hidden(&b.stores, &b.nav.active_tab, hidden);
+        }
+    }
+
+    /// The app is about to end: the forgets still owed run now, for `wait` at
+    /// most.
+    pub(super) fn finish_forgets(&mut self, wait: Duration) {
+        let until = Instant::now() + wait;
+        if self.backup.restart_needed() {
+            self.drop_forgets();
+        }
+        let probes = std::mem::take(&mut self.undo.probes);
+        let asked = probes.into_iter().map(|(forget, _)| forget);
+        self.undo.forgets.extend(asked);
+        self.end_undo_offer();
+        self.undo.waiting = None;
+        // Where a failure shows if the app stays open after all.
+        let ctx = self.overlay_ctx.clone();
+        loop {
+            self.run_next_forget();
+            let Some(mut job) = self.undo.job.take() else {
+                return;
+            };
+            match job.poll_timeout(until.saturating_duration_since(Instant::now())) {
+                Poll::Waiting => {
+                    self.undo.job = Some(job);
+                    return;
+                }
+                Poll::Ready(outcome) => self.land_forget(&ctx, outcome),
+                Poll::Gone => self.land_forget(&ctx, TaskOutcome::default()),
+            }
+        }
     }
 }

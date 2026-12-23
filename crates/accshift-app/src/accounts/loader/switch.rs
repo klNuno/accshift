@@ -171,13 +171,14 @@ impl AccountLoader {
         if self.account(&account.id).is_none() {
             return;
         }
-        let mut accounts = std::mem::take(&mut self.accounts);
+        let mut accounts = std::mem::take(&mut self.loaded);
         let changed = self
             .avatars
             .apply_profile_update(account, profile.as_ref(), &mut accounts);
-        self.accounts = accounts;
         if changed {
-            self.accounts_version += 1;
+            self.set_accounts(accounts);
+        } else {
+            self.loaded = accounts;
         }
     }
 }

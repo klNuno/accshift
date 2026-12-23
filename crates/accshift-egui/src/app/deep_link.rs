@@ -265,7 +265,8 @@ impl AppModel {
             runtime_os: b.accounts.runtime_os,
             active_tab: &b.nav.active_tab,
             loader_loading: loader.loading(),
-            accounts: loader.accounts(),
+            // A link to an account being deleted undoes the deletion.
+            accounts: loader.loaded_accounts(),
         };
         run(&mut self.deep_links.controller, &view)
     }

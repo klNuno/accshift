@@ -214,6 +214,19 @@ impl Accounts {
         self.navigation.refresh_current_items(stores, active_tab);
     }
 
+    /// Takes accounts, as platform and account ids, off the screen: a load
+    /// keeps them out, the stores keep them.
+    pub(super) fn set_hidden(
+        &mut self,
+        stores: &ClientStores,
+        active_tab: &str,
+        hidden: Vec<(String, String)>,
+    ) {
+        self.loading.loader.set_hidden(hidden.clone());
+        self.navigation.set_hidden(hidden);
+        self.navigation.refresh_current_items(stores, active_tab);
+    }
+
     /// The boot wiring: the loader on the active tab over `registry` (see
     /// [`platform_registry`]), and the first load of the accounts.
     pub fn boot(
@@ -559,7 +572,7 @@ impl Accounts {
                 LoadingEvent::AccountsLoaded { platform_id } => {
                     if platform_id == tab {
                         self.navigation.refresh_current_items(stores, tab);
-                        let ids = self.loading.loader.accounts().iter();
+                        let ids = self.loading.loader.loaded_accounts().iter();
                         self.landed = Some((tab.to_string(), ids.map(|a| a.id.clone()).collect()));
                     }
                 }
