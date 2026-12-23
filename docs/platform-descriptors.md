@@ -102,7 +102,8 @@ never report itself installed is a mistake, not a choice.
 ### `executable`: finding the binary
 
 `fileName` is appended when a candidate resolves to a directory. `candidates`
-are tried in order and the user's own path override always wins:
+are tried in order, after the user's own path override (see `successor` for the one
+exception):
 
 | `kind`           | Fields                                                 |
 | ---------------- | ------------------------------------------------------ |
@@ -253,6 +254,10 @@ Both share the accounts, so `identity.format` must be the same. A capture works 
 in the launcher it was made in: `snapshot` names must differ, an account that has
 only an old capture is asked to sign in once, and each capture is kept in case the
 user goes back. A `successor` cannot have one of its own.
+
+The user's path override may date from the old launcher, whose binary can still be
+there. For the new one it comes first only when it leads to a place its `executable`
+lists, and last otherwise.
 
 ## Path templates
 

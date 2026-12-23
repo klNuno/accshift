@@ -5,7 +5,8 @@ use super::*;
 
 impl DescriptorService {
     /// Finds the launcher binary: the user's override first, then the places
-    /// the descriptor lists, in order.
+    /// the descriptor lists, in order. An override set for a launcher that was
+    /// replaced since comes last.
     ///
     /// The binary itself is outside the sandbox by design. The roots bound
     /// where per-account session data is read and written; the launcher lives
@@ -21,30 +22,39 @@ impl DescriptorService {
             .as_ref()
             .ok_or_else(|| "Path management not supported".to_string())?;
 
-        if !override_path.is_empty() {
-            if let Some(found) = locate_binary(Path::new(override_path), executable) {
-                return Ok(found);
-            }
-        }
-
+        let by_hand = Some(override_path)
+            .filter(|path| !path.is_empty())
+            .and_then(|path| locate_binary(Path::new(path), executable));
         let resolver = self.base_resolver();
-        for base in candidate_places(executable, &resolver) {
-            if let Some(found) = locate_binary(&base, executable) {
-                // `${SystemDrive}` is a legitimate anchor, which also reaches
-                // `Windows\System32`: a shared descriptor must not turn a
-                // switch into a run of `cmd.exe`. The user's own override
-                // above is their choice and is not filtered.
-                if in_windows_directory(&resolver, &found) {
-                    continue;
-                }
-                return Ok(found);
-            }
-        }
+        // `${SystemDrive}` is a legitimate anchor, which also reaches
+        // `Windows\System32`: a shared descriptor must not turn a switch into a
+        // run of `cmd.exe`. The user's own override is their choice and is not
+        // filtered.
+        let mut listed = candidate_places(executable, &resolver)
+            .filter_map(|base| locate_binary(&base, executable))
+            .filter(|found| !in_windows_directory(&resolver, found));
 
-        Err(format!(
-            "Could not locate {} executable",
-            self.descriptor.name
-        ))
+        let found = match by_hand {
+            Some(by_hand) if self.is_successor(profile) => {
+                // The old launcher's binary may still be there, under the same
+                // name: only the places of the new one tell them apart.
+                let listed: Vec<PathBuf> = listed.collect();
+                if listed.iter().any(|place| same_file(place, &by_hand)) {
+                    Some(by_hand)
+                } else {
+                    listed.into_iter().next().or(Some(by_hand))
+                }
+            }
+            Some(by_hand) => Some(by_hand),
+            None => listed.next(),
+        };
+        found.ok_or_else(|| format!("Could not locate {} executable", self.descriptor.name))
+    }
+
+    fn is_successor(&self, profile: &OsProfile) -> bool {
+        self.descriptor
+            .current_profile()
+            .is_some_and(|first| !std::ptr::eq(first, profile))
     }
 
     /// Whether the launcher's next generation is installed. Its binary decides,
@@ -178,6 +188,14 @@ fn candidate_places<'a>(
                 .map(installed)
                 .collect::<Vec<_>>(),
         })
+}
+
+/// Whether two paths, both there, lead to one file.
+fn same_file(one: &Path, other: &Path) -> bool {
+    match (fs::canonicalize(one), fs::canonicalize(other)) {
+        (Ok(one), Ok(other)) => one == other,
+        _ => false,
+    }
 }
 
 /// True when `path` sits under the Windows directory (`System32`, `SysWOW64`

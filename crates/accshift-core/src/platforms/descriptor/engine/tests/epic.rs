@@ -519,6 +519,39 @@ fn an_old_binary_left_behind_does_not_bring_the_old_launcher_back() {
 }
 
 #[test]
+fn a_path_set_before_the_migration_does_not_start_the_old_launcher() {
+    let pc = machine("epic-path");
+    let set_path = |path: &Path| {
+        config_bridge::set_path_override(&*pc.ctx, "epic", path.to_str().unwrap()).unwrap();
+    };
+    let found = || {
+        let path = pc.service.resolve_executable(&*pc.ctx).unwrap();
+        fs::canonicalize(path).unwrap()
+    };
+    let at = |path: &Path| fs::canonicalize(path).unwrap();
+    let custom = pc.root.join("custom/EpicGamesLauncher.exe");
+    put(&pc.old_launcher(), "binary");
+    put(&custom, "binary");
+    set_path(&custom);
+    assert_eq!(found(), at(&custom), "not migrated, the path decides");
+
+    // The migration may leave the old binary where it was.
+    put(&pc.new_launcher(), "binary");
+    assert_eq!(found(), at(&pc.new_launcher()));
+    set_path(&pc.old_launcher());
+    assert_eq!(found(), at(&pc.new_launcher()));
+
+    // The new launcher is in two places: the path says which.
+    let folder = pc.root.join("elsewhere");
+    let second = folder.join("EpicGamesLauncher.exe");
+    put(&second, "binary");
+    list_as_installed(RegistryHive::CurrentUser, &folder);
+    assert_eq!(found(), at(&pc.new_launcher()));
+    set_path(&second);
+    assert_eq!(found(), at(&second));
+}
+
+#[test]
 fn a_forgotten_account_does_not_come_back_from_the_launcher_cache() {
     let pc = machine("epic-forget");
     put(&pc.new_launcher(), "binary");
