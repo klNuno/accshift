@@ -8,15 +8,9 @@ const APP: &str = "Demo.Chat_0123456789abc!Chat";
 
 /// A scratch folder that goes with the test, with its context and a service.
 struct Pc {
-    root: PathBuf,
+    root: crate::test_fs::TempDir,
     ctx: Arc<TempCtx>,
     service: DescriptorService,
-}
-
-impl Drop for Pc {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 /// `exe` is the launcher's process name, its own for a test that starts it.
