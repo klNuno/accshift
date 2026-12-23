@@ -83,10 +83,10 @@ counters or the enhanced tier on the first-launch screen. It carries that answer
 and the app version, and lands on a single shared counter. A refusal is not
 sent, so it is not counted.
 
-Every event also carries seven common fields: the app version, a fixed OS
-identifier (`windows`, `macos`, `linux`), the architecture, the OS version,
-your locale (for example `fr-FR`), whether it came from the app or the CLI, and
-the time it happened, to the second. The server adds one more, the country
+The app puts seven common fields on every event it sends: the app version, a
+fixed OS identifier (`windows`, `macos`, `linux`), the architecture, the OS
+version, your locale (for example `fr-FR`), whether it came from the app or the
+CLI, and the time it happened, to the second. The server adds one more, the country
 code, derived from your IP address.
 
 `platform` is always a fixed identifier like `steam` or `riot`, never anything
