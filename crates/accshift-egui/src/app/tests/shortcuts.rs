@@ -760,7 +760,7 @@ fn persona_shortcut_refuses_a_busy_menu_switch() {
 }
 
 #[test]
-fn restoring_the_live_session_counts_as_a_switch() {
+fn restoring_a_session_counts_as_a_switch() {
     use accshift_app::{actions::AppEffect, menu::PlatformTask};
     let ctx = Context::default();
     let (mut app, mock) = app_with(&ctx, json!({}), "");
@@ -778,22 +778,22 @@ fn restoring_the_live_session_counts_as_a_switch() {
             },
         )]
     };
-    // Only the stored sessions change: no launcher is involved.
-    app.apply_effects(&ctx, restore(false));
-    assert!(app.menu_switch.is_none());
-    app.apply_effects(&ctx, restore(true));
-    assert_eq!(
-        app.menu_switch.as_ref().map(|s| s.platform.as_str()),
-        Some("riot")
-    );
-    // A second one waits for nothing: it is refused while the first runs, and
-    // so is one of another account.
-    app.apply_effects(&ctx, restore(true));
-    app.apply_effects(&ctx, restore(false));
-    held.release(command);
-    assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
-    settle(&mut app, &ctx);
-    assert_eq!(mock.seen(command), 2);
+    // Signed in or not: the account may be the next one switched to.
+    for (runs, signed_in) in [(1, true), (2, false)] {
+        app.apply_effects(&ctx, restore(signed_in));
+        assert_eq!(
+            app.menu_switch.as_ref().map(|s| s.platform.as_str()),
+            Some("riot")
+        );
+        // A second one waits for nothing: it is refused while the first runs.
+        app.apply_effects(&ctx, restore(signed_in));
+        app.apply_effects(&ctx, restore(!signed_in));
+        held.release(command);
+        assert!(pump_until(&mut app, &ctx, |a| a.menu_switch.is_none()));
+        settle(&mut app, &ctx);
+        assert_eq!(mock.seen(command), runs);
+        held.hold(command);
+    }
 }
 
 #[test]

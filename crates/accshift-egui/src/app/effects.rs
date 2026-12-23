@@ -211,24 +211,17 @@ impl AppModel {
             | PlatformTask::SteamSwitchMode { .. }
             | PlatformTask::SteamRunGame { .. } => Some("steam"),
             PlatformTask::RiotRunGame { .. } | PlatformTask::RiotOpenClient { .. } => Some("riot"),
-            PlatformTask::RestorePreviousSession {
-                signed_in: true, ..
-            } => Some(b.nav.active_tab.as_str()),
+            // Signed in or not: the account may be the next one switched to.
+            PlatformTask::RestorePreviousSession { .. } => Some(b.nav.active_tab.as_str()),
             _ => None,
         }
         .map(String::from);
-        // A switch under way may be the one that puts that account in place.
-        let waits = matches!(task, PlatformTask::RestorePreviousSession { .. });
-        if (platform.is_some() || waits) && self.refuse_while_switching() {
+        if platform.is_some() && self.refuse_while_switching() {
             return false;
         }
         let account_id = match &task {
             PlatformTask::RiotOpenClient { profile_id, .. } => Some(profile_id.clone()),
-            PlatformTask::RestorePreviousSession {
-                account_id,
-                signed_in: true,
-                ..
-            } => Some(account_id.clone()),
+            PlatformTask::RestorePreviousSession { account_id, .. } => Some(account_id.clone()),
             _ => None,
         };
         let Some(settings) = self.booted.as_ref().map(|b| b.stores.settings().clone()) else {
