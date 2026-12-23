@@ -217,7 +217,9 @@ A hook may read an id that the launcher writes beside the session, once it has s
 on the account, as `ea-user-files` does. A switch or an add then remembers the account
 it put in place. That account stays the answer while the session is the very same file.
 Once the launcher has replaced it, only an id written after the switch counts, and until
-there is one nobody is named.
+there is one nobody is named. Nor is anybody when the session is clearly newer than the
+id beside it: the launcher renewed it, or somebody else signed in since, and its next
+start tells which.
 
 `nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say

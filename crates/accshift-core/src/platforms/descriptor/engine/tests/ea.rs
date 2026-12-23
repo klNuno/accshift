@@ -19,6 +19,8 @@ struct Machine {
     /// The sessions the maker's server has already taken.
     used: RefCell<HashSet<String>>,
     issued: std::cell::Cell<usize>,
+    /// How far ahead the clock of the app is.
+    ahead: std::cell::Cell<Duration>,
     _config: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -48,6 +50,7 @@ fn machine_with(tag: &str, change: impl Fn(&mut OsProfile)) -> Machine {
         root,
         used: RefCell::default(),
         issued: Default::default(),
+        ahead: Default::default(),
         _config,
     }
 }
@@ -63,18 +66,30 @@ impl Machine {
         fs::read_to_string(self.at("cookie.ini")).ok()
     }
 
+    fn write(&self, name: &str, text: String) {
+        fs::create_dir_all(self.at("")).unwrap();
+        fs::write(self.at(name), text).unwrap();
+        let file = fs::File::options().write(true).open(self.at(name)).unwrap();
+        file.set_modified(SystemTime::now() + self.ahead.get())
+            .unwrap();
+    }
+
+    /// Lets an hour go by for what the app writes next.
+    fn wait_an_hour(&self) {
+        self.ahead.set(self.ahead.get() + Duration::from_secs(3600));
+    }
+
     /// The server hands `id` a session, as after a password or a start.
     fn new_session(&self, id: &str) {
         self.issued.set(self.issued.get() + 1);
-        fs::create_dir_all(self.at("")).unwrap();
-        fs::write(self.at("cookie.ini"), format!("{id} {}", self.issued.get())).unwrap();
+        self.write("cookie.ini", format!("{id} {}", self.issued.get()));
     }
 
     /// The app writes the settings of the account it runs on.
     fn name_account(&self, id: &str) {
         std::thread::sleep(Duration::from_millis(5));
         let text = format!("user.downloads=D:/{id}\r\nuser.userid={id}\r\n");
-        fs::write(self.at(&format!("user_{}.ini", &id[6..])), text).unwrap();
+        self.write(&format!("user_{}.ini", &id[6..]), text);
     }
 
     fn sign_in(&self, id: &str) {
@@ -222,21 +237,44 @@ fn a_start_that_fails_leaves_the_session_to_its_account() {
 /// Between the new session and the settings, or after somebody else signed in.
 #[test]
 fn a_session_the_app_replaced_and_did_not_name_is_not_captured() {
-    let ea = machine("ea-unnamed").with_two_accounts();
-    ea.switch(ONE).unwrap();
-    let before = [ONE, TWO].map(|id| ea.captured(id));
-    ea.new_session(THREE);
-    let live = ea.cookie();
+    for opened in [false, true] {
+        let ea = machine("ea-unnamed").with_two_accounts();
+        ea.switch(ONE).unwrap();
+        if opened {
+            // The newest settings are then the ones of `ONE`.
+            ea.start().unwrap();
+            ea.wait_an_hour();
+        }
+        let before = [ONE, TWO].map(|id| ea.captured(id));
+        ea.new_session(THREE);
+        let live = ea.cookie();
 
-    assert_eq!(ea.current(), None);
-    let error = ea.switch(TWO).unwrap_err();
+        assert_eq!(ea.current(), None, "opened: {opened}");
+        let error = ea.switch(TWO).unwrap_err();
+        assert!(unnamed_session(&error).is_some(), "{error}");
+        assert_eq!(ea.cookie(), live, "the live session was replaced");
+        assert_eq!([ONE, TWO].map(|id| ea.captured(id)), before);
+
+        ea.name_account(THREE);
+        ea.switch(TWO).unwrap();
+        assert_eq!(ea.captured(THREE), live);
+    }
+}
+
+/// Nothing tells it from the one of somebody else, until the app starts again.
+#[test]
+fn a_session_renewed_while_the_app_is_open_waits_for_its_next_start() {
+    let ea = machine("ea-renewed").with_two_accounts();
+    ea.wait_an_hour();
+    ea.new_session(TWO);
+    let error = ea.switch(ONE).unwrap_err();
     assert!(unnamed_session(&error).is_some(), "{error}");
-    assert_eq!(ea.cookie(), live, "the live session was replaced");
-    assert_eq!([ONE, TWO].map(|id| ea.captured(id)), before);
 
-    ea.name_account(THREE);
-    ea.switch(TWO).unwrap();
-    assert_eq!(ea.captured(THREE), live);
+    // What a switch that failed does.
+    assert_eq!(ea.start().as_deref(), Some(TWO));
+    let live = ea.cookie();
+    ea.switch(ONE).unwrap();
+    assert_eq!(ea.captured(TWO), live);
 }
 
 #[test]

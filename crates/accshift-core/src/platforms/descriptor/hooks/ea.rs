@@ -19,6 +19,11 @@ const USERS_PATH: &str = "users";
 /// The session, which names nobody.
 const SESSION_PATH: &str = "session";
 
+/// How long after the settings, in milliseconds, a session is still the one of
+/// their account: the app writes both when it starts. An estimate, no real start
+/// was timed.
+const SAME_START: u64 = 60_000;
+
 pub struct UserFilesHook;
 
 pub static USER_FILES: UserFilesHook = UserFilesHook;
@@ -43,6 +48,12 @@ impl NativeHook for UserFilesHook {
         }
         let newest = files.iter().map(|(written, _)| *written).max()?;
         if !ctx.is_current(newest) {
+            return None;
+        }
+        // Renewed since, or the one of somebody who signed in since: the next
+        // start of the app tells.
+        let session = ctx.path(SESSION_PATH).and_then(written);
+        if session.is_some_and(|session| session > newest + SAME_START) {
             return None;
         }
         // An older one names another account, so nobody is better than a guess
@@ -143,7 +154,10 @@ mod tests {
         }
 
         fn named(&self) -> Option<String> {
-            let paths = [(USERS_PATH.to_string(), self.0.to_path_buf())];
+            let paths = [
+                (USERS_PATH.to_string(), self.0.to_path_buf()),
+                (SESSION_PATH.to_string(), self.0.join("cookie.ini")),
+            ];
             let ctx = HookContext::new(paths.into_iter().collect());
             USER_FILES.identity(&ctx).map(|found| found.id)
         }
@@ -184,6 +198,22 @@ mod tests {
         assert_eq!(users.named(), None);
         drop(held);
         assert_eq!(users.named().as_deref(), Some("1000000000002"));
+    }
+
+    #[test]
+    fn a_session_much_newer_than_the_settings_is_not_said_to_be_theirs() {
+        let users = Users::new();
+        users.write("user_1.ini", ONE.as_bytes(), 1000);
+        let margin = SAME_START / 1000;
+        for (at, named) in [
+            (500, true),
+            (1000 + margin, true),
+            (1001 + margin, false),
+            (1000 + 48 * 3600, false),
+        ] {
+            users.write("cookie.ini", b"sealed", at);
+            assert_eq!(users.named().is_some(), named, "session written at {at}");
+        }
     }
 
     #[test]
