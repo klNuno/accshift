@@ -78,12 +78,15 @@ pub fn layout(ctx: &Context, text: &str, style: &TextStyle, rect: Rect) -> Optio
         .collect();
     // The lines as laid out, ellipsis included: rounding at the new size
     // must not wrap or cut them again.
-    let lines: Vec<String> = laid
-        .galley
-        .rows
-        .iter()
-        .map(|r| r.row.glyphs.iter().map(|g| g.chr).collect())
-        .collect();
+    // A whole line is the text itself: the glyphs of a right to left word
+    // come from the left, which is not its text.
+    let lines: Vec<String> = match laid.galley.rows.as_slice() {
+        [_] if !laid.galley.elided => vec![text.to_owned()],
+        rows => rows
+            .iter()
+            .map(|r| r.row.glyphs.iter().map(|g| g.chr).collect())
+            .collect(),
+    };
     let mut drawn_style = style.scaled(t.scaling);
     drawn_style.nowrap = true;
     drawn_style.ellipsis = false;

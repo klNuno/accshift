@@ -388,6 +388,29 @@ fn a_found_face_closes_every_family_under_its_name() {
     assert!(closed(&ctx));
 }
 
+/// egui shapes a right to left word itself and lists its glyphs from the
+/// left: the galley of a scaled card must come from the text, not from them.
+#[test]
+fn a_transform_keeps_a_right_to_left_word() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400);
+    let drawn = |ctx: &Context| -> Vec<char> {
+        let laid = layout(ctx, "\u{645}\u{631}\u{64A}\u{645}", &style, at(0.0)).unwrap();
+        let glyphs = laid.galley.rows.iter().flat_map(|r| &r.row.glyphs);
+        glyphs.map(|g| g.chr).collect()
+    };
+    let (plain, scaled) = frames(&ctx, 2, |ctx| {
+        let plain = drawn(ctx);
+        let half = egui::emath::TSTransform::from_scaling(0.5);
+        set_transform(ctx, Some(half));
+        let scaled = drawn(ctx);
+        set_transform(ctx, None);
+        (plain, scaled)
+    });
+    assert_eq!(plain, scaled);
+}
+
 #[test]
 fn caret_offsets_pair_glyphs_and_characters() {
     // One glyph per character.
