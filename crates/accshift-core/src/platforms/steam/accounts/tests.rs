@@ -760,7 +760,15 @@ fn copy_game_settings_works_while_steam_runs() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let comm = fs::read_to_string(format!("/proc/{}/comm", steam.id()));
+    // The kernel frees the parent just before it renames the child.
+    let comm = || fs::read_to_string(format!("/proc/{}/comm", steam.id()));
+    for _ in 0..200 {
+        if comm().is_ok_and(|name| name.trim() == "steam") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let comm = comm();
     let probe_saw_steam = super::is_steam_running();
     let result = copy_game_settings(&root, FROM_ID, TO_ID, "730");
     let stayed_running = steam.try_wait().unwrap().is_none();

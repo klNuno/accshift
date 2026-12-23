@@ -1320,6 +1320,16 @@ fn a_manual_capture_of_a_signed_out_client_keeps_the_saved_session() {
 }
 
 #[test]
+fn a_manual_capture_of_another_account_keeps_the_saved_session() {
+    let capture = CaptureFixture::new("capture-other");
+    let error = capture
+        .capture(Some(&live("puuid-b")))
+        .expect_err("another account's session was captured");
+    assert!(error.contains("a different account"), "{error}");
+    capture.assert_unchanged();
+}
+
+#[test]
 fn a_manual_capture_needs_a_readable_account_for_a_profile_that_has_one() {
     // The client is closed after another account signed in by hand: the files
     // on disk have tokens, and nothing says whose.
