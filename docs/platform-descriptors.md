@@ -210,9 +210,9 @@ ${installDir}/config/user.cfg
 ```
 
 A template with an unclosed `${`, an empty or oddly spelled placeholder name, or
-a `..` segment is refused at load time. So is a segment ending with a dot or a
-space, or holding a `:` after the drive letter: Windows reads those as another
-name.
+a `..` segment is refused at load time. So is, in a Windows profile, a segment
+ending with a dot or a space, or holding a `:` after the drive letter: Windows
+reads those as another name.
 
 ## Validation
 
