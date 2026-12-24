@@ -679,8 +679,8 @@ mod tests {
         let _ = std::fs::remove_file(&exe);
     }
 
-    // Regression: a game that runs as administrator was waited for until the
-    // end of the delay, though nothing here could close it.
+    // Regression: a game that may not be ended was waited for until the end of
+    // the delay, though nothing here could close it.
     #[cfg(windows)]
     #[test]
     fn what_nothing_here_may_close_is_not_waited_for() {

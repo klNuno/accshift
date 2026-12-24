@@ -1058,10 +1058,11 @@ pub(super) fn terminate_pid(pid: u32) -> bool {
     }
 }
 
-/// Whether Windows keeps `pid` out of our reach, as it does a program that
-/// runs as administrator while accshift does not: it may not be opened to be
-/// ended, and each of its windows refuses to be asked to close. False for one
-/// without a window: nothing was refused there yet.
+/// Whether Windows keeps `pid` out of our reach, as it may a program that runs
+/// as administrator while accshift does not: it may not be opened to be ended,
+/// and each of its windows refuses to be asked to close. Running as
+/// administrator is not enough for that, some still let themselves be ended.
+/// False for one without a window: nothing was refused there yet.
 pub(super) fn out_of_reach(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HWND, LPARAM,

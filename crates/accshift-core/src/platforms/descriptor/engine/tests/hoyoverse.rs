@@ -276,7 +276,8 @@ fn accounts_come_back_in_turn() {
     assert!(game.asked().is_empty(), "the folder was writable");
 }
 
-/// The game runs as administrator: the user closes it, accshift cannot.
+/// Windows may refuse to end a game that runs as administrator: the user then
+/// closes it.
 #[test]
 fn an_add_saves_the_account_once_the_game_is_closed() {
     let game = machine("hoyo-open");
