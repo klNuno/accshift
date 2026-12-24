@@ -587,7 +587,7 @@ impl DeepLinkController {
                 self.finish(now, &mut actions, DeckResult::Refused);
             }
             (Phase::AwaitSwitch(_), DeepLinkAnswer::NotStarted) => {
-                self.finish(now, &mut actions, DeckResult::Unverified);
+                self.finish(now, &mut actions, DeckResult::NotStarted);
             }
             (Phase::AwaitSwitch(_), DeepLinkAnswer::SignInRequired) => {
                 self.finish(now, &mut actions, DeckResult::Reconnect);

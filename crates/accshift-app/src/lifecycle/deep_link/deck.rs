@@ -23,6 +23,8 @@ pub enum DeckResult {
     Refused,
     Failed,
     Unverified,
+    /// Switched, and the app has said that the launcher did not start.
+    NotStarted,
     Reconnect,
     Confirmed,
 }
@@ -69,7 +71,7 @@ impl DeckRequest {
         let status = match result {
             DeckResult::Refused => "refused",
             DeckResult::Failed => "failed",
-            DeckResult::Unverified => "unverified",
+            DeckResult::Unverified | DeckResult::NotStarted => "unverified",
             DeckResult::Reconnect => "reconnect",
             DeckResult::Confirmed => "confirmed",
         };

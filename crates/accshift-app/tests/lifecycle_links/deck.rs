@@ -59,7 +59,7 @@ fn deck_switch_whose_launcher_did_not_start_is_no_failure() {
             done.as_slice(),
             [DeepLinkAction::Deck(DeckAction::Reply(
                 _,
-                DeckResult::Unverified
+                DeckResult::NotStarted
             ))]
         ),
         "{done:?}"
