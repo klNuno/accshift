@@ -107,7 +107,7 @@ fn a_session_the_file_does_not_name_is_not_replaced() {
 
         assert_eq!(service.current_account_id(&ctx), None);
         let error = service.switch(&ctx, "1111").unwrap_err();
-        assert!(error.contains("could not tell which account"));
+        assert!(error.contains("could not find all of the session"));
         assert_eq!(
             fs::read_to_string(live.join("session.json")).unwrap(),
             "session of 22"

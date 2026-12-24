@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn a_launcher_named_by_a_file_never_asks_for_a_sign_out() {
         let toast = stopped_toast(
-            "Claude: could not tell which account is signed in, so its session cannot be kept. If it asks you to sign in, do so, then try again. Do not sign out there.",
+            "Claude: could not find all of the session that is signed in, so it cannot be kept. If the launcher asks you to sign in, do so, then try again. Do not sign out there.",
         )
         .unwrap();
         assert_eq!(

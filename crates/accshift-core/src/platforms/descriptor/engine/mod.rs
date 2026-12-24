@@ -679,9 +679,10 @@ pub fn unnamed_auto_sign_in(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_AUTO_SIGN_IN)
 }
 
-/// The same, for a launcher known by the file that names its account: whether
-/// its sign-out ends the copies kept here is not something that file says.
-const UNNAMED_SIGN_IN: &str = ": could not tell which account is signed in, so its session cannot be kept. If it asks you to sign in, do so, then try again. Do not sign out there.";
+/// The same, for a launcher known by the file that names its account, also when
+/// it names one and the rest of its session is missing. Whether its sign-out
+/// ends the copies kept here is not something that file says.
+const UNNAMED_SIGN_IN: &str = ": could not find all of the session that is signed in, so it cannot be kept. If the launcher asks you to sign in, do so, then try again. Do not sign out there.";
 
 /// [`unnamed_session`], where the user may have to sign in and is never to sign
 /// out.
