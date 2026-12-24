@@ -97,10 +97,12 @@ fn start_boot(jobs: &Jobs) -> Pending<BootResult> {
 
 fn load_boot(backend: &dyn Backend) -> BootResult {
     let payload = backend.get_boot_payload()?;
-    let fresh = !payload
+    // The snapshot lists every store, `null` for one that has no file.
+    let fresh = payload
         .storage_snapshot
         .stores
-        .contains_key(storage::CLIENT_STORE_SETTINGS);
+        .get(storage::CLIENT_STORE_SETTINGS)
+        .is_none_or(Value::is_null);
     let detected = if fresh {
         backend.platform_detect_installed().unwrap_or_default()
     } else {

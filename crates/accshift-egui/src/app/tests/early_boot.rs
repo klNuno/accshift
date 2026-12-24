@@ -64,6 +64,38 @@ fn a_boot_thread_that_dies_reports_the_boot_as_failed() {
     assert_eq!(app.boot_error(), Some("boot job panicked"));
 }
 
+// ------------------------------------------------------------- the first run
+
+/// The stores of a folder without any file, as the real backend serves them:
+/// every store listed, each `null`.
+fn stores_of_an_empty_folder() -> serde_json::Value {
+    let root = std::env::temp_dir().join(format!("accshift-egui-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let backend = RealBackend::with_context(Arc::new(Scratch { root }));
+    let snapshot = backend.load_client_storage_snapshot().unwrap();
+    serde_json::to_value(snapshot.stores).unwrap()
+}
+
+#[test]
+fn a_first_run_turns_on_the_installed_launchers() {
+    let ctx = Context::default();
+    let mut fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../parity/data/empty.json")).unwrap();
+    let commands = &mut fixture["commands"];
+    commands["get_boot_payload"][0]["result"]["storageSnapshot"]["stores"] =
+        stores_of_an_empty_folder();
+    commands["platform_detect_installed"][0]["result"] = serde_json::json!(["steam", "epic"]);
+    let mock = Arc::new(MockBackend::from_json(&fixture.to_string(), None).unwrap());
+
+    let mut app = AppModel::from_backend(&ctx, mock, Clock::wall(), None);
+    app.wait_boot(&ctx).unwrap();
+    let booted = app.booted().unwrap();
+    assert_eq!(booted.detected_platforms, ["steam", "epic"]);
+    let settings = booted.stores.settings();
+    assert_eq!(settings.enabled_platforms, ["steam", "epic"]);
+    assert_eq!(settings.default_platform_id, "steam");
+}
+
 // ------------------------------------------------- a release's folder, migrated
 
 const LEGACY_CONFIG: &str =
