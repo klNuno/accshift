@@ -568,6 +568,10 @@ export const PLATFORM_IDS: ReadonlySet<string> = new Set([
   "rockstar",
   "claude",
   "antigravity",
+  "genshin",
+  "starrail",
+  "zenless",
+  "petitplanet",
 ]);
 
 export const STREAMER_MODES: ReadonlySet<string> = new Set(["auto", "off", "other"]);
@@ -598,7 +602,7 @@ const LOCALE_RE = /^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]{2,8}){0,3}$/;
 // bounded: printable ASCII, no control characters, short.
 const OS_VERSION_RE = /^[\x20-\x7e]{1,64}$/;
 
-const MAX_ENABLED_PLATFORMS = 16;
+const MAX_ENABLED_PLATFORMS = 32;
 
 /// How far a client timestamp may sit from the server's clock.
 ///
