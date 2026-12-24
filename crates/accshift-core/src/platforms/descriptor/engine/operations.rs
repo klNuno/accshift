@@ -548,6 +548,17 @@ impl DescriptorService {
         let mut job = self.jobs.touch(setup_id)?;
         let start = self.generation()?;
         let runtime = self.runtime(app)?;
+        let synthetic = matches!(runtime.profile.identity.source, IdentitySource::Synthetic);
+        // The add left nobody in place. A switch has put an account there since,
+        // whose session would pass for a new one.
+        if synthetic
+            && self
+                .current_from(&runtime, &config::load_config(app))
+                .is_some()
+        {
+            self.jobs.remove(setup_id);
+            return Ok(make_setup_status(setup_id, "failed", "", "", ""));
+        }
         let on_successor = self.is_successor(runtime.profile);
         let away = job.on_successor && !on_successor;
         if on_successor && !job.on_successor {
@@ -664,7 +675,6 @@ impl DescriptorService {
             return keep_waiting();
         }
 
-        let synthetic = matches!(runtime.profile.identity.source, IdentitySource::Synthetic);
         let key = if synthetic {
             generate_account_id()
         } else {

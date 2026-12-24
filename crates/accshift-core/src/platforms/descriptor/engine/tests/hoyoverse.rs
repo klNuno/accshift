@@ -319,11 +319,40 @@ fn a_session_changed_inside_the_game_can_be_taken_back() {
     game.switch(&anna).unwrap();
     assert_eq!(game.who(), "Carla");
 
+    // The game writes its store again each time it opens.
+    game.write_store(b"Carla", 8200);
     game.service.restore_previous(&*game.ctx, &anna).unwrap();
     assert_eq!(game.who(), "Anna");
+    game.write_store(b"Anna", 8200);
     game.switch(&ben).unwrap();
     game.switch(&anna).unwrap();
     assert_eq!(game.who(), "Anna");
+}
+
+/// A link, a persona or a terminal can switch while an add waits: the session it
+/// puts in place is no new account.
+#[test]
+fn a_switch_during_an_add_ends_it() {
+    let game = machine("hoyo-switch-during-add");
+    let (anna, ben) = game.with_two_accounts();
+    let setup = game.begin().unwrap();
+    assert_eq!(setup.state, "waiting_for_client");
+    game.switch(&anna).unwrap();
+
+    // Open since that switch, and it stays so.
+    *game.service.probes.open.lock().unwrap() = Some(GAME.to_string());
+    *game.service.probes.stuck.lock().unwrap() = vec![GAME.to_string()];
+    assert_eq!(game.poll(&setup).state, "failed");
+    assert_eq!(game.accounts(), 2);
+    assert_eq!(
+        game.service.current_account_id(&*game.ctx).as_ref(),
+        Some(&anna)
+    );
+
+    *game.service.probes.open.lock().unwrap() = None;
+    game.service.probes.stuck.lock().unwrap().clear();
+    game.switch(&ben).unwrap();
+    assert_eq!(game.who(), "Ben");
 }
 
 #[test]
