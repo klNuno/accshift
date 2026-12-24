@@ -128,10 +128,10 @@ impl Place {
         Ok(())
     }
 
-    /// Whether `step` writes there.
+    /// Whether `step` writes there. An add may clear a folder piece by piece.
     fn is_of(&self, step: &Undo) -> bool {
         match self {
-            Place::Path { live, .. } => step.live() == Some(live),
+            Place::Path { live, .. } => step.live().is_some_and(|to| to.starts_with(live)),
             Place::Value { .. } | Place::Credential { .. } => step.live().is_none(),
         }
     }

@@ -252,6 +252,33 @@ fn an_undo_that_fails_is_tried_again() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Regression: the folder was put back over the new session, piece by piece.
+#[test]
+fn a_session_signed_in_to_after_an_add_was_cut_stays_whole() {
+    let _config = config_guard();
+    for step in 0..=3 {
+        let _registry = reg::fake::install();
+        let root = scratch("cut-add-used");
+        let live = root.join("live");
+        let ctx = TempCtx { root: root.clone() };
+        let service = clearing_service(&live);
+        sign_in(&live, "aaaa");
+        config_bridge::touch_account(&ctx, "gog", "aaaa", 1).unwrap();
+        fs::create_dir_all(live.join("auth/Cache")).unwrap();
+        fs::write(live.join("auth/Cache/data_0"), "pictures").unwrap();
+
+        *service.probes.power_cut_at.lock().unwrap() = Some(step);
+        let add = std::panic::AssertUnwindSafe(|| begin(&service, &ctx).map(drop));
+        assert!(std::panic::catch_unwind(add).is_err(), "not cut at {step}");
+        *service.probes.power_cut_at.lock().unwrap() = None;
+        sign_in(&live, "cccccc");
+
+        service.undo_interrupted_restore(&ctx).unwrap();
+        assert_eq!(live_owners(&live), ["cccccc"; 3], "step {step}");
+        assert_eq!(leftovers(&live), Vec::<String>::new(), "step {step}");
+    }
+}
+
 // Regression: the launcher was started again on a mix of two accounts.
 #[test]
 fn a_launcher_is_not_started_again_on_a_half_undone_session() {
