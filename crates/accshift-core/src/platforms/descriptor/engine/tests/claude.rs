@@ -244,7 +244,7 @@ fn an_id_without_a_token_stops_and_erases_nothing() {
             claude.edit(&[
                 ("oauth:tokenCacheV2", Value::Null),
                 ("oauth:tokenCache", Value::Null),
-                ("oauth:tokenCacheV9", "somewhere else".into()),
+                ("session", "somewhere else".into()),
             ])
         };
         let claude = machine(install, "no-token");
@@ -263,6 +263,99 @@ fn an_id_without_a_token_stops_and_erases_nothing() {
         claude.assert_stops(&[ONE, TWO]);
         let listed = [(ONE, true), (TWO, true), (THREE, false)];
         assert_eq!(claude.listed(), listed.map(|(id, copy)| (id.into(), copy)));
+    }
+}
+
+/// A copy the account has does not make up for a session nobody saw.
+#[test]
+fn an_add_leaves_a_listed_account_whose_session_it_does_not_see() {
+    for install in INSTALLS {
+        let claude = machine(install, "listed-no-token").with_two_accounts();
+        claude.edit(&[
+            ("oauth:tokenCacheV2", Value::Null),
+            ("oauth:tokenCache", Value::Null),
+            ("session", "somewhere else".into()),
+        ]);
+        let before = claude.files();
+        let setup = claude.begin().unwrap();
+        assert_eq!(claude.poll(&setup).0, "waiting_for_client");
+        assert!(claude.files() == before, "the session changed");
+        claude.edit(&[("session", Value::Null)]);
+        claude.sign_in(THREE);
+        assert_eq!(claude.poll(&setup), ("ready".into(), THREE.into()));
+        claude.switch(TWO).unwrap();
+        claude.assert_signed_in(Some(TWO));
+    }
+}
+
+/// The app has renamed its token cache once, and left the old one in place.
+#[test]
+fn a_token_cache_of_a_later_version_goes_with_its_account() {
+    for install in INSTALLS {
+        let claude = machine(install, "later-version").with_two_accounts();
+        let third = |claude: &Machine| claude.config().get("oauth:tokenCacheV3").cloned();
+        claude.edit(&[("oauth:tokenCacheV3", "newer token of TWO".into())]);
+        claude.switch(ONE).unwrap();
+        claude.assert_signed_in(Some(ONE));
+        assert_eq!(third(&claude), None);
+        claude.edit(&[
+            ("oauth:tokenCacheV3", "newer token of ONE".into()),
+            ("oauth:tokenCacheV2", Value::Null),
+            ("oauth:tokenCache", Value::Null),
+        ]);
+        claude.switch(TWO).unwrap();
+        claude.assert_signed_in(Some(TWO));
+        assert_eq!(third(&claude), Some("newer token of TWO".into()));
+        claude.switch(ONE).unwrap();
+        assert_eq!(third(&claude), Some("newer token of ONE".into()));
+        assert_eq!(claude.config().get("oauth:tokenCacheV2"), None);
+    }
+}
+
+/// The web session is in the cookies: the tokens alone are half an account.
+#[test]
+fn a_session_without_its_cookies_is_neither_listed_nor_erased() {
+    for install in INSTALLS {
+        let claude = machine(install, "no-cookies");
+        claude.sign_in(ONE);
+        fs::remove_file(claude.data("Network/Cookies")).unwrap();
+        claude.assert_stops(&[]);
+        assert_eq!(claude.listed(), [(ONE.into(), false)], "no copy to offer");
+    }
+}
+
+/// The app writes its cookies up to 30 s after a sign-in.
+#[test]
+fn an_add_leaves_the_app_open_until_its_cookies_are_written() {
+    const APP: &str = "nothing-here.exe";
+    for install in INSTALLS {
+        let mut claude = machine(install, "cookies-late").with_two_accounts();
+        let mut descriptor = harmless(shipped());
+        for profile in descriptor.os.values_mut() {
+            let next = profile.successor.as_deref_mut().unwrap();
+            for (close, setup) in [
+                (&mut next.close, &mut next.setup),
+                (&mut profile.close, &mut profile.setup),
+            ] {
+                assert!(setup.settle_ms > 30_000);
+                setup.settle_ms = 400;
+                close.processes = vec![APP.to_string()];
+            }
+        }
+        claude.service = on(&claude.root, descriptor, DescriptorOrigin::Embedded);
+        let setup = claude.begin().unwrap();
+        *claude.service.probes.open.lock().unwrap() = Some(APP.to_string());
+        claude.sign_in(THREE);
+        put(&claude.data("Network/Cookies"), "nobody yet");
+        assert_eq!(claude.poll(&setup).0, "waiting_for_login");
+        put(&claude.data("Network/Cookies"), "cookies of THREE");
+        assert_eq!(claude.poll(&setup).0, "waiting_for_login");
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        assert_eq!(claude.poll(&setup), ("ready".into(), THREE.into()));
+        claude.switch(ONE).unwrap();
+        claude.switch(THREE).unwrap();
+        let cookies = fs::read_to_string(claude.data("Network/Cookies"));
+        assert_eq!(cookies.unwrap(), "cookies of THREE");
     }
 }
 

@@ -304,6 +304,15 @@ fn a_member_belongs_to_one_item_and_its_file_to_no_other_kind() {
         refused(|p| p["state"]["jsonMembers"][0]["members"] = serde_json::json!([])),
         "[0].members"
     );
+    // A name with a star takes in what another item holds.
+    assert_eq!(
+        refused(|p| p["state"]["jsonMembers"][1]["members"] = serde_json::json!(["oauth:*"])),
+        "[1].members[0]"
+    );
+    assert_eq!(
+        refused(|p| p["state"]["jsonMembers"][0]["members"] = serde_json::json!(["*"])),
+        "[0].members"
+    );
     assert_eq!(
         refused(|p| p["state"]["files"][0]["live"] = p["state"]["jsonMembers"][0]["live"].clone()),
         "[0].live"

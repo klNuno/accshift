@@ -46,8 +46,7 @@
             "live": "${APPDATA}/Claude/config.json",
             "snapshot": "direct-tokens.json",
             "members": [
-              "oauth:tokenCacheV2",
-              "oauth:tokenCache"
+              "oauth:tokenCache*"
             ],
             "snapshotMarker": true,
             "clearOnSetup": true
@@ -76,19 +75,13 @@
         ],
         "captureWhen": [
           {
-            "kind": "anyOf",
-            "conditions": [
-              {
-                "kind": "jsonValue",
-                "path": "${APPDATA}/Claude/config.json",
-                "key": "oauth:tokenCacheV2"
-              },
-              {
-                "kind": "jsonValue",
-                "path": "${APPDATA}/Claude/config.json",
-                "key": "oauth:tokenCache"
-              }
-            ]
+            "kind": "jsonValue",
+            "path": "${APPDATA}/Claude/config.json",
+            "key": "oauth:tokenCache*"
+          },
+          {
+            "kind": "pathNonEmpty",
+            "path": "${APPDATA}/Claude/Network/Cookies"
           }
         ]
       },
@@ -110,19 +103,9 @@
             "kind": "newIdentity"
           },
           {
-            "kind": "anyOf",
-            "conditions": [
-              {
-                "kind": "jsonValue",
-                "path": "${APPDATA}/Claude/config.json",
-                "key": "oauth:tokenCacheV2"
-              },
-              {
-                "kind": "jsonValue",
-                "path": "${APPDATA}/Claude/config.json",
-                "key": "oauth:tokenCache"
-              }
-            ]
+            "kind": "jsonValue",
+            "path": "${APPDATA}/Claude/config.json",
+            "key": "oauth:tokenCache*"
           }
         ],
         "confirm": [
@@ -130,19 +113,9 @@
             "kind": "identityPresent"
           },
           {
-            "kind": "anyOf",
-            "conditions": [
-              {
-                "kind": "jsonValue",
-                "path": "${APPDATA}/Claude/config.json",
-                "key": "oauth:tokenCacheV2"
-              },
-              {
-                "kind": "jsonValue",
-                "path": "${APPDATA}/Claude/config.json",
-                "key": "oauth:tokenCache"
-              }
-            ]
+            "kind": "jsonValue",
+            "path": "${APPDATA}/Claude/config.json",
+            "key": "oauth:tokenCache*"
           },
           {
             "kind": "pathNonEmpty",
@@ -151,6 +124,7 @@
         ],
         "displayNameFromId": true,
         "adoptSignedIn": true,
+        "settleMs": 35000,
         "missingSnapshotHint": "Sign in to this account once first."
       },
       "successor": {
@@ -193,8 +167,7 @@
               "live": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
               "snapshot": "package-tokens.json",
               "members": [
-                "oauth:tokenCacheV2",
-                "oauth:tokenCache"
+                "oauth:tokenCache*"
               ],
               "snapshotMarker": true,
               "clearOnSetup": true
@@ -223,19 +196,13 @@
           ],
           "captureWhen": [
             {
-              "kind": "anyOf",
-              "conditions": [
-                {
-                  "kind": "jsonValue",
-                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
-                  "key": "oauth:tokenCacheV2"
-                },
-                {
-                  "kind": "jsonValue",
-                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
-                  "key": "oauth:tokenCache"
-                }
-              ]
+              "kind": "jsonValue",
+              "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+              "key": "oauth:tokenCache*"
+            },
+            {
+              "kind": "pathNonEmpty",
+              "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/Network/Cookies"
             }
           ]
         },
@@ -257,19 +224,9 @@
               "kind": "newIdentity"
             },
             {
-              "kind": "anyOf",
-              "conditions": [
-                {
-                  "kind": "jsonValue",
-                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
-                  "key": "oauth:tokenCacheV2"
-                },
-                {
-                  "kind": "jsonValue",
-                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
-                  "key": "oauth:tokenCache"
-                }
-              ]
+              "kind": "jsonValue",
+              "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+              "key": "oauth:tokenCache*"
             }
           ],
           "confirm": [
@@ -277,19 +234,9 @@
               "kind": "identityPresent"
             },
             {
-              "kind": "anyOf",
-              "conditions": [
-                {
-                  "kind": "jsonValue",
-                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
-                  "key": "oauth:tokenCacheV2"
-                },
-                {
-                  "kind": "jsonValue",
-                  "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
-                  "key": "oauth:tokenCache"
-                }
-              ]
+              "kind": "jsonValue",
+              "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
+              "key": "oauth:tokenCache*"
             },
             {
               "kind": "pathNonEmpty",
@@ -298,6 +245,7 @@
           ],
           "displayNameFromId": true,
           "adoptSignedIn": true,
+          "settleMs": 35000,
           "missingSnapshotHint": "Sign in to this account once first."
         }
       }

@@ -298,6 +298,7 @@ impl DescriptorService {
                 runtime.profile.setup.adopt_signed_in
                     && !blocked.contains(&found.id)
                     && tracked.is_none()
+                    && !self.may_hold_an_unseen_session(&runtime)
             })
         };
         if let Some(status) = self.try_adopt(app, &runtime, unknown, start, was_running)? {
@@ -318,14 +319,15 @@ impl DescriptorService {
                 known_account_ids: known,
                 started_at: now_unix_ms(),
                 listed_under_another_id,
+                triggered_at: None,
                 closing: false,
                 on_successor: self.is_successor(runtime.profile),
             },
         )?;
 
-        // Nobody is signed in until the flow completes. With nobody signed in
-        // that the descriptor can see, the launcher opens on its sign-in screen
-        // by itself, or on a session that would be lost here.
+        // Nobody is signed in until the flow completes. With no session that the
+        // descriptor can see, the launcher opens on its sign-in screen by itself,
+        // or on a session that would be lost here.
         if !self.may_hold_an_unseen_session(&runtime) {
             self.clear_live_state(app, &runtime)
                 .inspect_err(|_| self.jobs.remove(&setup_id))?;
@@ -576,8 +578,19 @@ impl DescriptorService {
                         .iter()
                         .all(|condition| self.condition_holds(&runtime, condition, input)));
 
-        if !triggered {
-            let status = if self.is_running(app) {
+        let running = self.is_running(app);
+        // Part of the session may still be in the launcher's memory only.
+        let since = triggered.then(|| job.triggered_at.unwrap_or_else(now_unix_ms));
+        if job.triggered_at != since {
+            job.triggered_at = since;
+            self.jobs.insert(setup_id.to_string(), job.clone())?;
+        }
+        let settled = since.is_some_and(|since| {
+            let open_for = now_unix_ms().saturating_sub(since);
+            job.closing || !running || open_for >= setup.settle_ms
+        });
+        if !settled {
+            let status = if running {
                 "waiting_for_login"
             } else {
                 "waiting_for_client"
@@ -714,8 +727,7 @@ impl DescriptorService {
                 Err(_) => false,
             },
             Condition::JsonValue { path, key } => match runtime.spec_path(path) {
-                Ok(resolved) => fs::read_to_string(resolved)
-                    .is_ok_and(|text| json_value(&text, key).is_some_and(|v| !is_empty(&v))),
+                Ok(resolved) => fs::read_to_string(resolved).is_ok_and(|text| json_has(&text, key)),
                 Err(_) => false,
             },
             // One that cannot be read may be there. A capture then fails

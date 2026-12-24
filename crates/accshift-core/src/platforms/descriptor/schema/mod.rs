@@ -628,10 +628,20 @@ impl State {
             .iter()
             .filter(move |item| {
                 Some(&item.live) == path
-                    && member.is_some_and(|member| item.members.iter().any(|name| name == member))
+                    && member.is_some_and(|member| {
+                        item.members.iter().any(|name| names_member(name, member))
+                    })
             })
             .map(|item| item.clear_on_setup);
         files.chain(members)
+    }
+}
+
+/// Whether a member called `name` is one `wanted` asks for.
+pub(crate) fn names_member(wanted: &str, name: &str) -> bool {
+    match wanted.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => name == wanted,
     }
 }
 
@@ -644,7 +654,8 @@ pub struct JsonMembersItem {
     pub live: PathSpec,
     /// File name inside the account's snapshot directory holding the members.
     pub snapshot: String,
-    /// Names of the members, each taken whole: a dot is part of the name.
+    /// Names of the members, each taken whole: a dot is part of the name. One
+    /// that ends with `*` is every member that starts with the rest.
     pub members: Vec<String>,
     /// Taken out of the live file when a setup flow clears the live session.
     #[serde(default)]
@@ -853,6 +864,10 @@ pub struct Setup {
     /// one they were already using. A `synthetic` identity always does it.
     #[serde(default)]
     pub adopt_signed_in: bool,
+    /// How long the launcher stays open once the trigger holds, for one that
+    /// writes part of the session to disk later. No wait once it is closed.
+    #[serde(default)]
+    pub settle_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -875,8 +890,9 @@ pub enum Condition {
     /// A non-empty file written within the window. A stale mtime means the
     /// launcher never flushed the new session.
     PathFresh { path: PathSpec, window_ms: u64 },
-    /// A JSON file with something at `key`, member names joined by dots. An
-    /// empty text, list or object is nothing.
+    /// A JSON file with something at `key`, member names joined by dots. The
+    /// last one may end with `*`, as in `state.jsonMembers`. An empty text, list
+    /// or object is nothing.
     JsonValue { path: PathSpec, key: String },
     /// The Credential Manager holds this entry.
     CredentialPresent { target: String },

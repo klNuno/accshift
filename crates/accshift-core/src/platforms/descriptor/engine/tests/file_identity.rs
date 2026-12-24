@@ -217,7 +217,8 @@ fn an_id_with_no_session_beside_it_stops_an_add_and_a_switch() {
             assert_stops(&service, &ctx, &live, &case);
             assert!(!service.snapshot_root(&ctx, "1111").unwrap().exists());
 
-            // Signed back in, then out: the account has its capture.
+            // Signed back in, then out: the account has its capture. What is
+            // left goes only when nothing tells whether there is a session.
             for switches in [true, false] {
                 sign_in(&live, kind, "1111");
                 service.capture_current_account(&ctx).unwrap();
@@ -229,7 +230,7 @@ fn an_id_with_no_session_beside_it_stops_an_add_and_a_switch() {
                 }
                 let status = service.begin(&ctx).unwrap();
                 assert_eq!(status.state, "waiting_for_client", "{case}");
-                assert!(!live.join("account").exists(), "{case}");
+                assert_eq!(live.join("account").exists(), gate, "{case}");
             }
         }
     }

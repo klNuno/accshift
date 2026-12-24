@@ -139,6 +139,8 @@ struct SetupJob {
     /// The real ids of the accounts listed under one we minted: they are on no
     /// row, and none of them is a new account.
     listed_under_another_id: HashSet<String>,
+    /// Since when the trigger holds, for [`Setup::settle_ms`](super::schema::Setup).
+    triggered_at: Option<u64>,
     /// The user signed in, and the launcher has yet to close.
     closing: bool,
     /// The flow reached the launcher's next generation. While that one updates

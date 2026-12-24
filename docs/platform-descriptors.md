@@ -244,8 +244,8 @@ With `jsonFile` and `iniFile` both also stop there without `captureWhen`, whatev
 Nothing says then whether a sign-out ends the copies, so the user is asked to sign in
 if the launcher wants it, and not to sign out.
 
-With those two, when the file names nobody and `captureWhen` finds no session either,
-an add clears nothing: the launcher opens on its sign-in screen by itself, or on a
+With those two, when `captureWhen` finds no session, an add clears nothing, whether the
+file names somebody or not: the launcher opens on its sign-in screen by itself, or on a
 session kept somewhere the descriptor does not look.
 
 ### `state`: what is captured and restored
@@ -297,7 +297,7 @@ time at each switch. `jsonMembers` captures the members you name and nothing els
   {
     "live": "${APPDATA}/Acme/config.json",
     "snapshot": "tokens.json",
-    "members": ["oauth:tokenCache", "oauth:tokenCacheV2"],
+    "members": ["oauth:tokenCache*"],
     "snapshotMarker": true,
     "clearOnSetup": true
   },
@@ -312,7 +312,8 @@ time at each switch. `jsonMembers` captures the members you name and nothing els
 
 - `members` are names at the top level of the file. A name is taken whole: `a.b` and
   `a:b` are each one member, not a path. To hold something deeper, name the member
-  that contains it.
+  that contains it. A name that ends with `*` is every member that starts with the rest,
+  for a launcher that adds a version to it.
 - A restore writes the captured members into the live file, removes the named ones the
   account does not have, and leaves every other byte as it is. When the live file does
   not exist, it is made of the captured members alone.
@@ -366,10 +367,14 @@ captured. `captureWhen` takes the same conditions:
 | `identityPresent`   | The identity source gives an id.                                                                  |
 | `pathNonEmpty`      | `path` has content. `recursive` also looks in the folders below.                                  |
 | `pathFresh`         | `path` has content written in the last `windowMs`.                                                |
-| `jsonValue`         | The JSON file at `path` holds something at `key`, member names joined by dots: `session.tokens`.  |
+| `jsonValue`         | The JSON file at `path` holds something at `key`, names joined by dots, `*` last: `a.tokens*`.    |
 | `credentialPresent` | The Credential Manager holds `target`, or cannot say.                                             |
 | `anyOf`             | One of `conditions` does.                                                                         |
 | `sinceStart`        | `ms` have passed since the add started.                                                           |
+
+`settleMs` leaves the launcher open that long once `trigger` holds. A launcher made with
+a web browser writes its cookies up to 30 seconds late, and closing it sooner loses them.
+There is no wait when the user closes it first.
 
 `adoptSignedIn` takes the session already on the machine as the new account,
 instead of wiping it and asking the user to sign in again. With `synthetic`, an add
