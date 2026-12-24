@@ -352,6 +352,27 @@ fn a_launcher_that_does_not_start_is_told_from_a_failed_switch() {
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
+#[test]
+fn an_add_goes_on_when_the_launcher_does_not_start() {
+    let _config = config_guard();
+    let (service, ctx, live) = with_a_launcher("add-not-started");
+    let program = ctx.root.join("Demo.exe");
+    fs::write(&program, b"not a program").unwrap();
+    config_bridge::set_path_override(&ctx, "gog", &program.display().to_string()).unwrap();
+
+    let setup = service.begin(&ctx).unwrap();
+    assert_eq!(setup.state, "waiting_for_client");
+    assert!(!live.join("session.json").exists());
+
+    // There is nothing the user could open when it is not installed.
+    config_bridge::set_path_override(&ctx, "gog", "").unwrap();
+    assert_eq!(
+        service.begin(&ctx).unwrap_err(),
+        "Could not locate Test Launcher executable"
+    );
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
 /// [`overwritten`] on a launcher that accshift has to start.
 fn with_a_launcher(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     let root = scratch(tag);

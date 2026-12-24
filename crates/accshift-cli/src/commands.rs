@@ -11,6 +11,7 @@ use crate::i18n::Tr;
 use crate::output::{self, emit_err, emit_err_with, emit_json_ok, Format};
 use crate::personas::{self, Assignment, Persona, PersonaLookupError};
 use crate::{build_ctx, classify, exit, guard_switch, settings};
+use accshift_core::platforms::descriptor::switched_without_launcher;
 use accshift_core::platforms::get_service;
 use accshift_core::platforms::steam::switch_params::{
     steam_switch_params, CloseGame, SteamSwitchDefaults, SteamSwitchOverrides,
@@ -594,13 +595,16 @@ fn switch_step(ctx: &AppCtx, params: &Value, tr: Tr, step: &Assignment) -> Resul
                 exit::UNKNOWN_ACCOUNT,
             )
         })?;
-    service
-        .switch_account(ctx.clone(), &target, params.clone())
-        .map_err(|e| {
-            let message = e.to_string();
-            let (code, status) = classify(&e, &message);
-            fail(code, message, status)
-        })
+    let Err(e) = service.switch_account(ctx.clone(), &target, params.clone()) else {
+        return Ok(());
+    };
+    let message = e.to_string();
+    // The account is the one asked for: the other platforms go on, as in the app.
+    if switched_without_launcher(&message).is_some() {
+        return Ok(());
+    }
+    let (code, status) = classify(&e, &message);
+    Err(fail(code, message, status))
 }
 
 pub fn cmd_persona(format: Format, query: &str, close_game: bool) -> u8 {

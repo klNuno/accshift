@@ -228,14 +228,17 @@ impl DescriptorService {
             }
         };
 
-        self.launch(app, start.profile).inspect_err(|e| {
+        // The session is kept and cleared by now. When the user refused the
+        // prompt that starts it, they can still open the launcher themselves.
+        if let Err(error) = self.launch(app, start.profile) {
             log_platform_error(
                 app,
                 &source,
                 &format!("{} setup launch failed", self.descriptor.short_name),
-                e.clone(),
+                error,
             );
-        })?;
+            self.require_launcher(app, start.profile)?;
+        }
 
         Ok(make_setup_status(
             &setup_id,

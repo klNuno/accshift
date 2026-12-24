@@ -136,10 +136,7 @@ impl Machine {
     /// Windows gives the right, as it would once the user accepts: the same
     /// command, which the owner of a folder needs no administrator for.
     fn accept(&self) {
-        *self.service.probes.grant.lock().unwrap() = Some(Box::new(|folder: &Path| {
-            let (program, args) = crate::os::write_access_command(folder).unwrap();
-            run(&program, &args);
-        }));
+        *self.service.probes.grant.lock().unwrap() = Some(Box::new(give_write_access));
     }
 
     fn asked(&self) -> Vec<PathBuf> {
@@ -171,6 +168,11 @@ impl Machine {
         walk(&self.root, &mut tree);
         tree
     }
+}
+
+fn give_write_access(folder: &Path) {
+    let (program, args) = crate::os::write_access_command(folder).unwrap();
+    run(&program, &args);
 }
 
 fn run(program: &str, args: &[String]) {
@@ -361,6 +363,27 @@ fn nothing_changes_when_write_access_is_refused() {
 
     game.accept();
     game.switch(&ben).unwrap();
+    assert_eq!(game.who(), "Ben");
+}
+
+/// The prompt can stay open for long. The game writes its store while it runs.
+#[test]
+fn a_game_started_while_windows_asks_stops_the_switch() {
+    let mut game = machine("hoyo-started-meanwhile");
+    let (anna, _) = game.with_two_accounts();
+    game.lock();
+    let open = game.service.probes.stuck.clone();
+    *game.service.probes.grant.lock().unwrap() = Some(Box::new(move |folder: &Path| {
+        give_write_access(folder);
+        *open.lock().unwrap() = vec![GAME.to_string()];
+    }));
+
+    let error = game.switch(&anna).unwrap_err();
+    assert_eq!(
+        launcher_still_running(&error),
+        Some(("Petit Planet", GAME)),
+        "{error}"
+    );
     assert_eq!(game.who(), "Ben");
 }
 

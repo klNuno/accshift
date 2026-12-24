@@ -176,7 +176,7 @@ struct TestProbes {
     log_reads: std::sync::atomic::AtomicUsize,
     /// Processes that refuse to close, as [`crate::os::quit_processes_and_wait`]
     /// reports them.
-    stuck: std::sync::Mutex<Vec<String>>,
+    stuck: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// The one process that runs, `None` to look at the machine.
     open: std::sync::Mutex<Option<String>>,
     /// When it was started, in Unix milliseconds.

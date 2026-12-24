@@ -19,11 +19,16 @@ impl DescriptorService {
         let Some(folder) = &runtime.profile.state.write_access else {
             return Ok(());
         };
-        let outcome = self.open_folder_for_writing(app, runtime, folder);
-        if outcome.is_err() {
-            *closed = false;
+        match self.open_folder_for_writing(app, runtime, folder) {
+            // The prompt can stay open for long, and the game be started in
+            // the meantime.
+            Ok(true) => self.quit_and_wait(app, closed),
+            Ok(false) => Ok(()),
+            Err(error) => {
+                *closed = false;
+                Err(error)
+            }
         }
-        outcome
     }
 
     /// Whether the folder the descriptor asks for is there.
@@ -32,12 +37,13 @@ impl DescriptorService {
         folder.is_some_and(|folder| runtime.path(folder).is_ok_and(|folder| folder.is_dir()))
     }
 
+    /// Whether Windows had to be asked.
     fn open_folder_for_writing(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         folder: &PathTemplate,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let folder = runtime.path(folder)?;
         let game = PathTemplate::new(format!("${{{INSTALL_DIR}}}"));
         let game = runtime.resolver.resolve(&game)?;
@@ -51,12 +57,12 @@ impl DescriptorService {
             // The restore makes the folder, where it may.
             let above = up_to_game().find(|place| place.is_dir());
             return match above {
-                Some(above) if can_write_in(above) => Ok(()),
+                Some(above) if can_write_in(above) => Ok(false),
                 _ => Err(format!("{name}{NEVER_STARTED}")),
             };
         }
         if can_write_in(&folder) {
-            return Ok(());
+            return Ok(false);
         }
         // The right would be given where the link leads.
         if let Some(link) = up_to_game().find(|place| place.is_symlink()) {
@@ -78,7 +84,7 @@ impl DescriptorService {
             }
         }
         if can_write_in(&folder) {
-            Ok(())
+            Ok(true)
         } else {
             Err(format!("{name}{WRITE_REFUSED}"))
         }
