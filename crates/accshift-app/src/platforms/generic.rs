@@ -382,7 +382,7 @@ mod tests {
     fn a_folder_that_stays_read_only_has_its_own_toasts() {
         for (message, key) in [
             (
-                "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. Nothing was changed. Try again, and accept when Windows asks.",
+                "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. The account was not changed. Try again, and accept when Windows asks.",
                 "toast.writeRefused",
             ),
             (

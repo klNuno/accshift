@@ -359,7 +359,7 @@ fn a_folder_that_stays_read_only_exits_as_a_permission_error() {
     use accshift_core::error::PlatformError;
     for (message, code) in [
         (
-            "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. Nothing was changed. Try again, and accept when Windows asks.",
+            "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. The account was not changed. Try again, and accept when Windows asks.",
             "write_access_refused",
         ),
         (

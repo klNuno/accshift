@@ -80,8 +80,9 @@ cannot be encrypted is left exactly as it was rather than deleted.
 ### Write access to a game's folder
 
 Some games are installed where a user only reads, and keep the session in their own
-folder. For those, and only when accshift cannot write there, a switch or an add makes
-Windows ask once whether to run its own `icacls.exe` as administrator:
+folder. For those, and only when accshift cannot write there, a switch, an add or the
+return to a previous session makes Windows ask once whether to run its own `icacls.exe`
+as administrator:
 
 - **what**: the right to modify, inherited by what is inside. No script, no shell,
   nothing else runs as administrator, and accshift itself does not;
@@ -93,8 +94,8 @@ Windows ask once whether to run its own `icacls.exe` as administrator:
 
 Any program running as you can then change that folder as well, and a game that runs
 as administrator reads it: that is the price of replacing the session there. The folder
-of the game's own program is never asked for. Refusing leaves everything as it was. To
-undo it, in a terminal run as administrator:
+of the game's own program is never asked for. Refusing changes no session, but the game,
+if it was open, has been closed by then. To undo it, in a terminal run as administrator:
 `icacls "<folder>" /remove:g "<your Windows user name>"`.
 
 ### What the PIN lock does, and what it does not

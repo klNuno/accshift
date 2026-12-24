@@ -729,7 +729,7 @@ pub fn launcher_replaced(message: &str) -> Option<&str> {
 }
 
 /// What follows the name of a launcher whose session folder stays read only.
-const WRITE_REFUSED: &str = ": Windows must allow accshift once to write in the folder where this game keeps its session. Nothing was changed. Try again, and accept when Windows asks.";
+const WRITE_REFUSED: &str = ": Windows must allow accshift once to write in the folder where this game keeps its session. The account was not changed. Try again, and accept when Windows asks.";
 
 /// The launcher named by the error of an operation that stopped because Windows
 /// did not let accshift write in its folder, `None` for any other error.
