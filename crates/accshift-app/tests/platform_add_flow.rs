@@ -463,7 +463,9 @@ fn a_shipped_launcher_without_texts_of_its_own_is_named_too() {
                 };
                 assert!(
                     shown.iter().any(|text| text.contains(name))
-                        && !shown.iter().any(|text| text.contains(".setup")),
+                        && !shown
+                            .iter()
+                            .any(|text| text.contains(".setup") || text.contains('{')),
                     "{id} {state} in {locale:?}: {shown:?}"
                 );
             }
