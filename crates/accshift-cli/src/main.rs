@@ -616,7 +616,11 @@ fn classify(error: &accshift_core::error::PlatformError, message: &str) -> (&'st
         || message.contains("Invalid EA account ID")
         || message.contains("Invalid Rockstar account ID")
         || message.contains("Invalid Claude account ID")
-        || message.contains("Invalid Antigravity account ID");
+        || message.contains("Invalid Antigravity account ID")
+        || message.contains("Invalid Genshin account ID")
+        || message.contains("Invalid Star Rail account ID")
+        || message.contains("Invalid Zenless account ID")
+        || message.contains("Invalid Petit Planet account ID");
     if unknown_account {
         ("unknown_account", exit::UNKNOWN_ACCOUNT)
     } else if write_refused(message).is_some() {

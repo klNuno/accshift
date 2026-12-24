@@ -1,0 +1,79 @@
+{
+  "id": "zenless",
+  "schemaVersion": 1,
+  "name": "Zenless Zone Zero",
+  "shortName": "Zenless",
+  "os": {
+    "windows": {
+      "roots": { "files": ["${installDir}/ZenlessZoneZero_Data/SDKCaches"] },
+      "detect": { "executableResolves": true },
+      "executable": {
+        "fileName": "ZenlessZoneZero.exe",
+        "candidates": [
+          {
+            "kind": "registry",
+            "root": "HKCU",
+            "key": "Software\\Cognosphere\\HYP\\1_0\\nap_global",
+            "value": "GameInstallPath"
+          },
+          {
+            "kind": "path",
+            "template": "${ProgramFiles}/HoYoPlay/games/ZenlessZoneZero Game/ZenlessZoneZero.exe"
+          }
+        ]
+      },
+      "identity": {
+        "source": { "kind": "synthetic" },
+        "format": { "charset": "alphanumeric", "maxLength": 64 },
+        "current": "config"
+      },
+      "state": {
+        "directories": [
+          {
+            "live": "${installDir}/ZenlessZoneZero_Data/SDKCaches/HoYoPass",
+            "snapshot": "HoYoPass",
+            "clearOnSetup": true,
+            "snapshotMarker": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/ZenlessZoneZero_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "writeAccess": "${installDir}/ZenlessZoneZero_Data/SDKCaches"
+      },
+      "close": {
+        "processes": ["ZenlessZoneZero.exe"],
+        "timeoutMs": 8000,
+        "settleMs": 500,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/ZenlessZoneZero_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/ZenlessZoneZero_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "settleMs": 10000,
+        "displayNameFromId": false,
+        "missingSnapshotHint": "Add this account through setup first."
+      }
+    }
+  }
+}

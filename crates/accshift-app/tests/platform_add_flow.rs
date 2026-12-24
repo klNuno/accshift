@@ -450,6 +450,10 @@ fn a_shipped_launcher_without_texts_of_its_own_is_named_too() {
         ("rockstar", "Rockstar Games Launcher"),
         ("claude", "Claude"),
         ("antigravity", "Antigravity"),
+        ("genshin", "Genshin Impact"),
+        ("starrail", "Honkai: Star Rail"),
+        ("zenless", "Zenless Zone Zero"),
+        ("petitplanet", "Petit Planet"),
     ] {
         for state in ["waiting_for_client", "waiting_for_login", "failed"] {
             let mut rig = Rig::new(id);

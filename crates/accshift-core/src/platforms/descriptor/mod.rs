@@ -60,6 +60,13 @@ const EMBEDDED: &[(&str, &str)] = &[
         "antigravity.json",
         include_str!("descriptors/antigravity.json"),
     ),
+    ("genshin.json", include_str!("descriptors/genshin.json")),
+    ("starrail.json", include_str!("descriptors/starrail.json")),
+    ("zenless.json", include_str!("descriptors/zenless.json")),
+    (
+        "petitplanet.json",
+        include_str!("descriptors/petitplanet.json"),
+    ),
 ];
 
 /// Parses every shipped descriptor, keeping the failures rather than hiding
@@ -529,6 +536,10 @@ mod tests {
             (ids::ROCKSTAR, "Rockstar", "Rockstar Games Launcher"),
             (ids::CLAUDE, "Claude", "Claude"),
             (ids::ANTIGRAVITY, "Antigravity", "Antigravity"),
+            (ids::GENSHIN, "Genshin", "Genshin Impact"),
+            (ids::STARRAIL, "Star Rail", "Honkai: Star Rail"),
+            (ids::ZENLESS, "Zenless", "Zenless Zone Zero"),
+            (ids::PETITPLANET, "Petit Planet", "Petit Planet"),
         ] {
             let descriptor = loaded.iter().find(|d| d.id == id).unwrap();
             assert_eq!(descriptor.short_name, short_name);
@@ -583,6 +594,10 @@ mod tests {
             "rockstar",
             "claude",
             "antigravity",
+            "genshin",
+            "starrail",
+            "zenless",
+            "petitplanet",
         ] {
             assert!(ids.contains(&expected), "{expected} has no service");
         }

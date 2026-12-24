@@ -1,6 +1,7 @@
 //! Platforms driven entirely by the shared `platform_*` commands:
 //! `battle-net`, `ubisoft`, `epic`, `gog`, `jagex`, `discord`, `ea`,
-//! `rockstar`, `claude`, `antigravity`, and any platform from a user descriptor.
+//! `rockstar`, `claude`, `antigravity`, the HoYoverse games, and any platform
+//! from a user descriptor.
 //!
 //! What differs between them (account mapping, copy entries, the masked
 //! switch log id, the forget toast parameters) is a closed set,
@@ -91,6 +92,10 @@ impl GenericConfig {
             "rockstar" => Self::user("Rockstar Games Launcher"),
             "claude" => Self::user("Claude"),
             "antigravity" => Self::user("Antigravity"),
+            "genshin" => Self::user("Genshin Impact"),
+            "starrail" => Self::user("Honkai: Star Rail"),
+            "zenless" => Self::user("Zenless Zone Zero"),
+            "petitplanet" => Self::user("Petit Planet"),
             _ => return None,
         })
     }

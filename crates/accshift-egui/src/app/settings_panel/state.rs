@@ -175,6 +175,10 @@ fn settings_tab_key(id: &str) -> Option<&'static str> {
         "rockstar" => "settings.rockstar",
         "claude" => "settings.claude",
         "antigravity" => "settings.antigravity",
+        "genshin" => "settings.genshin",
+        "starrail" => "settings.starrail",
+        "zenless" => "settings.zenless",
+        "petitplanet" => "settings.petitplanet",
         _ => return None,
     })
 }

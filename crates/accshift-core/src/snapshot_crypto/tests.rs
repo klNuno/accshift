@@ -400,7 +400,11 @@ fn snapshot_platform_ids_cover_the_snapshot_platforms() {
             "ea",
             "rockstar",
             "claude",
-            "antigravity"
+            "antigravity",
+            "genshin",
+            "starrail",
+            "zenless",
+            "petitplanet"
         ]
     );
 }

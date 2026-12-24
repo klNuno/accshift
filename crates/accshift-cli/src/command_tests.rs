@@ -403,6 +403,30 @@ fn real_payloads() -> Vec<RealPayload> {
             "Antigravity Main",
             "antigravity",
         ),
+        (
+            "genshin",
+            "00112233445566778899aabbccddeeff",
+            "Genshin Impact Main",
+            "genshin",
+        ),
+        (
+            "starrail",
+            "00112233445566778899aabbccddeeff",
+            "Honkai: Star Rail Main",
+            "starrail",
+        ),
+        (
+            "zenless",
+            "00112233445566778899aabbccddeeff",
+            "Zenless Zone Zero Main",
+            "zenless",
+        ),
+        (
+            "petitplanet",
+            "00112233445566778899aabbccddeeff",
+            "Petit Planet Main",
+            "petitplanet",
+        ),
         ("ea", "ea1", "EA Main", "ea"),
         (
             "ubisoft",

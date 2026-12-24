@@ -1,0 +1,79 @@
+{
+  "id": "petitplanet",
+  "schemaVersion": 1,
+  "name": "Petit Planet",
+  "shortName": "Petit Planet",
+  "os": {
+    "windows": {
+      "roots": { "files": ["${installDir}/PetitPlanet_Data/SDKCaches"] },
+      "detect": { "executableResolves": true },
+      "executable": {
+        "fileName": "PetitPlanet.exe",
+        "candidates": [
+          {
+            "kind": "registry",
+            "root": "HKCU",
+            "key": "Software\\Cognosphere\\HYP\\1_0\\hyg_global",
+            "value": "GameInstallPath"
+          },
+          {
+            "kind": "path",
+            "template": "${ProgramFiles}/HoYoPlay/games/Petit Planet Game/PetitPlanet.exe"
+          }
+        ]
+      },
+      "identity": {
+        "source": { "kind": "synthetic" },
+        "format": { "charset": "alphanumeric", "maxLength": 64 },
+        "current": "config"
+      },
+      "state": {
+        "directories": [
+          {
+            "live": "${installDir}/PetitPlanet_Data/SDKCaches/HoYoPass",
+            "snapshot": "HoYoPass",
+            "clearOnSetup": true,
+            "snapshotMarker": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/PetitPlanet_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "writeAccess": "${installDir}/PetitPlanet_Data/SDKCaches"
+      },
+      "close": {
+        "processes": ["PetitPlanet.exe"],
+        "timeoutMs": 8000,
+        "settleMs": 500,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/PetitPlanet_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/PetitPlanet_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "settleMs": 10000,
+        "displayNameFromId": false,
+        "missingSnapshotHint": "Add this account through setup first."
+      }
+    }
+  }
+}

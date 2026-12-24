@@ -38,6 +38,10 @@ export const PLATFORM_NAMES = Object.freeze({
   rockstar: "Rockstar Games Launcher",
   claude: "Claude",
   antigravity: "Antigravity",
+  genshin: "Genshin Impact",
+  starrail: "Honkai: Star Rail",
+  zenless: "Zenless Zone Zero",
+  petitplanet: "Petit Planet",
 });
 
 /**
@@ -200,7 +204,7 @@ export function normalizeAccount(platformId, raw) {
     }
     default:
       // Descriptor platforms (epic, gog, ubisoft, jagex, discord, ea,
-      // rockstar, claude, antigravity, user ones).
+      // rockstar, claude, antigravity, the HoYoverse games, user ones).
       id = first(raw, "accountId", "uuid", "id", "userId", "email", "username");
       name = first(raw, "label", "displayName", "personaName", "username");
   }

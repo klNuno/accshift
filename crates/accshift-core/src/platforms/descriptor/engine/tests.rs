@@ -12,6 +12,7 @@ mod closing;
 mod ea;
 mod epic;
 mod file_identity;
+mod hoyoverse;
 mod interrupted;
 mod journal_writes;
 mod json_members;

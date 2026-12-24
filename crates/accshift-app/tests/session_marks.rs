@@ -267,6 +267,10 @@ fn platforms_without_session_sources_ask_nothing() {
         "rockstar",
         "claude",
         "antigravity",
+        "genshin",
+        "starrail",
+        "zenless",
+        "petitplanet",
     ] {
         let adapter = PlatformAdapter::shipped(platform).expect(platform);
         assert!(!adapter.has_session_marks(), "{platform}");
