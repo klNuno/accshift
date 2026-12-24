@@ -723,7 +723,7 @@
   "settings.petitplanet": "Petit Planet",
   "settings.petitplanetPath": "Petit Planet executable",
   "settings.showPetitplanetLastLogin": "Show last login",
-  "hoyoverse.setupWaitingForLogin": "Sign in to the {platform} account you want to add, then close the game: the account is saved when it closes. To change account in the game, always keep the sign-in history: erasing it ends the saved session.",
+  "hoyoverse.setupWaitingForLogin": "Sign in to the {platform} account you want to add, then close the game: the account is saved when it closes. Afterwards, change account here, not in the game, and never erase the sign-in history there: it ends the saved session.",
   "color.none": "Default",
   "color.blue": "Blue",
   "color.cyan": "Cyan",

@@ -723,7 +723,7 @@
   "settings.petitplanet": "Petit Planet",
   "settings.petitplanetPath": "Executável do Petit Planet",
   "settings.showPetitplanetLastLogin": "Mostrar último login",
-  "hoyoverse.setupWaitingForLogin": "Entre na conta {platform} que você quer adicionar e feche o jogo: a conta é salva quando ele fecha. Para trocar de conta dentro do jogo, escolha sempre manter o histórico de login: apagá-lo encerra a sessão salva.",
+  "hoyoverse.setupWaitingForLogin": "Entre na conta {platform} que você quer adicionar e feche o jogo: a conta é salva quando ele fecha. Depois, troque de conta aqui, não no jogo, e nunca apague lá o histórico de login: isso encerra a sessão salva.",
   "color.none": "Padrão",
   "color.blue": "Azul",
   "color.cyan": "Ciano",

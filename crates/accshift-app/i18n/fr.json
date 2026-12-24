@@ -723,7 +723,7 @@
   "settings.petitplanet": "Petit Planet",
   "settings.petitplanetPath": "Exécutable Petit Planet",
   "settings.showPetitplanetLastLogin": "Afficher la dernière connexion",
-  "hoyoverse.setupWaitingForLogin": "Connecte-toi au compte {platform} que tu veux ajouter, puis ferme le jeu : le compte s'enregistre à la fermeture. Pour changer de compte dans le jeu, choisis \"Quitter et conserver l'historique de connexion\" : l'effacer met fin à la session gardée.",
+  "hoyoverse.setupWaitingForLogin": "Connecte-toi au compte {platform} que tu veux ajouter, puis ferme le jeu : le compte s'enregistre à la fermeture. Ensuite, change de compte ici plutôt que dans le jeu, et n'y efface jamais l'historique de connexion : cela met fin à la session gardée.",
   "color.none": "Défaut",
   "color.blue": "Bleu",
   "color.cyan": "Cyan",

@@ -723,7 +723,7 @@
   "settings.petitplanet": "Petit Planet",
   "settings.petitplanetPath": "Petit Planet 可执行文件",
   "settings.showPetitplanetLastLogin": "显示上次登录",
-  "hoyoverse.setupWaitingForLogin": "请登录你要添加的 {platform} 账号，然后关闭游戏：账号会在游戏关闭时保存。如需在游戏内切换账号，请始终选择保留登录记录：清除记录会使已保存的会话失效。",
+  "hoyoverse.setupWaitingForLogin": "请登录你要添加的 {platform} 账号，然后关闭游戏：账号会在游戏关闭时保存。之后请在这里切换账号，不要在游戏内切换，也不要在游戏内清除登录记录：这会使已保存的会话失效。",
   "color.none": "默认",
   "color.blue": "蓝色",
   "color.cyan": "青色",
