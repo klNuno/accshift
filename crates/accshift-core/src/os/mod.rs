@@ -158,6 +158,19 @@ pub fn start_launcher(command: &mut std::process::Command) -> std::io::Result<()
     unix::start_apart(command).map(drop)
 }
 
+/// [`start_launcher`], for one that may ask for administrator rights: Windows
+/// then asks the user.
+#[cfg(target_os = "windows")]
+pub fn open_launcher(command: &mut std::process::Command) -> Result<(), AppError> {
+    windows::open_launcher(command)
+}
+
+/// See the Windows variant above.
+#[cfg(not(target_os = "windows"))]
+pub fn open_launcher(command: &mut std::process::Command) -> Result<(), AppError> {
+    start_launcher(command).map_err(|e| AppError::ProcessStart(e.to_string()))
+}
+
 /// Keep this process's standard handles out of every child it starts. Call
 /// once at CLI start. Windows creates children with handle inheritance on, so
 /// a stdout pipe the CLI got from a script reaches a launcher even through

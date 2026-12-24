@@ -475,6 +475,20 @@ pub(super) fn start_launcher(command: &mut Command) -> std::io::Result<()> {
     start_launcher_under(shell_process_id(), command)
 }
 
+/// [`start_launcher`], through UAC when the executable asks for administrator
+/// rights, as some games do.
+pub(super) fn open_launcher(command: &mut Command) -> Result<(), AppError> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    spawn_or_elevate(
+        || start_launcher(command),
+        || shell_execute("runas", &program, &quote_windows_args(&args)),
+    )
+}
+
 fn start_launcher_under(shell: Option<u32>, command: &mut Command) -> std::io::Result<()> {
     if shell.is_some_and(|shell| start_as_child_of(shell, command).is_ok()) {
         return Ok(());
@@ -1173,6 +1187,7 @@ mod launcher_tests {
     fn a_missing_launcher_is_an_error() {
         let mut command = hidden_command(r"C:\nonexistent\accshift launcher.exe");
         assert!(crate::os::start_launcher(&mut command).is_err());
+        assert!(crate::os::open_launcher(&mut command).is_err());
     }
 
     #[test]

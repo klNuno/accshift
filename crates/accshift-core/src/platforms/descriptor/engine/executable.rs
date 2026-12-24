@@ -125,7 +125,7 @@ impl DescriptorService {
         let by_hand = config_bridge::path_override(app, &self.descriptor.id);
         let executable = self.locate_executable_of(profile, &by_hand)?;
         let mut command = launch_command(profile, launch, &executable);
-        crate::os::start_launcher(&mut command).map_err(|e| {
+        crate::os::open_launcher(&mut command).map_err(|e| {
             format!(
                 "Could not launch {} {}: {e}",
                 self.descriptor.name,
