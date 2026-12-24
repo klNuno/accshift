@@ -130,6 +130,7 @@ impl DescriptorService {
             // exits, so capturing it while it runs would store nothing.
             self.quit_and_wait(app, closed)?;
         }
+        self.require_write_access(app, &self.runtime(app)?, closed)?;
         self.settle_before(app, closed)?;
 
         // Snapshot the outgoing account first. Aborting here is the point:
@@ -303,6 +304,11 @@ impl DescriptorService {
         };
         if let Some(status) = self.try_adopt(app, &runtime, unknown, start, was_running)? {
             return Ok(BeginOutcome::Adopted(status));
+        }
+        // A launcher that never ran has nothing to clear: starting it, which
+        // comes next, is what makes the folder.
+        if self.has_write_access_folder(&runtime) {
+            self.require_write_access(app, &runtime, closed)?;
         }
 
         self.capture_or_stop(app, &runtime, &cfg, ReplacedBy::Add)?;

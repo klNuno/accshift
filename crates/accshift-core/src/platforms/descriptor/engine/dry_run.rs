@@ -35,6 +35,16 @@ impl DescriptorService {
             plan.warn(error);
         }
 
+        if let Some(folder) = &runtime.profile.state.write_access {
+            match runtime.path(folder) {
+                Ok(folder) => plan.warn(format!(
+                    "If accshift cannot write in {}, Windows asks once to allow it.",
+                    folder.display()
+                )),
+                Err(e) => plan.warn(e.to_string()),
+            }
+        }
+
         match self.current_account_id(app) {
             Some(current) => {
                 let current_dir = self.snapshot_root(app, &current)?;

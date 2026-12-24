@@ -434,6 +434,8 @@
   "toast.steamElevated": "Steam tourne en admin. Active 'Lancer Steam en admin' dans Paramètres > Steam.",
   "toast.launcherStillRunning": "{launcher} est encore ouvert et n'a pas pu être fermé ({process}). Ferme-le, puis réessaie.",
   "toast.launcherReplaced": "{launcher} est en cours de mise à jour, donc sa session n'a pas été touchée. Attends la fin, puis réessaie.",
+  "toast.writeRefused": "{launcher} : Windows doit autoriser Accshift une fois à écrire dans le dossier où ce jeu garde sa session. Rien n'a changé. Réessaie, et accepte quand Windows le demande.",
+  "toast.neverStarted": "{launcher} : le dossier de sa session n'existe pas encore. Rien n'a changé. Lance le jeu une fois, puis réessaie.",
   "toast.unnamedSession": "{launcher} : Accshift ne peut pas savoir quel compte est connecté, donc ne peut pas garder sa session. Déconnecte-toi là-bas, ou reconnecte-toi si c'est déjà fait, puis réessaie.",
   "toast.unnamedAutoSignIn": "{launcher} : Accshift ne peut pas savoir quel compte est connecté, donc ne peut pas garder sa session. Reconnecte-toi là-bas en cochant \"Auto Sign In\" (connexion automatique), puis réessaie.",
   "toast.unnamedSignIn": "{launcher} : Accshift ne trouve pas toute la session connectée, donc ne peut pas la garder. Si {launcher} te demande de te connecter, fais-le, puis réessaie. Ne te déconnecte pas là-bas.",

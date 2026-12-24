@@ -171,6 +171,26 @@ pub fn open_launcher(command: &mut std::process::Command) -> Result<(), AppError
     start_launcher(command).map_err(|e| AppError::ProcessStart(e.to_string()))
 }
 
+/// Gives the current user the right to change what is in `folder`. Windows asks
+/// them first, and nothing changes when they refuse.
+#[cfg(target_os = "windows")]
+pub fn grant_write_access(folder: &Path) -> Result<(), AppError> {
+    windows::grant_write_access(folder)
+}
+
+/// Only Windows has the prompt this goes through.
+#[cfg(not(target_os = "windows"))]
+pub fn grant_write_access(folder: &Path) -> Result<(), AppError> {
+    Err(AppError::ProcessStart(format!(
+        "nothing here can open {}",
+        folder.display()
+    )))
+}
+
+/// What [`grant_write_access`] runs, so a test can run it without the prompt.
+#[cfg(all(target_os = "windows", test))]
+pub(crate) use windows::write_access_command;
+
 /// Keep this process's standard handles out of every child it starts. Call
 /// once at CLI start. Windows creates children with handle inheritance on, so
 /// a stdout pipe the CLI got from a script reaches a launcher even through

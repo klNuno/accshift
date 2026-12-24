@@ -340,6 +340,91 @@ fn shell_execute(verb: &str, file: &str, args: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// How long a program run as administrator may take, once the user accepted.
+const ADMIN_RUN_LIMIT_MS: u32 = 30_000;
+
+/// Gives the current user the right to change what is in `folder`, through
+/// UAC: a program installed for everyone keeps its files where a user only
+/// reads. Comes back once it is done, refused, or too long.
+pub(super) fn grant_write_access(folder: &Path) -> Result<(), AppError> {
+    let (program, args) =
+        write_access_command(folder).map_err(|e| AppError::ProcessStart(e.to_string()))?;
+    run_as_admin(&program, &args)
+}
+
+/// `icacls` of Windows itself, by its full path, and what it is told. The right
+/// is inherited by what the folder holds and will hold. `/T` would set it again
+/// on each of them, and follows a junction out of the folder; `/L` keeps the
+/// folder itself from being followed, should it have become one.
+pub(crate) fn write_access_command(folder: &Path) -> std::io::Result<(String, Vec<String>)> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0_u16; 260];
+    // SAFETY: the size is that of the buffer.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let program = format!(
+        "{}\\icacls.exe",
+        String::from_utf16_lossy(&buffer[..length])
+    );
+    // `icacls` reads a forward slash as an option.
+    let folder: PathBuf = folder.components().collect();
+    let target = folder
+        .to_str()
+        .filter(|_| folder.is_absolute())
+        .ok_or_else(|| std::io::Error::other("not a folder Windows can be told of"))?;
+    let grant = format!("*{}:(OI)(CI)M", current_user_sid()?);
+    let args = [target, "/grant", &grant, "/L", "/Q"];
+    Ok((program, args.map(str::to_string).to_vec()))
+}
+
+/// Runs a program as administrator, without a window of its own, and waits for
+/// it to succeed.
+fn run_as_admin(program: &str, args: &[String]) -> Result<(), AppError> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+        SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let verb = to_wide_null("runas");
+    let file = to_wide_null(program);
+    let parameters = to_wide_null(&quote_windows_args(args));
+    let failed = |what: String| AppError::ProcessStart(format!("{program}: {what}"));
+    let mut run = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: parameters.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: the texts outlive the call, and the process it hands over gets
+    // one owner.
+    unsafe {
+        if ShellExecuteExW(&mut run) == 0 {
+            return Err(failed(std::io::Error::last_os_error().to_string()));
+        }
+        if run.hProcess.is_null() {
+            return Err(failed("Windows gave no process to wait for".into()));
+        }
+        let process = OwnedHandle::from_raw_handle(run.hProcess);
+        if WaitForSingleObject(process.as_raw_handle(), ADMIN_RUN_LIMIT_MS) != WAIT_OBJECT_0 {
+            return Err(failed("still running after its time".into()));
+        }
+        let mut code = 0;
+        if GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0 || code != 0 {
+            return Err(failed(format!("ended with {code}")));
+        }
+    }
+    Ok(())
+}
+
 /// Re-assemble already-tokenized launch options into a single ShellExecuteW
 /// parameter string with standard Windows quoting. A bare `join(" ")` would
 /// let a token containing spaces or quotes split into several arguments or
@@ -626,42 +711,78 @@ unsafe fn process_token(
     }
 }
 
+/// Aligned room for a `TOKEN_USER` and the SID it points to.
+type TokenUserRoom = [usize;
+    (size_of::<windows_sys::Win32::Security::TOKEN_USER>()
+        + windows_sys::Win32::Security::SECURITY_MAX_SID_SIZE as usize)
+        / 8
+        + 1];
+
+/// The user of a token opened with `TOKEN_QUERY`, as Windows writes it down.
+fn token_user(token: &std::os::windows::io::OwnedHandle) -> std::io::Result<Box<TokenUserRoom>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser};
+    let mut room: Box<TokenUserRoom> = Box::new([0; _]);
+    let mut written = 0;
+    // SAFETY: the token is open and the size is that of the buffer.
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            room.as_mut_ptr().cast(),
+            size_of::<TokenUserRoom>() as u32,
+            &mut written,
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(room)
+}
+
+/// The SID in what [`token_user`] read, good for as long as that is.
+fn sid_in(room: &TokenUserRoom) -> windows_sys::Win32::Security::PSID {
+    // SAFETY: Windows filled the buffer with a `TOKEN_USER`.
+    unsafe {
+        (*room
+            .as_ptr()
+            .cast::<windows_sys::Win32::Security::TOKEN_USER>())
+        .User
+        .Sid
+    }
+}
+
+/// The SID of the user accshift runs as, in letters.
+fn current_user_sid() -> std::io::Result<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: the pseudo handle of this process is always open.
+    let token = unsafe { process_token(GetCurrentProcess(), TOKEN_QUERY)? };
+    let user = token_user(&token)?;
+    let mut text = std::ptr::null_mut();
+    // SAFETY: the SID lives as long as `user`. The text ends with a zero, is
+    // copied, then freed the way Windows asks.
+    unsafe {
+        if ConvertSidToStringSidW(sid_in(&user), &mut text) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Ok(sid)
+    }
+}
+
 /// Whether both tokens, opened with `TOKEN_QUERY`, are of the same user.
 fn same_user(
     a: &std::os::windows::io::OwnedHandle,
     b: &std::os::windows::io::OwnedHandle,
 ) -> std::io::Result<bool> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Security::{
-        EqualSid, GetTokenInformation, TokenUser, SECURITY_MAX_SID_SIZE, TOKEN_USER,
-    };
-    /// Aligned room for a `TOKEN_USER` and the SID it points to.
-    type Room = [usize; (size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize) / 8 + 1];
-    let read = |token: &std::os::windows::io::OwnedHandle| {
-        let mut room: Box<Room> = Box::new([0; _]);
-        let mut written = 0;
-        // SAFETY: the token is open and the size is that of the buffer.
-        let read = unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                room.as_mut_ptr().cast(),
-                size_of::<Room>() as u32,
-                &mut written,
-            )
-        };
-        if read == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(room)
-    };
-    let (a, b) = (read(a)?, read(b)?);
-    // SAFETY: Windows filled both buffers with a `TOKEN_USER`, whose SID is
-    // in the same buffer.
-    Ok(unsafe {
-        let sid = |room: &Room| (*room.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        EqualSid(sid(&a), sid(&b)) != 0
-    })
+    let (a, b) = (token_user(a)?, token_user(b)?);
+    // SAFETY: both SIDs are in a buffer that outlives the call.
+    Ok(unsafe { windows_sys::Win32::Security::EqualSid(sid_in(&a), sid_in(&b)) != 0 })
 }
 
 /// `ERROR_ELEVATION_REQUIRED`: the executable asks for admin rights, most
@@ -1188,6 +1309,21 @@ mod launcher_tests {
         let mut command = hidden_command(r"C:\nonexistent\accshift launcher.exe");
         assert!(crate::os::start_launcher(&mut command).is_err());
         assert!(crate::os::open_launcher(&mut command).is_err());
+    }
+
+    #[test]
+    fn write_access_goes_to_this_user_on_that_folder_only() {
+        let (program, args) = write_access_command(Path::new("C:/Games/A game/Data")).unwrap();
+        assert!(Path::new(&program).is_absolute(), "{program}");
+        assert!(program.ends_with("\\icacls.exe"), "{program}");
+        assert!(Path::new(&program).is_file(), "{program}");
+        let grant = format!("*{}:(OI)(CI)M", current_user_sid().unwrap());
+        assert!(grant.starts_with("*S-1-5-"), "{grant}");
+        assert_eq!(
+            args,
+            [r"C:\Games\A game\Data", "/grant", &grant, "/L", "/Q"]
+        );
+        assert!(write_access_command(Path::new("Data")).is_err());
     }
 
     #[test]

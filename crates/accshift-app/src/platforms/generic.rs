@@ -268,11 +268,12 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
 }
 
 /// The toast for an operation that stopped before it changed anything: the
-/// launcher stayed open or was replaced, or nobody can say whose session it
-/// holds.
+/// launcher stayed open or was replaced, nobody can say whose session it holds,
+/// or its folder is not one accshift may write in.
 pub fn stopped_toast(message: &str) -> Option<Text> {
     use accshift_core::platforms::descriptor::{
-        launcher_replaced, unnamed_auto_sign_in, unnamed_session, unnamed_sign_in, unnamed_yet,
+        launcher_replaced, never_started, unnamed_auto_sign_in, unnamed_session, unnamed_sign_in,
+        unnamed_yet, write_refused,
     };
     still_running_text("toast.launcherStillRunning", message).or_else(|| {
         let (key, launcher) = unnamed_session(message)
@@ -280,7 +281,9 @@ pub fn stopped_toast(message: &str) -> Option<Text> {
             .or_else(|| Some(("toast.unnamedAutoSignIn", unnamed_auto_sign_in(message)?)))
             .or_else(|| Some(("toast.unnamedSignIn", unnamed_sign_in(message)?)))
             .or_else(|| Some(("toast.unnamedYet", unnamed_yet(message)?)))
-            .or_else(|| Some(("toast.launcherReplaced", launcher_replaced(message)?)))?;
+            .or_else(|| Some(("toast.launcherReplaced", launcher_replaced(message)?)))
+            .or_else(|| Some(("toast.writeRefused", write_refused(message)?)))
+            .or_else(|| Some(("toast.neverStarted", never_started(message)?)))?;
         Some(Text::with(key, [("launcher", launcher.to_string())]))
     })
 }
@@ -368,6 +371,25 @@ mod tests {
             toast,
             Text::with("toast.unnamedYet", [("launcher", "EA app")])
         );
+    }
+
+    #[test]
+    fn a_folder_that_stays_read_only_has_its_own_toasts() {
+        for (message, key) in [
+            (
+                "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. Nothing was changed. Try again, and accept when Windows asks.",
+                "toast.writeRefused",
+            ),
+            (
+                "Petit Planet: the folder of its session is not there yet. Nothing was changed. Start the game once, then try again.",
+                "toast.neverStarted",
+            ),
+        ] {
+            assert_eq!(
+                stopped_toast(message),
+                Some(Text::with(key, [("launcher", "Petit Planet")]))
+            );
+        }
     }
 
     #[test]

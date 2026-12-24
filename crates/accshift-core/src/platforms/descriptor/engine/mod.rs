@@ -45,6 +45,7 @@ use super::schema::{
     IdentitySource, OsProfile, PathSpec, PathTemplate, RegistryItem, INSTALL_DIR,
 };
 
+mod access;
 mod clearing;
 mod dry_run;
 mod executable;
@@ -180,6 +181,11 @@ struct TestProbes {
     open: std::sync::Mutex<Option<String>>,
     /// When it was started, in Unix milliseconds.
     started: std::sync::Mutex<Option<u64>>,
+    /// Answers for the user when Windows would ask them for write access. A
+    /// test that says nothing refuses: no test shows the prompt.
+    grant: std::sync::Mutex<Option<GrantHook>>,
+    /// The folders write access was asked for.
+    asked: std::sync::Mutex<Vec<PathBuf>>,
     /// Panics before this step of a restore, which stops it with nothing
     /// cleaned up, as a power cut would.
     power_cut_at: std::sync::Mutex<Option<usize>>,
@@ -192,6 +198,9 @@ struct TestProbes {
 
 #[cfg(test)]
 type StepHook = Box<dyn Fn(usize) + Send>;
+
+#[cfg(test)]
+type GrantHook = Box<dyn Fn(&Path) + Send>;
 
 #[cfg(test)]
 fn probe(counter: &std::sync::atomic::AtomicUsize) {
@@ -709,10 +718,29 @@ pub fn launcher_replaced(message: &str) -> Option<&str> {
     message.strip_suffix(LAUNCHER_REPLACED)
 }
 
-/// The engine works on plain messages; the one a caller can act on is typed.
+/// What follows the name of a launcher whose session folder stays read only.
+const WRITE_REFUSED: &str = ": Windows must allow accshift once to write in the folder where this game keeps its session. Nothing was changed. Try again, and accept when Windows asks.";
+
+/// The launcher named by the error of an operation that stopped because Windows
+/// did not let accshift write in its folder, `None` for any other error.
+pub fn write_refused(message: &str) -> Option<&str> {
+    message.strip_suffix(WRITE_REFUSED)
+}
+
+/// The same, for one that has not made that folder yet.
+const NEVER_STARTED: &str = ": the folder of its session is not there yet. Nothing was changed. Start the game once, then try again.";
+
+/// [`write_refused`], where the user is to start the launcher once.
+pub fn never_started(message: &str) -> Option<&str> {
+    message.strip_suffix(NEVER_STARTED)
+}
+
+/// The engine works on plain messages; the ones a caller can act on are typed.
 fn typed_error(message: String) -> PlatformError {
     if launcher_still_running(&message).is_some() {
         PlatformError::new(PlatformErrorKind::ClientRunning, message)
+    } else if write_refused(&message).is_some() || never_started(&message).is_some() {
+        PlatformError::new(PlatformErrorKind::Io, message)
     } else {
         message.into()
     }

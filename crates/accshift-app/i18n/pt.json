@@ -434,6 +434,8 @@
   "toast.steamElevated": "O Steam está a correr como administrador. Ativa 'Executar o Steam como administrador' em Definições > Steam.",
   "toast.launcherStillRunning": "{launcher} ainda está aberto e não foi possível fechá-lo ({process}). Fecha-o e tenta de novo.",
   "toast.launcherReplaced": "{launcher} está a ser atualizado, por isso a sessão ficou como estava. Espera que termine e tenta de novo.",
+  "toast.writeRefused": "{launcher}: o Windows tem de autorizar o Accshift uma vez a escrever na pasta onde este jogo guarda a sessão. Nada foi alterado. Tenta de novo e aceita quando o Windows pedir.",
+  "toast.neverStarted": "{launcher}: a pasta da sessão ainda não existe. Nada foi alterado. Abre o jogo uma vez e tenta de novo.",
   "toast.unnamedSession": "{launcher}: o Accshift não consegue saber que conta tem a sessão iniciada e por isso não a pode guardar. Termina a sessão lá, ou inicia-a de novo se já o fizeste, e tenta outra vez.",
   "toast.unnamedAutoSignIn": "{launcher}: o Accshift não consegue saber que conta tem a sessão iniciada e por isso não a pode guardar. Inicia sessão lá de novo com \"Auto Sign In\" (início de sessão automático) marcado e tenta outra vez.",
   "toast.unnamedSignIn": "{launcher}: o Accshift não encontra toda a sessão iniciada e por isso não a pode guardar. Se {launcher} te pedir para iniciar sessão, fá-lo e tenta outra vez. Não termines a sessão lá.",

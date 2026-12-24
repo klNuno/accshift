@@ -40,8 +40,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub use engine::{
-    launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_auto_sign_in,
-    unnamed_session, unnamed_sign_in, unnamed_yet, DescriptorOrigin, DescriptorService,
+    launcher_replaced, launcher_still_running, never_started, restored_without_launcher,
+    unnamed_auto_sign_in, unnamed_session, unnamed_sign_in, unnamed_yet, write_refused,
+    DescriptorOrigin, DescriptorService,
 };
 pub use schema::{Descriptor, DescriptorError};
 
@@ -67,7 +68,7 @@ pub fn load_embedded() -> (Vec<Descriptor>, Vec<DescriptorError>) {
     let mut loaded = Vec::new();
     let mut errors = Vec::new();
     for (name, body) in EMBEDDED {
-        match Descriptor::parse(&format!("embedded:{name}"), body) {
+        match Descriptor::parse_shipped(&format!("embedded:{name}"), body) {
             Ok(descriptor) => loaded.push(descriptor),
             Err(error) => errors.push(error),
         }

@@ -352,3 +352,22 @@ fn the_cli_links_the_vc_runtime_like_the_gui() {
         "called by main"
     );
 }
+
+/// A script tells what the user has to allow from any other failure.
+#[test]
+fn a_folder_that_stays_read_only_exits_as_a_permission_error() {
+    use accshift_core::error::PlatformError;
+    for (message, code) in [
+        (
+            "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. Nothing was changed. Try again, and accept when Windows asks.",
+            "write_access_refused",
+        ),
+        (
+            "Petit Planet: the folder of its session is not there yet. Nothing was changed. Start the game once, then try again.",
+            "session_folder_missing",
+        ),
+    ] {
+        let error = PlatformError::new(PlatformErrorKind::Io, message);
+        assert_eq!(classify(&error, message), (code, exit::IO));
+    }
+}
