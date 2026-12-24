@@ -288,8 +288,8 @@ would otherwise overwrite a good snapshot with an empty one.
 
 `writeAccess` names one folder below `${installDir}/`, for a game installed where a
 user only reads, as under `Program Files`. Windows only, and only in the descriptors
-that ship with accshift: a file of yours that has it is refused, since no file may lead
-to a prompt for administrator rights. Before a switch, an add or a return to the
+that ship with accshift: a file of yours that has it is refused, since no file may get
+your user new rights on a folder. Before a switch, an add or a return to the
 previous session changes anything, and once the launcher is closed (`close.beforeCapture`
 is required), accshift tries for real to create, rename and delete something there. When
 it cannot, Windows asks the user to let its own `icacls.exe` run as administrator, once:
@@ -309,6 +309,9 @@ back, in a terminal run as administrator:
 ```
 icacls "<folder>" /remove:g "<your Windows user name>"
 ```
+
+It takes back every right given to that user by name on that folder, so also one that was
+there before. What the folder inherits stays.
 
 A `live` value is normally a string. An array means the same thing lives in one
 of several places depending on how the launcher was installed: the first that
@@ -381,7 +384,9 @@ launchers of a publisher share.
 
 `launch.args` are passed to the binary, optionally only when the resolved binary
 is named `argsOnlyFor`, which is how a launcher reached through an updater stub
-gets its hand-off argument without confusing the real client.
+gets its hand-off argument without confusing the real client. A binary that asks for
+administrator rights makes Windows ask the user at each start, as a double click on it
+does, whoever wrote the descriptor.
 
 ### `setup`: adding an account by signing in
 

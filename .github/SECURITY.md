@@ -96,7 +96,8 @@ Any program running as you can then change that folder as well, and a game that 
 as administrator reads it: that is the price of replacing the session there. The folder
 of the game's own program is never asked for. Refusing changes no session, but the game,
 if it was open, has been closed by then. To undo it, in a terminal run as administrator:
-`icacls "<folder>" /remove:g "<your Windows user name>"`.
+`icacls "<folder>" /remove:g "<your Windows user name>"`. It takes back every right given
+to that user by name on that folder, so also one that was there before.
 
 ### What the PIN lock does, and what it does not
 
