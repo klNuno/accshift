@@ -16,7 +16,7 @@ mod template;
 mod validate;
 
 pub use self::template::{PathSpec, PathTemplate};
-pub use self::validate::INSTALL_DIR;
+pub use self::validate::{DOCUMENTS, INSTALL_DIR};
 
 /// Schema version this build understands. A descriptor declaring anything else
 /// is refused rather than interpreted with the wrong meaning.
@@ -24,9 +24,10 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Platforms allowed to name a native hook. The escape hatch exists for the
 /// clients whose identity discovery cannot be expressed as data (Riot's local
-/// HTTPS API, Discord's leveldb scan, Epic's sealed token). Opening it wider
-/// would turn the descriptors back into code.
-pub const NATIVE_HOOK_ALLOWLIST: &[&str] = &["riot", "discord", "epic"];
+/// HTTPS API, Discord's leveldb scan, Epic's sealed token, the EA app's one
+/// file per account, Rockstar's binary number). Opening it wider would turn the
+/// descriptors back into code.
+pub const NATIVE_HOOK_ALLOWLIST: &[&str] = &["riot", "discord", "epic", "ea", "rockstar"];
 
 /// A descriptor that could not be accepted, naming the offending field and
 /// what was expected of it.

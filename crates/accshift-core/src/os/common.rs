@@ -358,6 +358,20 @@ pub fn own_process_running(process_names: &[&str], picks: Option<Picks<'_>>) -> 
     !own_live_matches(&matchers, picks).is_empty()
 }
 
+/// When the last of `process_names` to start did, in Unix milliseconds cut down
+/// to the second. `None` when none runs in the current user's own session.
+pub fn own_process_started(process_names: &[&str], picks: Option<Picks<'_>>) -> Option<u64> {
+    let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
+    scan(picks, |system| {
+        system
+            .processes()
+            .values()
+            .filter(|p| is_own_match(system, p, &matchers, picks))
+            .map(|p| p.start_time() * 1000)
+            .max()
+    })
+}
+
 /// Shut a client down before touching its files: kill every process in
 /// `process_names`, wait up to `timeout_ms` for them to actually exit, then
 /// sleep `settle` so exit-time flushes (config files, leveldb, ...) land on
@@ -646,7 +660,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_program_of_the_same_name_elsewhere_is_left_alone() {
-        use super::{own_process_running, quit_processes_and_wait, Picks};
+        use super::{own_process_running, own_process_started, quit_processes_and_wait, Picks};
         use std::os::windows::process::CommandExt;
         use std::path::Path;
         use std::time::{Duration, Instant};
@@ -679,6 +693,11 @@ mod tests {
             is_launcher: &inside,
         });
         assert!(own_process_running(&names, inside));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let ago = now.as_millis() as u64 - own_process_started(&names, inside).unwrap();
+        assert_eq!(own_process_started(&["accshift-nobody.exe"], None), None);
         let stuck = quit_processes_and_wait(&names, inside, 8_000, Duration::ZERO);
         let tool_lives = tool.try_wait().unwrap().is_none();
         let launcher_gone = !own_process_running(&names, inside);
@@ -699,6 +718,7 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         assert!(stuck.is_empty(), "{stuck:?}");
+        assert!(ago < 30_000, "started {ago} ms ago");
         assert!(launcher_gone);
         assert!(tool_lives, "the tool was killed with the launcher");
         assert_eq!(doubtful, names);

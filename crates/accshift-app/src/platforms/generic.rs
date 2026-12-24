@@ -1,6 +1,6 @@
 //! Platforms driven entirely by the shared `platform_*` commands:
-//! `battle-net`, `ubisoft`, `epic`, `gog`, `jagex`, `discord`, and any
-//! platform from a user descriptor.
+//! `battle-net`, `ubisoft`, `epic`, `gog`, `jagex`, `discord`, `ea`,
+//! `rockstar`, and any platform from a user descriptor.
 //!
 //! What differs between them (account mapping, copy entries, the masked
 //! switch log id, the forget toast parameters) is a closed set,
@@ -87,12 +87,19 @@ impl GenericConfig {
                 Some("discord.noAccountsHint"),
                 true,
             ),
+            "ea" => Self::user("EA app"),
+            "rockstar" => Self::user("Rockstar Games Launcher"),
             _ => return None,
         })
     }
 
-    /// A user platform: the shared `platform.*` wording with the descriptor's
-    /// name filled in.
+    /// Whether a shipped platform is worded like a user one.
+    pub fn uses_shared_texts(id: &str) -> bool {
+        Self::shipped(id).is_some_and(|config| config.i18n_prefix == "platform")
+    }
+
+    /// A user platform, or a shipped one with nothing of its own to say: the
+    /// shared `platform.*` wording with the descriptor's name filled in.
     pub fn user(name: &str) -> Self {
         Self {
             i18n_prefix: "platform".to_string(),
@@ -262,10 +269,14 @@ pub fn to_ubisoft_account(raw: &Value) -> PlatformAccount {
 /// launcher stayed open or was replaced, or nobody can say whose session it
 /// holds.
 pub fn stopped_toast(message: &str) -> Option<Text> {
-    use accshift_core::platforms::descriptor::{launcher_replaced, unnamed_session};
+    use accshift_core::platforms::descriptor::{
+        launcher_replaced, unnamed_auto_sign_in, unnamed_session, unnamed_yet,
+    };
     still_running_text("toast.launcherStillRunning", message).or_else(|| {
         let (key, launcher) = unnamed_session(message)
             .map(|launcher| ("toast.unnamedSession", launcher))
+            .or_else(|| Some(("toast.unnamedAutoSignIn", unnamed_auto_sign_in(message)?)))
+            .or_else(|| Some(("toast.unnamedYet", unnamed_yet(message)?)))
             .or_else(|| Some(("toast.launcherReplaced", launcher_replaced(message)?)))?;
         Some(Text::with(key, [("launcher", launcher.to_string())]))
     })
@@ -314,6 +325,33 @@ mod tests {
         assert_eq!(
             toast,
             Text::with("toast.unnamedSession", [("launcher", "Epic Games")])
+        );
+    }
+
+    #[test]
+    fn a_launcher_whose_sign_out_ends_the_copies_asks_for_a_sign_in() {
+        let toast = stopped_toast(
+            "Rockstar Games Launcher: could not tell which account is signed in, so its session cannot be kept. Sign in there again with \"Auto Sign In\" ticked, then try again.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with(
+                "toast.unnamedAutoSignIn",
+                [("launcher", "Rockstar Games Launcher")]
+            )
+        );
+    }
+
+    #[test]
+    fn a_launcher_that_is_still_opening_asks_to_wait() {
+        let toast = stopped_toast(
+            "EA app: could not tell yet which account is signed in, so its session cannot be kept. Wait until it has opened, then try again.",
+        )
+        .unwrap();
+        assert_eq!(
+            toast,
+            Text::with("toast.unnamedYet", [("launcher", "EA app")])
         );
     }
 

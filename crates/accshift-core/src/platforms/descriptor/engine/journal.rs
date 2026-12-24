@@ -4,9 +4,9 @@ use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
 
-/// One restore in progress. The file exists from before the first write until
-/// the live state is whole, its account recorded and every copy deleted,
-/// whichever way it ended.
+/// One restore in progress, or the clearing before an add, for the account `""`.
+/// The file exists from before the first write until the live state is whole, its
+/// account recorded and every copy deleted, whichever way it ended.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RestoreJournal {
@@ -128,10 +128,10 @@ impl Place {
         Ok(())
     }
 
-    /// Whether `step` writes there.
+    /// Whether `step` writes there. An add may clear a folder piece by piece.
     fn is_of(&self, step: &Undo) -> bool {
         match self {
-            Place::Path { live, .. } => step.live() == Some(live),
+            Place::Path { live, .. } => step.live().is_some_and(|to| to.starts_with(live)),
             Place::Value { .. } | Place::Credential { .. } => step.live().is_none(),
         }
     }
@@ -386,7 +386,10 @@ impl DescriptorService {
     /// whatever the file says. The launcher may have been replaced too: both
     /// generations have their roots, when the one that is not installed still
     /// has folders here.
-    fn read_journal(&self, app: &dyn AppContext) -> Result<Option<RestoreJournal>, String> {
+    pub(super) fn read_journal(
+        &self,
+        app: &dyn AppContext,
+    ) -> Result<Option<RestoreJournal>, String> {
         let path = self.journal_path(app)?;
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -457,7 +460,7 @@ impl DescriptorService {
         let failures = self.settle(app, journal, true);
         if !failures.is_empty() {
             return Err(format!(
-                "Could not undo an interrupted switch: {}",
+                "Could not undo an interrupted switch or add: {}",
                 failures.join("; ")
             ));
         }
@@ -473,12 +476,15 @@ impl DescriptorService {
     /// Whether only the journal can say that the live state is in doubt. The
     /// launcher's own id is read as it is. Without any id, a record that names
     /// nobody is also what a cancelled add leaves, before a sign-in to keep.
+    /// For a launcher that names a session late, the record is enough: nobody
+    /// has it, and it is not replaced, until the next start names it.
     fn writes_doubt_down(&self) -> bool {
         self.profile().is_ok_and(|profile| {
             let identity = &profile.identity;
             matches!(identity.source, IdentitySource::Synthetic)
                 || identity.current == CurrentSource::Identity
                     && !matches!(identity.source, IdentitySource::LogTail { .. })
+                    && late_session(&identity.source).is_none()
         })
     }
 

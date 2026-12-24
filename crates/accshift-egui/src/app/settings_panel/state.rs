@@ -171,6 +171,8 @@ fn settings_tab_key(id: &str) -> Option<&'static str> {
         "gog" => "settings.gog",
         "jagex" => "settings.jagex",
         "discord" => "settings.discord",
+        "ea" => "settings.ea",
+        "rockstar" => "settings.rockstar",
         _ => return None,
     })
 }

@@ -54,6 +54,8 @@ body:
         - GOG Galaxy
         - Jagex Launcher
         - Discord
+        - EA app
+        - Rockstar Games Launcher
         - Other
     validations:
       required: true

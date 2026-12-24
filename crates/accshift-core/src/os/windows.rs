@@ -466,6 +466,12 @@ fn shell_process_id() -> Option<u32> {
 /// and our job. When Windows refuses any part of that, it starts as our own
 /// child: a switch never fails over who the parent is.
 pub(super) fn start_launcher(command: &mut Command) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    // Windows lets what the window in front starts come in front of it. The
+    // child of another process has to be let through, or it opens behind ours.
+    // SAFETY: the call takes no pointer. It fails when we are not in front, and
+    // there is then nothing to give.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     start_launcher_under(shell_process_id(), command)
 }
 

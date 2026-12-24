@@ -150,7 +150,7 @@ pub fn remove_stale_temp_files(app_handle: &dyn AppContext) -> usize {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            if metadata.is_dir() && !crate::fs_utils::is_reparse_point(&entry) {
+            if metadata.is_dir() && !crate::fs_utils::is_link(&entry) {
                 folders.push(entry.path());
             }
             let age = metadata

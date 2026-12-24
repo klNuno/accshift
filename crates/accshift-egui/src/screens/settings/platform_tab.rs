@@ -1,5 +1,5 @@
 //! The per-platform tabs: the path tabs (Riot, Battle.net, Ubisoft, Epic,
-//! GOG, Jagex, Discord) and the Roblox tab.
+//! GOG, Jagex, Discord, EA, Rockstar) and the Roblox tab.
 //!
 //! ```text
 //! .settings-grid
@@ -164,6 +164,20 @@ fn path_tab_for(id: &str) -> Option<PathTab> {
             true,
             "settings.discordPath",
             [Some("%LOCALAPPDATA%\\Discord"), None, None],
+        ),
+        "ea" => path_tab(
+            "settings.ea",
+            "settings.showEaLastLogin",
+            true,
+            "settings.eaPath",
+            [Some("%ProgramFiles%\\Electronic Arts\\EA Desktop\\EA Desktop\\EALauncher.exe"), None, None],
+        ),
+        "rockstar" => path_tab(
+            "settings.rockstar",
+            "settings.showRockstarLastLogin",
+            true,
+            "settings.rockstarPath",
+            [Some("%ProgramFiles%\\Rockstar Games\\Launcher\\LauncherPatcher.exe"), None, None],
         ),
         _ => return None,
     })
@@ -560,6 +574,18 @@ mod tests {
                 "discord",
                 include_str!(
                     "../../../../accshift-core/src/platforms/descriptor/descriptors/discord.json"
+                ),
+            ),
+            (
+                "ea",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/ea.json"
+                ),
+            ),
+            (
+                "rockstar",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/rockstar.json"
                 ),
             ),
         ];

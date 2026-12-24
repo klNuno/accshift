@@ -8,7 +8,9 @@
     "epic",
     "gog",
     "jagex",
-    "discord"
+    "discord",
+    "ea",
+    "rockstar"
   ],
   "themeIds": ["dark", "light", "midnight", "glass-dark", "glass-light", "liquid-glass"],
   "preferredLanguages": ["fr-FR"]

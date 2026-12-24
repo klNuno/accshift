@@ -82,7 +82,7 @@ generic entries the profile may read and write.
 
 A root is written against a short list of placeholders: `${installDir}` plus the
 well-known per-user and machine-wide directories of the OS the profile targets
-(`APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`,
+(`APPDATA`, `Documents`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`,
 `PUBLIC`, `SystemDrive`, `USERPROFILE` on Windows; `HOME` and the `XDG_*` ones
 elsewhere). Anything else is refused at load. At run time every declared root
 must resolve on the machine: one that does not stops the operation with the root
@@ -162,7 +162,7 @@ unfiltered.
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
 | `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
 | `iniFile`    | `path`, `section`, `key`. Without `section`, the lines above the first one. Names match in any case.                |
-| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord` and `epic`. |
+| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord`, `epic`, `ea` and `rockstar`. |
 
 `jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
 `live` location of one of the `state.files`, written the same way. For `jsonFile` it
@@ -217,15 +217,33 @@ When accshift put no account in place, an add takes the session it finds as the
 account being added, whatever `adoptSignedIn` says, unless the listed accounts already
 have copies of all that `clearOnSetup` would delete. A switch lists such a session too,
 under an id of its own, before it replaces it, even one that `clearOnSetup` leaves
-alone. A forgotten account that is still signed in is listed again this way. After a restore cut halfway, what is live may be
-half a session: both stop, as below, until the user signs out.
+alone. A forgotten account that is still signed in is listed again this way. After a
+restore cut halfway, what is live may be half a session: both stop, as below, until the
+user signs out.
 
-`nativeHook`, `jsonFile` and `iniFile` read the id in the session itself. With
+A hook may read an id that the launcher writes beside the session, once it has started
+on the account, as `ea-user-files` does. A switch or an add then remembers the account
+it put in place. That account stays the answer while the session is the very same file.
+Once the launcher has replaced it, only an id written after the switch counts, and until
+there is one nobody is named. Nor is anybody when the session is clearly newer than the
+id beside it: the launcher renewed it, or somebody else signed in since, and its next
+start tells which.
+
+Such a launcher may also trade its session for another each time it starts. Closed
+halfway, it leaves one that nothing opens any more. So before it is closed it gets time
+to write the next one, then the id: up to 30 seconds from its start, or from the last
+session it wrote.
+
+`jsonFile`, `iniFile` and every other `nativeHook` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
 whose it is, a switch or an add stops there and asks the user to sign out, or to
 sign back in when that is already done, rather than replace it with no copy kept.
 With `jsonFile` and `iniFile` both also stop there without `captureWhen`, whatever
 `current` says, and when the file holds an id whose session could not be captured.
+Where a sign-out in the launcher ends the copies too, the hook says so, as
+`rockstar-auto-sign-in` does, and the user is asked to sign in again instead. With an
+id written after the session, as for `ea-user-files`, the launcher is started again and
+the user is asked to wait until it has opened.
 
 ### `state`: what is captured and restored
 
@@ -239,8 +257,8 @@ nothing counts as missing. The flags that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count.
-- `clearOnSetup`: deleted when a setup flow clears the live session. When it cannot
-  be, the setup stops there and adds nothing.
+- `clearOnSetup`: deleted when a setup flow clears the live session. When one of
+  the items cannot be, the others are put back and nothing is added.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
   truncated in place on Windows.
 - `clearSnapshotWhenSourceMissing` (default true), on every kind of item: drops a stale snapshot when the live source is gone at
@@ -250,11 +268,12 @@ nothing counts as missing. The flags that matter:
   only copy the user has.
 
 A capture replaces the account's whole snapshot or nothing: when one item cannot
-be read, the earlier snapshot stays as it was. A restore is undone when one of its
-steps fails, and at the next start or the next operation when accshift itself was
-stopped halfway. If the launcher wrote any item of the state in between, nothing is
-undone: the live session stays as it is, no account is shown as signed in, and no
-snapshot already stored is replaced by it.
+be read, the earlier snapshot stays as it was. A restore, or the clearing before an
+add, is undone when one of its steps fails, and at the next start or the next
+operation when accshift itself was stopped halfway. When the undo fails too, the
+launcher is left closed and the next operation tries again. If the launcher wrote any
+item of the state in between, nothing is undone: the live session stays as it is, no
+account is shown as signed in, and no snapshot already stored is replaced by it.
 
 `caches`, files or folders, are wiped after the incoming session is in place and never captured, and
 `captureWhen` guards the capture itself: a session the user signed out of by hand
@@ -375,7 +394,9 @@ live session.
 ## Path templates
 
 Locations are written with `${...}` placeholders. `${installDir}` is the
-directory holding the launcher binary; every other name is an environment
+directory holding the launcher binary. `${Documents}` is the documents folder of the
+user on Windows, wherever they or OneDrive moved it: Windows is asked for it, and an
+environment variable of that name is ignored. Every other name is an environment
 variable. Both separators are accepted and normalised for the running system, so
 one template serves Windows and Linux where the layout allows it.
 

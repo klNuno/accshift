@@ -7,6 +7,10 @@ use super::*;
 /// Name of the placeholder standing for the launcher's install directory.
 pub const INSTALL_DIR: &str = "installDir";
 
+/// Name of the placeholder standing for the user's documents folder, which
+/// Windows is asked for.
+pub const DOCUMENTS: &str = "Documents";
+
 /// Resolves a hook name against the compiled registry. A descriptor naming a
 /// hook this build does not have would otherwise be a step that silently does
 /// nothing on the machine where it matters.
@@ -186,6 +190,7 @@ pub(super) fn known_root_placeholders(os: Os) -> &'static [&'static str] {
         Os::Windows => &[
             INSTALL_DIR,
             "APPDATA",
+            DOCUMENTS,
             "LOCALAPPDATA",
             "ProgramData",
             "ProgramFiles",

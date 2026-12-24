@@ -42,6 +42,55 @@ pub fn link_folder(link: &Path, target: &Path) {
     }
 }
 
+/// Gives a file or an empty folder a reparse point that leads nowhere, as a
+/// cloud drive gives the ones it manages: the system lists it, says it is no
+/// link, and cannot read it without the program that owns the tag. A real cloud
+/// tag needs a drive registered with the system.
+#[cfg(windows)]
+pub fn tag_like_a_cloud_drive(path: &Path) {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            device: *mut std::ffi::c_void,
+            code: u32,
+            input: *const u8,
+            input_len: u32,
+            output: *mut u8,
+            output_len: u32,
+            returned: *mut u32,
+            overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const OPEN_REPARSE_POINT_AND_BACKUP: u32 = 0x0220_0000;
+    // The tag, the length of its data (none), then the id of its owner: neither
+    // the bit of the system's own tags nor the one of a link.
+    let mut point = 0x0000_ACC5_u32.to_le_bytes().to_vec();
+    point.extend([0; 4]);
+    point.extend([0xAC; 16]);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(OPEN_REPARSE_POINT_AND_BACKUP)
+        .open(path)
+        .unwrap();
+    let mut returned = 0;
+    // SAFETY: the handle and the buffers outlive the call.
+    let set = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            point.as_ptr(),
+            point.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(set != 0, "{}", std::io::Error::last_os_error());
+}
+
 /// A file holding its bytes, which no read gets while this lives: Windows
 /// keeps it open with no sharing, Unix takes every permission away (and,
 /// for root, whom permissions do not stop, makes it a link to itself).

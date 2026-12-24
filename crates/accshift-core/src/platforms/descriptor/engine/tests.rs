@@ -7,6 +7,7 @@ mod adoption;
 mod captures;
 mod clearing;
 mod closing;
+mod ea;
 mod epic;
 mod file_identity;
 mod interrupted;
@@ -18,6 +19,7 @@ mod linked_binary;
 mod packaged;
 mod previous;
 mod registry_values;
+mod rockstar;
 mod uncopied;
 mod used_after_a_cut;
 
@@ -511,7 +513,7 @@ fn clearing_the_live_state_removes_exactly_what_setup_declares() {
     fs::write(live.join("keep-me.txt"), b"preferences").unwrap();
 
     service
-        .clear_live_state(&service.runtime(&ctx).unwrap())
+        .clear_live_state(&ctx, &service.runtime(&ctx).unwrap())
         .unwrap();
 
     assert!(!live.join("session.json").exists());

@@ -167,26 +167,24 @@ fn a_sign_in_the_last_add_did_not_wait_for_is_kept() {
 }
 
 /// Part of a session is left, and an account has the whole of it.
-#[cfg(windows)]
 #[test]
-fn what_an_add_could_not_delete_is_not_another_account() {
+fn a_part_of_a_copied_session_is_not_another_account() {
     let _config = config_guard();
-    let (service, ctx, live) = setup("uncopied-held");
-    let beside = live.join("auth").join("beside.bin");
-    let stop_halfway = || {
-        fs::create_dir_all(live.join("auth")).unwrap();
-        fs::write(&beside, b"anna").unwrap();
+    let (service, ctx, live) = setup("uncopied-part");
+    let folder = live.join("auth");
+    let leave_part = || {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("beside.bin"), b"anna").unwrap();
         add(&service, &ctx, &live, ANNA, "anna");
-        let held = super::clearing::hold(&live.join("auth/nested/token.bin"));
-        assert!(service.begin(&ctx).is_err());
-        drop(held);
-        assert!(!beside.exists() && live.join("auth/nested/token.bin").exists());
+        assert_waits(&service, &ctx, &live, &[ANNA]);
+        fs::create_dir_all(folder.join("nested")).unwrap();
+        fs::write(folder.join("nested/token.bin"), b"anna").unwrap();
     };
-    stop_halfway();
+    leave_part();
     assert_waits(&service, &ctx, &live, &[ANNA]);
 
     // Unless the user signed in since.
-    stop_halfway();
+    leave_part();
     seed_live_session(&live, b"boris");
     assert_added(&service, &ctx, &live, "boris", &[ANNA]);
 }

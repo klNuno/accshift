@@ -5,8 +5,9 @@ use super::*;
 
 /// A location written with `${...}` placeholders, resolved at run time.
 ///
-/// `${installDir}` is the directory holding the launcher binary; every other
-/// name is an environment variable. Both separators are accepted and
+/// `${installDir}` is the directory holding the launcher binary, and
+/// `${Documents}` the user's documents folder on Windows; every other name is
+/// an environment variable. Both separators are accepted and
 /// normalised for the running OS.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]

@@ -10,18 +10,19 @@
 //! template and checks it against the descriptor's roots. There is no other
 //! way to obtain one, so a step added later cannot skip the sandbox.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, LastSwitch};
 use crate::error::{PlatformError, PlatformErrorKind};
 use crate::platforms::setup_jobs::{SetupJobs, DEFAULT_SETUP_TTL_MS};
 use crate::platforms::{
@@ -101,6 +102,17 @@ enum Capture {
     Previous,
 }
 
+/// What a restore leaves as the live session.
+#[derive(Clone, Copy)]
+enum Live<'a> {
+    /// The one this capture holds.
+    Of(&'a Path),
+    /// None: an account is about to be added.
+    Nobody,
+    /// The one there is, which the restore does not concern.
+    Untouched,
+}
+
 /// What is about to replace the live session: an add deletes what the
 /// descriptor clears on setup, a switch writes over all of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,6 +176,8 @@ struct TestProbes {
     stuck: std::sync::Mutex<Vec<String>>,
     /// The one process that runs, `None` to look at the machine.
     open: std::sync::Mutex<Option<String>>,
+    /// When it was started, in Unix milliseconds.
+    started: std::sync::Mutex<Option<u64>>,
     /// Panics before this step of a restore, which stops it with nothing
     /// cleaned up, as a power cut would.
     power_cut_at: std::sync::Mutex<Option<usize>>,
@@ -292,18 +306,25 @@ impl DescriptorService {
     /// for it: resolving the executable reads the config and hits the disk,
     /// and most operations never need it.
     fn runtime(&self, app: &dyn AppContext) -> Result<Runtime<'_>, String> {
-        self.build_runtime(|| config_bridge::path_override(app, &self.descriptor.id))
+        self.build_runtime(|| Cow::Owned(config::load_config(app)))
     }
 
-    /// [`Self::runtime`] for a caller that already holds the config: the
-    /// user's path override is asked for only when a template needs it.
-    fn build_runtime(&self, path_override: impl FnOnce() -> String) -> Result<Runtime<'_>, String> {
+    /// [`Self::runtime`] for a caller that already holds the config, asked for
+    /// only when the profile needs something of it.
+    fn build_runtime<'c>(
+        &self,
+        config: impl FnOnce() -> Cow<'c, AppConfig>,
+    ) -> Result<Runtime<'_>, String> {
         #[cfg(test)]
         probe(&self.probes.runtimes);
         let profile = self.profile()?;
         let mut resolver = self.base_resolver();
-        if profile_uses_install_dir(profile) {
-            if let Ok(exe) = self.locate_executable(&path_override()) {
+        let uses_install_dir = profile_uses_install_dir(profile);
+        let lags = late_session(&profile.identity.source).is_some();
+        let cfg = (uses_install_dir || lags).then(config);
+        if let Some(cfg) = cfg.as_deref().filter(|_| uses_install_dir) {
+            let by_hand = config_bridge::path_override_in(cfg, &self.descriptor.id);
+            if let Ok(exe) = self.locate_executable(&by_hand) {
                 if let Some(dir) = exe.parent() {
                     resolver = resolver.with_install_dir(dir);
                 }
@@ -317,6 +338,9 @@ impl DescriptorService {
             profile,
             resolver,
             sandbox,
+            last_switch: cfg
+                .filter(|_| lags)
+                .and_then(|cfg| config_bridge::last_switch_in(&cfg, &self.descriptor.id)),
         })
     }
 }
@@ -346,6 +370,9 @@ struct Runtime<'a> {
     profile: &'a OsProfile,
     resolver: PathResolver,
     sandbox: Sandbox,
+    /// The session accshift last put in place, for a launcher that names its
+    /// account late: see [`NativeHook::late_session`](hooks::NativeHook).
+    last_switch: Option<LastSwitch>,
 }
 
 impl Runtime<'_> {
@@ -354,6 +381,15 @@ impl Runtime<'_> {
         let resolved = self.resolver.resolve(template)?;
         self.sandbox.ensure_allowed(&resolved)?;
         Ok(resolved)
+    }
+
+    /// What a hook gets: only paths the descriptor declared, and only after the
+    /// sandbox has cleared them, so it cannot widen its own reach.
+    fn hook_context(&self, paths: &BTreeMap<String, PathTemplate>) -> HookContext {
+        let resolved = paths
+            .iter()
+            .filter_map(|(key, template)| Some((key.clone(), self.path(template).ok()?)));
+        HookContext::new(resolved.collect())
     }
 
     /// Refuses a file of `jsonMembers` that something else in the state also
@@ -467,8 +503,36 @@ fn session_names_itself(source: &IdentitySource) -> bool {
     matches!(source, IdentitySource::NativeHook { .. }) || source.session_file().is_some()
 }
 
-/// Whether an add clears what the id is read from: one read after that comes
-/// from a new sign-in.
+/// How long a launcher may take to open its session. One that starts with
+/// Windows was seen to take 12 s, and one with no network never gets there.
+const OPENING_LIMIT: Duration = Duration::from_secs(30);
+
+/// What the user is told when nobody can say whose session is there.
+fn unnamed_end(source: &IdentitySource) -> &'static str {
+    if late_session(source).is_some() {
+        return UNNAMED_YET;
+    }
+    let hook = match source {
+        IdentitySource::NativeHook { name, .. } => hooks::hook(name),
+        _ => None,
+    };
+    if hook.is_some_and(|hook| hook.sign_out_ends_copies()) {
+        UNNAMED_AUTO_SIGN_IN
+    } else {
+        UNNAMED_SESSION
+    }
+}
+
+/// The session of a launcher that names its account outside it, and late.
+fn late_session(source: &IdentitySource) -> Option<&PathTemplate> {
+    let IdentitySource::NativeHook { name, paths } = source else {
+        return None;
+    };
+    paths.get(hooks::hook(name)?.late_session()?)
+}
+
+/// Whether an add clears what the id is read from, or no longer believes it:
+/// one read after that comes from a new sign-in.
 fn add_clears_identity(profile: &OsProfile) -> bool {
     let source = &profile.identity.source;
     match source.session_file() {
@@ -600,6 +664,24 @@ const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so i
 /// replace a session it could not name, `None` for any other error.
 pub fn unnamed_session(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_SESSION)
+}
+
+/// The same, for a launcher whose sign-out ends the copies kept here: see
+/// [`NativeHook::sign_out_ends_copies`](hooks::NativeHook).
+const UNNAMED_AUTO_SIGN_IN: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign in there again with \"Auto Sign In\" ticked, then try again.";
+
+/// [`unnamed_session`], where the user is to sign in and never to sign out.
+pub fn unnamed_auto_sign_in(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_AUTO_SIGN_IN)
+}
+
+/// The same, for a launcher that names its account at each start: see
+/// [`NativeHook::late_session`](hooks::NativeHook).
+const UNNAMED_YET: &str = ": could not tell yet which account is signed in, so its session cannot be kept. Wait until it has opened, then try again.";
+
+/// [`unnamed_session`], where the user only has to wait.
+pub fn unnamed_yet(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_YET)
 }
 
 /// What follows the name of a launcher that was replaced during an operation.

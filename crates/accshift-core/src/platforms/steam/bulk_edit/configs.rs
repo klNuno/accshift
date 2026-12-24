@@ -130,7 +130,7 @@ fn files(
     for item in fs::read_dir(folder)? {
         let item = item?;
         let kind = item.file_type()?;
-        if kind.is_symlink() || crate::fs_utils::is_reparse_point(&item) {
+        if kind.is_symlink() {
             continue;
         }
         let path = relative.join(item.file_name());

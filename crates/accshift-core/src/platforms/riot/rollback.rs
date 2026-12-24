@@ -164,7 +164,7 @@ pub(super) fn sweep_rollback_root(
 
     for entry in entries.flatten() {
         // A symlink planted here must not steer the removal at its target.
-        if crate::fs_utils::is_reparse_point(&entry) {
+        if crate::fs_utils::is_link(&entry) {
             continue;
         }
         let path = entry.path();
@@ -203,7 +203,7 @@ pub(super) fn sweep_legacy_rollback_dirs(
     };
 
     for entry in entries.flatten() {
-        if crate::fs_utils::is_reparse_point(&entry) {
+        if crate::fs_utils::is_link(&entry) {
             continue;
         }
         let file_name = entry.file_name();

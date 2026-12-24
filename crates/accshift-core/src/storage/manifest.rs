@@ -96,6 +96,14 @@ pub(super) fn non_store_manifest_targets(
             TARGET_DISCORD_SNAPSHOTS.to_string(),
             ManifestTarget::Dir(platform_snapshots_dir(app_handle, "discord")?, 1),
         ),
+        (
+            TARGET_EA_SNAPSHOTS.to_string(),
+            ManifestTarget::Dir(platform_snapshots_dir(app_handle, "ea")?, 1),
+        ),
+        (
+            TARGET_ROCKSTAR_SNAPSHOTS.to_string(),
+            ManifestTarget::Dir(platform_snapshots_dir(app_handle, "rockstar")?, 1),
+        ),
     ];
 
     Ok(targets)

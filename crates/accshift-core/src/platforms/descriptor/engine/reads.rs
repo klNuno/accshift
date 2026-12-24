@@ -9,8 +9,7 @@ impl DescriptorService {
     /// one read of who is signed in.
     pub(super) fn read_view(&self, app: &dyn AppContext) -> Result<ReadView<'_>, String> {
         let cfg = config::load_config(app);
-        let runtime =
-            self.build_runtime(|| config_bridge::path_override_in(&cfg, &self.descriptor.id))?;
+        let runtime = self.build_runtime(|| Cow::Borrowed(&cfg))?;
         let current = self
             .current_from(&runtime, &cfg)
             .filter(|_| !self.live_in_doubt(app));

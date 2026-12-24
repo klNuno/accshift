@@ -329,9 +329,9 @@ fn unblock_in(cfg: &mut config::AppConfig, platform_id: &str, key: &str) {
 // Last switch
 // ---------------------------------------------------------------------------
 
-/// The account the engine last switched to, and when. Only a platform whose
-/// identity comes from a log records one, and only Ubisoft among the shipped
-/// ones does, so it lives where the forget blocklist lives.
+/// The account the engine last switched to, and when. Only a platform that
+/// names its account outside the session records one, so it lives where the
+/// forget blocklist lives.
 pub fn last_switch_in(cfg: &AppConfig, platform_id: &str) -> Option<LastSwitch> {
     match platform_id {
         ids::UBISOFT => cfg.ubisoft.last_switch.clone(),

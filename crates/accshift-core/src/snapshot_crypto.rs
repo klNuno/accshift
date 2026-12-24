@@ -23,7 +23,9 @@ pub const ENCRYPTED_HEADER: &[u8] = b"ACCS";
 /// Platform ids whose session snapshots live under
 /// [`crate::storage::platform_snapshots_dir`]. Battle.net and Steam are absent
 /// on purpose: neither uses the snapshot mechanism.
-pub const SNAPSHOT_PLATFORM_IDS: &[&str] = &["riot", "ubisoft", "epic", "gog", "jagex", "discord"];
+pub const SNAPSHOT_PLATFORM_IDS: &[&str] = &[
+    "riot", "ubisoft", "epic", "gog", "jagex", "discord", "ea", "rockstar",
+];
 
 /// Infix marking the temporary file a legacy upgrade writes before renaming it
 /// into place. A leftover from an interrupted run is skipped, never upgraded.
@@ -361,12 +363,10 @@ fn copy_dir_with(
             let file_type = entry
                 .file_type()
                 .map_err(|e| format!("Could not read file type: {e}"))?;
-            // A Windows junction reports is_symlink()==false / is_dir()==true,
-            // so an is_dir() check alone would recurse through it into its
-            // target. Skip any reparse point up front, same as a symlink.
-            if crate::fs_utils::is_reparse_point(&entry) {
-                // Symlinks and other special entries are skipped by design.
-            } else if file_type.is_dir() {
+            // A link, a Windows junction included, is neither a folder nor a
+            // file here. A file a cloud drive manages is one, and fails the
+            // copy when it cannot be read.
+            if file_type.is_dir() {
                 copy_dir_with(&src_path, &dst_path, options, copy_file)?;
             } else if file_type.is_file() {
                 copy_file(&src_path, &dst_path)?;
@@ -522,7 +522,7 @@ pub fn upgrade_legacy_plaintext_file(path: &Path) -> Result<bool, String> {
 /// Walk a snapshot tree and upgrade every legacy plaintext file in it.
 ///
 /// A missing directory is not an error: the platform may never have captured
-/// anything. Reparse points are skipped exactly as in [`copy_dir_with`], so a
+/// anything. Links are skipped exactly as in [`copy_dir_with`], so a
 /// symlink planted in the store cannot steer the pass at a file outside it.
 /// One failure never aborts the walk.
 pub fn upgrade_legacy_plaintext_dir(
@@ -545,9 +545,6 @@ pub fn upgrade_legacy_plaintext_dir(
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if crate::fs_utils::is_reparse_point(&entry) {
-            continue;
-        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };

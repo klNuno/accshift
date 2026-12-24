@@ -15,7 +15,8 @@ pub(super) fn hold(path: &Path) -> fs::File {
         .unwrap()
 }
 
-/// A session that cannot be deleted must not be taken for the new sign-in.
+/// A session that cannot be deleted must not be taken for the new sign-in, and
+/// the user still has it.
 #[cfg(windows)]
 #[test]
 fn a_session_that_cannot_be_deleted_stops_an_added_account() {
@@ -44,11 +45,16 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
         .map(|account| account.account_id)
         .collect();
     assert_eq!(listed, ["aaaa1111"]);
-    // What is left is part of a session: the next switch must not capture it
-    // over the whole one.
+    // Put back whole, it is still the one of its account, which the next switch
+    // captures again.
+    assert_eq!(fs::read(live.join("session.json")).unwrap(), b"account-one");
+    assert_eq!(
+        files_under(&live),
+        ["auth/nested/token.bin", "session.json"]
+    );
     assert_eq!(
         config_bridge::current_account(&*ctx, "gog").as_deref(),
-        Some("")
+        Some("aaaa1111")
     );
     let stored = service
         .snapshot_root(&*ctx, "aaaa1111")
@@ -56,6 +62,23 @@ fn a_session_that_cannot_be_deleted_stops_an_added_account() {
         .join("session.json");
     assert_eq!(read_decrypted_bytes(&stored).unwrap(), b"account-one");
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Every file below `dir`, in order.
+#[cfg(windows)]
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() {
+            let below = files_under(&entry.path());
+            found.extend(below.into_iter().map(|path| format!("{name}/{path}")));
+        } else {
+            found.push(name);
+        }
+    }
+    found.sort();
+    found
 }
 
 /// The fixture with a cache the captures leave out of its folder.
@@ -114,6 +137,36 @@ fn a_held_file_the_captures_leave_out_stops_no_add() {
     result.unwrap();
     assert!(!auth.join("nested").exists(), "part of the session is left");
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Such a folder goes piece by piece, around its caches.
+#[cfg(windows)]
+#[test]
+fn a_held_piece_of_a_folder_with_caches_puts_the_others_back() {
+    let _config = config_guard();
+    let root = scratch("held-piece");
+    let live = root.join("live");
+    let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+    let service = service_ignoring_a_cache(&live);
+    seed_live_session(&live, b"account-one");
+    for file in ["Cache/data_0", "other/Cache/data_1", "other/token.bin"] {
+        let path = live.join("auth").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"account-one").unwrap();
+    }
+    let whole = files_under(&live);
+    assert_eq!(whole.len(), 5);
+    config_bridge::set_current_account(&*ctx, "gog", "aaaa1111").unwrap();
+
+    for file in ["auth/nested/token.bin", "auth/other/token.bin"] {
+        let held = hold(&live.join(file));
+        let result = service.begin_setup(ctx.clone(), Value::Null);
+        drop(held);
+        result.unwrap_err();
+        assert_eq!(files_under(&live), whole, "{file} held");
+    }
+    service.begin_setup(ctx.clone(), Value::Null).unwrap();
+    assert_eq!(files_under(&live), Vec::<String>::new());
 }
 
 /// The log platform, with every file cleared by an add.
@@ -175,10 +228,12 @@ fn switch_after_an_add(tag: &str, add: impl FnOnce(&DescriptorService, &TempCtx,
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_ONE));
 
     add(&service, &ctx, &live);
-    assert!(!user.exists());
-    fs::write(&user, b"signed-out!").unwrap();
-    append_log(&live, "UbisoftConnect.cpp - launcher starting");
-    assert_eq!(service.current_account_id(&ctx), None);
+    // One that failed left the session in place.
+    if !user.exists() {
+        fs::write(&user, b"signed-out!").unwrap();
+        append_log(&live, "UbisoftConnect.cpp - launcher starting");
+        assert_eq!(service.current_account_id(&ctx), None);
+    }
 
     service.switch(&ctx, UUID_TWO).unwrap();
     let stored = service.snapshot_root(&ctx, UUID_ONE).unwrap();
@@ -194,8 +249,9 @@ fn switch_after_an_add(tag: &str, add: impl FnOnce(&DescriptorService, &TempCtx,
 // the signed out session over its good capture.
 #[test]
 fn an_add_nobody_finished_replaces_no_good_capture() {
-    switch_after_an_add("log-abandoned-add", |service, ctx, _| {
+    switch_after_an_add("log-abandoned-add", |service, ctx, live| {
         begin(service, ctx).unwrap();
+        assert!(!live.join("user.dat").exists());
     });
 }
 
@@ -208,6 +264,8 @@ fn an_add_that_failed_replaces_no_good_capture() {
         drop(held);
         assert!(added.is_err());
         assert!(service.jobs.is_empty());
+        assert_eq!(fs::read(live.join("user.dat")).unwrap(), b"account-one");
+        assert_eq!(service.current_account_id(ctx).as_deref(), Some(UUID_ONE));
     });
 }
 

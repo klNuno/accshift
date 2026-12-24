@@ -14,6 +14,7 @@ use crate::error::{BackendError, BackendResult};
 use crate::i18n::Locale;
 use crate::jobs::{Jobs, Pending, Poll};
 use crate::platforms::card::{CardChip, CardLink, CardSection, ChipTone};
+use crate::platforms::generic::GenericConfig;
 use crate::platforms::{AddFlowState, AddFlowStatus, PlatformAccount, PlatformRegistry};
 use crate::stores::ClientStores;
 use crate::text::Text;
@@ -69,8 +70,8 @@ pub struct AddFlowEntry {
     pub platform_id: String,
     pub status: AddFlowStatus,
     pub reconnect_id: Option<String>,
-    /// The name of a platform without texts of its own, one from a user
-    /// descriptor: the shared `platform.setup*` texts name it.
+    /// The name of a platform without texts of its own, as every one from a
+    /// user descriptor: the shared `platform.setup*` texts name it.
     pub shared_texts: Option<String>,
 }
 
@@ -84,6 +85,10 @@ impl AddFlowEntry {
 
     fn key(&self, kind: SetupKey) -> String {
         match self.shared_texts {
+            // The one thing to do in that launcher that no other asks for.
+            Some(_) if self.platform_id == "rockstar" && kind == SetupKey::WaitingForLogin => {
+                setup_key("rockstar", kind)
+            }
             Some(_) => setup_key("platform", kind),
             None => setup_key(&self.platform_id, kind),
         }
@@ -255,7 +260,7 @@ impl PlatformAddFlow {
             shared_texts: ctx
                 .registry
                 .definition(platform_id)
-                .filter(|def| def.user_provided)
+                .filter(|def| def.user_provided || GenericConfig::uses_shared_texts(&def.id))
                 .map(|def| def.name.clone()),
         });
         match status.state() {

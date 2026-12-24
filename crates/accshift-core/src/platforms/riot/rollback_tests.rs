@@ -191,3 +191,26 @@ fn the_legacy_sweep_takes_the_old_temp_copies_and_leaves_the_rest_alone() {
     assert!(near_miss.exists());
     let _ = fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn a_sweep_deletes_nothing_behind_a_linked_folder() {
+    let root = scratch("sweep-linked");
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+    let swept = root.join("swept");
+    let inside = swept.join(format!("{LEGACY_ROLLBACK_PREFIX}{}", Uuid::new_v4()));
+    fs::create_dir_all(&inside).unwrap();
+    crate::test_fs::link_folder(&inside.join("link"), &elsewhere);
+    let link = swept.join(format!("{LEGACY_ROLLBACK_PREFIX}{}", Uuid::new_v4()));
+    crate::test_fs::link_folder(&link, &elsewhere);
+
+    let stats = sweep_legacy_rollback_dirs(&swept, &mut |m, d| panic!("{m}: {d}"));
+    assert_eq!(stats.removed, 1);
+    let stats = sweep_rollback_root(&swept, &mut |m, d| panic!("{m}: {d}"));
+    assert_eq!(stats.removed, 0);
+
+    assert!(elsewhere.join("keep.txt").exists());
+    assert!(link.exists());
+    let _ = fs::remove_dir_all(&root);
+}

@@ -57,7 +57,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -398,7 +400,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": true,
         "expandedFolders": false
@@ -640,7 +644,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -732,7 +738,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -921,7 +929,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -982,7 +992,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1043,7 +1055,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1102,7 +1116,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1163,7 +1179,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1235,7 +1253,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": true,
         "expandedFolders": false
@@ -1337,7 +1357,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": false
+          "discord": false,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": true
@@ -1399,7 +1421,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1461,7 +1485,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1523,7 +1549,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1590,7 +1618,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false
@@ -1662,7 +1692,9 @@
           "epic": true,
           "gog": true,
           "jagex": true,
-          "discord": true
+          "discord": true,
+          "ea": true,
+          "rockstar": true
         },
         "showCardNotesInline": false,
         "expandedFolders": false

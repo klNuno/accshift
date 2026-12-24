@@ -96,15 +96,18 @@ impl DescriptorService {
             IdentitySource::Synthetic => None,
             IdentitySource::NativeHook { name, paths } => {
                 let hook = hooks::hook(name)?;
-                // Only paths the descriptor declared, and only after the
-                // sandbox has cleared them: a hook cannot widen its own reach.
-                let resolved = paths
-                    .iter()
-                    .filter_map(|(key, template)| {
-                        runtime.path(template).ok().map(|path| (key.clone(), path))
-                    })
-                    .collect();
-                hook.identity(&HookContext::new(resolved))
+                let mut ctx = runtime.hook_context(paths);
+                if let (Some(put), Some(key)) = (&runtime.last_switch, hook.late_session()) {
+                    let live = ctx.path(key).and_then(file_mark);
+                    if live.is_some() && live == put.log_mark {
+                        // The session is still the one put in place, and the
+                        // launcher has not said so yet.
+                        return Some(bare_identity(self.normalise_id(&put.account_id)))
+                            .filter(|found| self.id_is_valid(&found.id));
+                    }
+                    ctx = ctx.since(put.at);
+                }
+                hook.identity(&ctx)
             }
         }?;
         let id = self.normalise_id(&found.id);
@@ -376,23 +379,28 @@ impl DescriptorService {
             .or(recorded)
     }
 
-    /// Remembers the account a switch put in place, for [`Self::live_identity`].
-    /// Only a log lags behind a switch, so no other platform records one.
+    /// Remembers the account a switch put in place, for [`Self::live_identity`]
+    /// and [`Self::read_identity_detail`]. Only an id kept outside the session,
+    /// in a log or in a file of its own, lags behind a switch, so no other
+    /// platform records one.
     pub(super) fn record_switch(
         &self,
         app: &dyn AppContext,
         account_id: &str,
     ) -> Result<(), String> {
-        let logged = self
-            .profile()
-            .map(|profile| matches!(profile.identity.source, IdentitySource::LogTail { .. }))
-            .unwrap_or(false);
-        if !logged {
+        let Ok(source) = self.profile().map(|profile| &profile.identity.source) else {
             return Ok(());
-        }
-        let (log_len, log_mark) = match self.log_position_now(app) {
-            Some((len, mark)) => (Some(len), mark),
-            None => (None, None),
+        };
+        let (log_len, log_mark) = if let Some(session) = late_session(source) {
+            let runtime = self.runtime(app)?;
+            (None, file_mark(&runtime.path(session)?))
+        } else if matches!(source, IdentitySource::LogTail { .. }) {
+            match self.log_position_now(app) {
+                Some((len, mark)) => (Some(len), mark),
+                None => (None, None),
+            }
+        } else {
+            return Ok(());
         };
         config_bridge::set_last_switch(
             app,

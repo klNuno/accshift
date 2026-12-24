@@ -1,6 +1,6 @@
 //! Per-account snapshots: capture, restore staging and markers.
 
-use super::clearing::remove_captured;
+use super::clearing::stage_clear_dir;
 use super::state_item::StateItem;
 #[allow(unused_imports)]
 use super::*;
@@ -192,7 +192,7 @@ impl DescriptorService {
         account_id: &str,
     ) -> Result<(), String> {
         let cache_dir = self.require_snapshot(app, runtime, account_id)?;
-        self.run_restore(app, runtime, account_id, Some(&cache_dir), None)
+        self.run_restore(app, runtime, account_id, Live::Of(&cache_dir), None)
     }
 
     /// [`Self::restore_snapshot_in`] for the tests, which hold no runtime.
@@ -218,29 +218,33 @@ impl DescriptorService {
     ) -> Result<(), String> {
         let cache_dir = self.require_previous(app, account_id)?;
         let previous = cache_dir.join(PREVIOUS_CAPTURE_DIR);
-        let source = signed_in.then_some(previous.as_path());
-        self.run_restore(app, runtime, account_id, source, Some(&cache_dir))
+        let live = if signed_in {
+            Live::Of(&previous)
+        } else {
+            Live::Untouched
+        };
+        self.run_restore(app, runtime, account_id, live, Some(&cache_dir))
     }
 
-    /// Puts the capture `source` in place of the live session, and swaps the
-    /// two captures of the account folder `swapped`.
+    /// Puts `live` in place of the live session, and swaps the two captures of
+    /// the account folder `swapped`.
     fn run_restore(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         account_id: &str,
-        source: Option<&Path>,
+        live: Live<'_>,
         swapped: Option<&Path>,
     ) -> Result<(), String> {
         runtime.check_json_files()?;
         let mut staging = self.staging_paths(app, runtime)?;
         staging.extend(swapped.map(staging_path));
         // A swap alone leaves the live session to the launcher, which may run.
-        let places = match source {
-            Some(_) => StateItem::all(&runtime.profile.state)
+        let places = match live {
+            Live::Of(_) | Live::Nobody => StateItem::all(&runtime.profile.state)
                 .map(|item| Place::of(item, runtime))
                 .collect::<Result<_, _>>()?,
-            None => Vec::new(),
+            Live::Untouched => Vec::new(),
         };
         let mut journal = RestoreJournal::new(
             &self.descriptor.id,
@@ -251,7 +255,7 @@ impl DescriptorService {
             places,
         );
         self.write_journal(app, &journal)?;
-        let applied = self.apply_restore(app, runtime, account_id, source, swapped, &mut journal);
+        let applied = self.apply_restore(app, runtime, account_id, live, swapped, &mut journal);
         self.close_restore(app, journal, applied)
     }
 
@@ -261,18 +265,25 @@ impl DescriptorService {
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         account_id: &str,
-        source: Option<&Path>,
+        live: Live<'_>,
         swapped: Option<&Path>,
         journal: &mut RestoreJournal,
     ) -> Result<(), String> {
-        if source.is_some() && runtime.profile.identity.current == CurrentSource::Config {
-            // From here the live state may be a mix of two accounts, which
-            // must not be captured into either.
-            config_bridge::set_current_account(app, &self.descriptor.id, "")?;
-        }
         let mut steps = Vec::new();
-        if let Some(source) = source {
-            self.stage_restore(runtime, source, &mut steps)?;
+        match live {
+            Live::Of(source) => {
+                if runtime.profile.identity.current == CurrentSource::Config {
+                    // From here the live state may be a mix of two accounts,
+                    // which must not be captured into either.
+                    config_bridge::set_current_account(app, &self.descriptor.id, "")?;
+                }
+                self.stage_restore(runtime, source, &mut steps)?;
+            }
+            Live::Nobody => {
+                self.record_live_account(app, None)?;
+                self.stage_clear(runtime, &mut steps)?;
+            }
+            Live::Untouched => {}
         }
         if let Some(cache_dir) = swapped {
             steps.push(stage_swap(cache_dir)?);
@@ -288,13 +299,13 @@ impl DescriptorService {
             apply_restore_step(step, undo)?;
         }
         self.reach_restore_step(steps.len());
-        if source.is_some() {
+        if matches!(live, Live::Of(_)) {
             self.record_live_account(app, Some(account_id))?;
         }
         self.reach_restore_step(steps.len() + 1);
         // Swapping what is stored says nothing of the live session.
         let in_doubt = journal.in_doubt;
-        journal.in_doubt &= source.is_none();
+        journal.in_doubt &= matches!(live, Live::Untouched);
         self.mark_done(app, journal)
             .inspect_err(|_| journal.in_doubt = in_doubt)?;
         self.reach_restore_step(steps.len() + 2);
@@ -405,68 +416,61 @@ impl DescriptorService {
     }
 
     /// Clears the live session so a fresh sign-in starts from the login screen,
-    /// or says what of it is still there: the setup would take it for the
-    /// account being added. Only the setup path calls this; a switch restores
+    /// all of it or nothing: the setup would take what is left for the account
+    /// being added, and part of a session is of no use to the one that had it.
+    /// It runs as a restore does, so an item that cannot go, or a cut halfway,
+    /// puts the others back. Only the setup path calls this; a switch restores
     /// over the live state instead.
-    pub(super) fn clear_live_state(&self, runtime: &Runtime<'_>) -> Result<(), String> {
+    pub(super) fn clear_live_state(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+    ) -> Result<(), String> {
         let state = &runtime.profile.state;
-        enum Live<'a> {
-            Path(PathBuf),
-            Dir(PathBuf, &'a DirItem),
-            Members(PathBuf, &'a JsonMembersItem),
-            Value(&'a RegistryItem),
-            Credential(&'a CredentialItem),
+        // Before the session goes: a list whose first path is gone answers with
+        // the next one, which no capture holds.
+        let around_caches = state
+            .directories
+            .iter()
+            .filter(|dir| dir.clear_on_setup && !dir.ignored_names.is_empty())
+            .map(|dir| runtime.spec_path(&dir.live))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.run_restore(app, runtime, "", Live::Nobody, None)?;
+        let caches = state
+            .caches
+            .iter()
+            .filter_map(|cache| runtime.path(cache).ok());
+        for path in around_caches.into_iter().chain(caches) {
+            let _ = fs::remove_dir_all(&path);
         }
-        // Every path before the first deletion: a list whose first path is
-        // gone answers with the next one, which no capture holds. A file that
-        // is not the JSON it should be stops here too.
-        let live = StateItem::all(state)
-            .filter(|item| item.clear_on_setup())
-            .map(|item| {
-                Ok(match item {
-                    StateItem::File(file) => Live::Path(runtime.spec_path(&file.live)?),
-                    StateItem::Dir(dir) => Live::Dir(runtime.spec_path(&dir.live)?, dir),
-                    StateItem::Members(item) => {
-                        let live = runtime.spec_path(&item.live)?;
-                        without_members(&live, item)?;
-                        Live::Members(live, item)
-                    }
-                    StateItem::Value(value) => Live::Value(value),
-                    StateItem::Credential(item) => Live::Credential(item),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut left = None;
-        for item in live {
-            let removed = match item {
-                Live::Path(path) => remove(&path),
-                Live::Dir(path, dir) => remove_captured(&path, dir),
-                Live::Members(path, item) => {
-                    without_members(&path, item).and_then(|left| match left {
-                        Some(left) => crate::storage::write_bytes_replacing(&path, left.as_bytes()),
-                        None => Ok(()),
-                    })
+        Ok(())
+    }
+
+    /// What an add takes out of the live state.
+    fn stage_clear(
+        &self,
+        runtime: &Runtime<'_>,
+        steps: &mut Vec<RestoreStep>,
+    ) -> Result<(), String> {
+        for item in StateItem::all(&runtime.profile.state).filter(|item| item.clear_on_setup()) {
+            match item {
+                StateItem::Credential(item) => steps.push(RestoreStep::RemoveCredential {
+                    target: item.target.clone(),
+                }),
+                StateItem::File(file) => steps.push(RestoreStep::RemoveFile {
+                    live: runtime.spec_path(&file.live)?,
+                }),
+                StateItem::Members(item) => {
+                    let live = runtime.spec_path(&item.live)?;
+                    put_members(item, members::EMPTY, live, steps)?
                 }
-                Live::Credential(item) => cred::delete(&item.target),
-                Live::Value(value) => {
-                    reg::delete(value.root, &value.key, &value.value);
-                    match reg::read_raw(value.root, &value.key, &value.value) {
-                        Some(_) => Err(format!(
-                            "Could not remove {}",
-                            reg::display(value.root, &value.key, &value.value)
-                        )),
-                        None => Ok(()),
-                    }
+                StateItem::Value(item) => {
+                    steps.push(RestoreStep::RemoveValue { item: item.clone() })
                 }
-            };
-            left = left.or(removed.err());
-        }
-        for template in &state.caches {
-            if let Ok(path) = runtime.path(template) {
-                let _ = fs::remove_dir_all(&path);
+                StateItem::Dir(dir) => stage_clear_dir(runtime.spec_path(&dir.live)?, dir, steps)?,
             }
         }
-        left.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// Frees the keyring entries of every capture of the account, whichever
@@ -562,7 +566,10 @@ impl DescriptorService {
     }
 
     pub(super) fn unnamed_session_error(&self) -> String {
-        format!("{}{UNNAMED_SESSION}", self.descriptor.name)
+        let end = self.profile().map_or(UNNAMED_SESSION, |profile| {
+            unnamed_end(&profile.identity.source)
+        });
+        format!("{}{end}", self.descriptor.name)
     }
 
     /// Whether the launcher holds a session, as [`session_items`] tells one, and
@@ -838,19 +845,8 @@ pub(super) fn unusable_json(path: &Path, why: &str) -> String {
     format!("Could not use {}: {why}", path.display())
 }
 
-/// The live file with the item's members taken out, `None` when it has none.
-fn without_members(live: &Path, item: &JsonMembersItem) -> Result<Option<String>, String> {
-    let Some(text) = read_json_file(live)? else {
-        return Ok(None);
-    };
-    let left =
-        members::put(&text, &item.members, members::EMPTY).map_err(|e| unusable_json(live, &e))?;
-    Ok(Some(left).filter(|left| *left != text))
-}
-
-/// Writes the live file with the account's members in it next to the live
-/// one. Members the account does not hold are taken out when the capture
-/// would have dropped them.
+/// Stages the live file with the account's members in it. Members the account
+/// does not hold are taken out when the capture would have dropped them.
 fn stage_members(
     item: &JsonMembersItem,
     source: &Path,
@@ -865,6 +861,17 @@ fn stage_members(
     } else {
         return Ok(());
     };
+    put_members(item, &held, live, steps)
+}
+
+/// Writes the live file, with the members `held` in place of the item's, next to
+/// the live one.
+fn put_members(
+    item: &JsonMembersItem,
+    held: &str,
+    live: PathBuf,
+    steps: &mut Vec<RestoreStep>,
+) -> Result<(), String> {
     // Another item of the same file may have its members in there already.
     let staging = staging_path(&live);
     let staged = steps
@@ -872,7 +879,7 @@ fn stage_members(
         .any(|step| matches!(step, RestoreStep::File { live: to, .. } if *to == live));
     let text = read_json_file(if staged { &staging } else { &live })?
         .unwrap_or_else(|| members::EMPTY.to_string());
-    let whole = members::put(&text, &item.members, &held).map_err(|e| unusable_json(&live, &e))?;
+    let whole = members::put(&text, &item.members, held).map_err(|e| unusable_json(&live, &e))?;
     if whole == text {
         return Ok(());
     }

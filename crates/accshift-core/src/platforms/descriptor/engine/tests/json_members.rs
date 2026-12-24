@@ -175,7 +175,7 @@ fn a_file_that_is_not_json_stops_everything_before_a_change() {
     for (what, result) in [
         ("capture", pc.capture("bbbb2222")),
         ("restore", pc.service.restore_snapshot(&pc.ctx, "aaaa1111")),
-        ("clear", pc.service.clear_live_state(&runtime)),
+        ("clear", pc.service.clear_live_state(&pc.ctx, &runtime)),
     ] {
         let error = result.expect_err(what);
         assert!(error.contains("not valid JSON"), "{what}");
@@ -194,7 +194,7 @@ fn an_add_takes_the_session_out_and_leaves_the_settings() {
     let pc = pc("members-setup", |_| {});
     pc.sign_in(3, "aaaa1111");
     let runtime = pc.service.runtime(&pc.ctx).unwrap();
-    pc.service.clear_live_state(&runtime).unwrap();
+    pc.service.clear_live_state(&pc.ctx, &runtime).unwrap();
     assert_eq!(pc.live(), settings(3, ""));
     assert_eq!(pc.extra(), None);
 }
