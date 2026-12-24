@@ -72,9 +72,9 @@ pub fn write_raw(
     Ok(())
 }
 
-/// Has Windows save the changes of a key to disk now. Left to itself it may
-/// take a minute, and a crash of the computer in between brings the previous
-/// account's values back beside the new account's files.
+/// Has Windows save the changes of a key to disk now. Left to itself it does so
+/// later, and a crash of the computer in between brings the previous account's
+/// values back beside the new account's files.
 ///
 /// `key` needs `KEY_QUERY_VALUE`. Best effort: the values are already set.
 pub(crate) fn save_to_disk(key: &RegKey) {
