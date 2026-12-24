@@ -275,6 +275,7 @@ pub fn set_auto_login_user(username: &str) -> Result<(), AppError> {
                 let _ = steam_key.set_value("AutoLoginUser", &"");
             }
         }
+        super::registry::save_to_disk(&steam_key);
         return Err(AppError::RegistryWrite(e.to_string()));
     }
     super::registry::save_to_disk(&steam_key);
