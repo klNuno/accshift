@@ -118,6 +118,8 @@ pub struct SwitchTicket {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchStatus {
     Switched,
+    /// Switched, but the launcher stayed closed: the user opens it.
+    NotStarted,
     SignInRequired,
     Locked,
     /// Nothing was done: this Steam game runs and the user has not agreed to

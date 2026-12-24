@@ -42,8 +42,8 @@ Out of scope:
 
 - Vulnerabilities in the game launchers or their services (Steam, Riot Games,
   Battle.net, Epic Games, Ubisoft Connect, Roblox, GOG Galaxy, Jagex Launcher,
-  Discord, EA app, Rockstar Games Launcher, Claude, Antigravity). Report those to
-  the vendor.
+  Discord, EA app, Rockstar Games Launcher, Claude, Antigravity, Genshin Impact,
+  Honkai: Star Rail, Zenless Zone Zero, Petit Planet). Report those to the vendor.
 - Social engineering, phishing, or physical access attacks.
 - Anything that requires an already compromised machine, an attacker with an
   interactive session as the same user, or malware already running with the
@@ -58,10 +58,11 @@ accshift never asks for or stores passwords. It snapshots the session state the
 launcher already keeps on disk, so switching accounts restores a local session
 rather than reauthenticating. Sensitive material (Steam Web API key, Roblox
 login cookie, session snapshots for Riot Games, Ubisoft Connect, Epic Games, GOG
-Galaxy, Jagex Launcher, Discord, the EA app, Rockstar Games Launcher, Claude and
-Antigravity, and the optional CS2 bridge token) is encrypted at rest with
-OS-backed protection: DPAPI on Windows, Secret Service via the `keyring` crate on
-Linux, Keychain on macOS.
+Galaxy, Jagex Launcher, Discord, the EA app, Rockstar Games Launcher, Claude,
+Antigravity, Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and Petit Planet,
+and the optional CS2 bridge token) is encrypted at rest with OS-backed protection:
+DPAPI on Windows, Secret Service via the `keyring` crate on Linux, Keychain on
+macOS.
 Snapshots are decrypted only while staging or restoring the selected session.
 Secrets are bound to your OS user session, so copying the config to another
 machine or user does not yield decryptable secrets. Battle.net does not use the
@@ -75,6 +76,28 @@ session material unencrypted. The app now sweeps its own snapshot store once per
 launch, in the background, and rewrites any headerless file encrypted. The
 rewrite stages a temporary file and renames it into place, and a file that
 cannot be encrypted is left exactly as it was rather than deleted.
+
+### Write access to a game's folder
+
+Some games are installed where a user only reads, and keep the session in their own
+folder. For those, and only when accshift cannot write there, a switch, an add or the
+return to a previous session makes Windows ask once whether to run its own `icacls.exe`
+as administrator:
+
+- **what**: the right to modify, inherited by what is inside. No script, no shell,
+  nothing else runs as administrator, and accshift itself does not;
+- **who**: the Windows user accshift runs as, by its SID;
+- **where**: the one folder that a shipped descriptor names in `state.writeAccess`,
+  such as `PetitPlanet_Data\SDKCaches` in the folder of the game. Refused when it, or
+  anything above it up to the folder of the game, is a link. A descriptor added by a
+  user cannot have that field.
+
+Any program running as you can then change that folder as well, and a game that runs
+as administrator reads it: that is the price of replacing the session there. The folder
+of the game's own program is never asked for. Refusing changes no session, but the game,
+if it was open, has been closed by then. To undo it, in a terminal run as administrator:
+`icacls "<folder>" /remove:g "<your Windows user name>"`. It takes back every right given
+to that user by name on that folder, so also one that was there before.
 
 ### What the PIN lock does, and what it does not
 

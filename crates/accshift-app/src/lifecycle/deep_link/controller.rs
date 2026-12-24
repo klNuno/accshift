@@ -70,6 +70,8 @@ pub enum DeepLinkAnswer {
     Confirmed(bool),
     TabChanged,
     Switched(bool),
+    /// Switched, and the app says that the launcher did not start.
+    NotStarted,
     /// The switch waited for its turn and will not run.
     Dropped,
     Locked,
@@ -583,6 +585,9 @@ impl DeepLinkController {
             }
             (Phase::AwaitSwitch(_), DeepLinkAnswer::Locked) => {
                 self.finish(now, &mut actions, DeckResult::Refused);
+            }
+            (Phase::AwaitSwitch(_), DeepLinkAnswer::NotStarted) => {
+                self.finish(now, &mut actions, DeckResult::NotStarted);
             }
             (Phase::AwaitSwitch(_), DeepLinkAnswer::SignInRequired) => {
                 self.finish(now, &mut actions, DeckResult::Reconnect);

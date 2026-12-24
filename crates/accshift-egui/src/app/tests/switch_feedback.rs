@@ -195,6 +195,22 @@ fn a_link_waits_for_an_add_and_answers_with_its_real_result() {
 }
 
 #[test]
+fn a_key_whose_launcher_did_not_start_is_told_only_that() {
+    use accshift_app::lifecycle::deep_link::DeckResult;
+    let ctx = Context::default();
+    let mut app = fixture(&ctx);
+    let mock = app.mock.clone().unwrap();
+    let error = "The account is switched, but its launcher did not start: refused";
+    assert!(mock.fail(SWITCH, Some(error)));
+    deck_press(&mut app, &ctx, OTHER);
+    pump::until(&mut app, &ctx, frame, |app| {
+        !app.deep_links.controller.is_busy()
+    });
+    assert_eq!(toast_keys(&app), ["toast.switchedNotStarted"]);
+    assert_eq!(app.deep_links.replies, [DeckResult::NotStarted]);
+}
+
+#[test]
 fn a_dropped_waiting_link_answers_that_it_did_not_switch() {
     use accshift_app::lifecycle::deep_link::DeckResult;
     for (lock, answer) in [(false, DeckResult::Failed), (true, DeckResult::Refused)] {

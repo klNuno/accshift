@@ -204,6 +204,7 @@ impl AppModel {
             self.deep_links.waiting = None;
             let answer = match report.status {
                 SwitchStatus::Locked => DeepLinkAnswer::Locked,
+                SwitchStatus::NotStarted => DeepLinkAnswer::NotStarted,
                 SwitchStatus::SignInRequired => DeepLinkAnswer::SignInRequired,
                 _ => DeepLinkAnswer::Switched(switched),
             };

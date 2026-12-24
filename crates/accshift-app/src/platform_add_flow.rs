@@ -94,6 +94,15 @@ impl AddFlowEntry {
             {
                 setup_key(&self.platform_id, kind)
             }
+            // The games of one publisher sign in the same way.
+            Some(_)
+                if matches!(
+                    self.platform_id.as_str(),
+                    "genshin" | "starrail" | "zenless" | "petitplanet"
+                ) && kind == SetupKey::WaitingForLogin =>
+            {
+                setup_key("hoyoverse", kind)
+            }
             Some(_) => setup_key("platform", kind),
             None => setup_key(&self.platform_id, kind),
         }

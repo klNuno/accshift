@@ -56,6 +56,10 @@ pub const TARGET_EA_SNAPSHOTS: &str = "platform.ea.snapshots";
 pub const TARGET_ROCKSTAR_SNAPSHOTS: &str = "platform.rockstar.snapshots";
 pub const TARGET_CLAUDE_SNAPSHOTS: &str = "platform.claude.snapshots";
 pub const TARGET_ANTIGRAVITY_SNAPSHOTS: &str = "platform.antigravity.snapshots";
+pub const TARGET_GENSHIN_SNAPSHOTS: &str = "platform.genshin.snapshots";
+pub const TARGET_STARRAIL_SNAPSHOTS: &str = "platform.starrail.snapshots";
+pub const TARGET_ZENLESS_SNAPSHOTS: &str = "platform.zenless.snapshots";
+pub const TARGET_PETITPLANET_SNAPSHOTS: &str = "platform.petitplanet.snapshots";
 
 const DEV_SCOPE_DIR: &str = "dev";
 

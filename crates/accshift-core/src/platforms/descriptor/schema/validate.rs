@@ -10,7 +10,32 @@ pub use rules::{DOCUMENTS, INSTALL_DIR};
 
 impl Descriptor {
     /// Parse and validate in one step, so no unvalidated descriptor exists.
+    /// One that does not ship with accshift may not lead to a prompt for
+    /// administrator rights.
     pub fn parse(source: &str, json: &str) -> Result<Self, DescriptorError> {
+        let descriptor = Self::parse_shipped(source, json)?;
+        for (os, profile) in &descriptor.os {
+            let at = format!("os.{}", os.as_str());
+            let next = profile.successor.as_deref();
+            let next = next.map(|next| (format!("{at}.successor"), next));
+            for (at, profile) in [(at, profile)].into_iter().chain(next) {
+                if profile.state.write_access.is_some() {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{at}.state.writeAccess"),
+                        "expected none: only a platform that ships with accshift may ask Windows for write access",
+                    ));
+                }
+            }
+        }
+        Ok(descriptor)
+    }
+
+    /// [`Self::parse`] for the descriptors built into accshift.
+    pub(in super::super) fn parse_shipped(
+        source: &str,
+        json: &str,
+    ) -> Result<Self, DescriptorError> {
         let descriptor: Descriptor = serde_json::from_str(json).map_err(|e| {
             DescriptorError::new(
                 source,
@@ -171,7 +196,7 @@ impl OsProfile {
 
         self.identity
             .validate(source, &format!("{field}.identity"), &self.roots)?;
-        self.validate_state(source, field)?;
+        self.validate_state(source, field, os)?;
 
         if let Some(launch) = &self.launch {
             let guard = launch.args_only_for.trim();
@@ -309,7 +334,54 @@ impl OsProfile {
         Ok(())
     }
 
-    pub(super) fn validate_state(&self, source: &str, field: &str) -> Result<(), DescriptorError> {
+    /// The folder is one of the launcher, asked for once it is closed.
+    fn validate_write_access(
+        &self,
+        source: &str,
+        field: &str,
+        folder: &PathTemplate,
+        os: Os,
+    ) -> Result<(), DescriptorError> {
+        let at = format!("{field}.state.writeAccess");
+        if os != Os::Windows {
+            return Err(DescriptorError::new(
+                source,
+                at,
+                "expected none: only Windows can be asked for write access",
+            ));
+        }
+        folder.validate(source, &at)?;
+        validate_in_file_roots(source, &at, folder, &self.roots)?;
+        let below = folder
+            .as_str()
+            .strip_prefix(&format!("${{{INSTALL_DIR}}}/"))
+            .filter(|below| !below.is_empty() && !below.contains("${"));
+        if below.is_none() {
+            return Err(DescriptorError::new(
+                source,
+                at,
+                format!(
+                    "expected a folder below `${{{INSTALL_DIR}}}/`, found `{}`",
+                    folder.as_str()
+                ),
+            ));
+        }
+        if !self.close.before_capture {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.close.beforeCapture"),
+                "expected `true`: write access is asked for once the launcher is closed, before anything changes",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_state(
+        &self,
+        source: &str,
+        field: &str,
+        os: Os,
+    ) -> Result<(), DescriptorError> {
         // Left behind by a switch, the file would still name the account that
         // left, and the next capture would go under it.
         let id_source = &self.identity.source;
@@ -429,6 +501,9 @@ impl OsProfile {
                 &format!("{field}.state.captureWhen[{index}]"),
                 &self.roots,
             )?;
+        }
+        if let Some(folder) = &self.state.write_access {
+            self.validate_write_access(source, field, folder, os)?;
         }
         for (index, item) in self.state.registry_values.iter().enumerate() {
             let at = format!("{field}.state.registryValues[{index}]");
@@ -829,8 +904,18 @@ impl Condition {
                 }
                 Ok(())
             }
-            Condition::PathNonEmpty { path, .. } => {
-                validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, true)
+            Condition::PathNonEmpty {
+                path, min_bytes, ..
+            } => {
+                validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, true)?;
+                if *min_bytes == Some(0) {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.minBytes"),
+                        "expected a size above zero, found 0: an empty file is no content",
+                    ));
+                }
+                Ok(())
             }
             Condition::PathFresh { path, window_ms } => {
                 validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, true)?;

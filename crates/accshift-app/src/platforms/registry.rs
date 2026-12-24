@@ -55,7 +55,7 @@ pub struct PlatformChrome {
 }
 
 /// The shipped platform ids in display order (`PLATFORM_CHROME` keys).
-pub const CHROME_ORDER: [&str; 13] = [
+pub const CHROME_ORDER: [&str; 17] = [
     "steam",
     "riot",
     "battle-net",
@@ -69,6 +69,10 @@ pub const CHROME_ORDER: [&str; 13] = [
     "rockstar",
     "claude",
     "antigravity",
+    "genshin",
+    "starrail",
+    "zenless",
+    "petitplanet",
 ];
 
 fn per_os(entries: &[(RuntimeOs, &str)]) -> Option<PathPlaceholder> {
@@ -186,6 +190,18 @@ pub fn chrome(id: &str) -> Option<PlatformChrome> {
             "#4285f4",
             "settings.antigravity",
             Some("settings.antigravityPath"),
+        ),
+        "genshin" => simple("#1c9c90", "settings.genshin", Some("settings.genshinPath")),
+        "starrail" => simple(
+            "#d94f9b",
+            "settings.starrail",
+            Some("settings.starrailPath"),
+        ),
+        "zenless" => simple("#d8740f", "settings.zenless", Some("settings.zenlessPath")),
+        "petitplanet" => simple(
+            "#55a03a",
+            "settings.petitplanet",
+            Some("settings.petitplanetPath"),
         ),
         _ => return None,
     })

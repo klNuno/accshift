@@ -580,6 +580,11 @@ pub struct State {
     /// snapshot, overwriting the good one taken while they were signed in.
     #[serde(default)]
     pub capture_when: Vec<Condition>,
+    /// The one folder accshift asks Windows for the right to write in, when the
+    /// launcher is installed where a user only reads. Refused in a descriptor
+    /// that does not ship with accshift: see [`Descriptor::parse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_access: Option<PathTemplate>,
 }
 
 impl State {
@@ -886,6 +891,10 @@ pub enum Condition {
         path: PathSpec,
         #[serde(default)]
         recursive: bool,
+        /// The least a file must weigh to count, for a store that is never
+        /// empty and grows with the first sign-in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_bytes: Option<u64>,
     },
     /// A non-empty file written within the window. A stale mtime means the
     /// launcher never flushed the new session.

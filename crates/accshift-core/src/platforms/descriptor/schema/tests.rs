@@ -470,6 +470,88 @@ fn a_nested_condition_is_validated_like_any_other() {
     assert_eq!(err.field, "os.windows.setup[0].conditions[1].path");
 }
 
+/// Only the loader of the shipped descriptors takes the field: a file of the user
+/// may not lead to a prompt for administrator rights.
+#[test]
+fn write_access_is_for_a_folder_of_a_shipped_launcher() {
+    let body = |folder: &str, mutate: &dyn Fn(&mut serde_json::Value)| {
+        let mut value: serde_json::Value = serde_json::from_str(MINIMAL).unwrap();
+        let windows = &mut value["os"]["windows"];
+        windows["roots"]["files"] =
+            serde_json::json!(["${LOCALAPPDATA}/Demo", "${installDir}/Data"]);
+        windows["close"]["beforeCapture"] = true.into();
+        windows["state"]["writeAccess"] = folder.into();
+        mutate(&mut value);
+        value.to_string()
+    };
+    let shipped = body("${installDir}/Data/Session", &|_| {});
+    Descriptor::parse_shipped("test", &shipped).unwrap();
+    let refused = Descriptor::parse("test", &shipped).unwrap_err();
+    assert_eq!(refused.field, "os.windows.state.writeAccess");
+
+    let field = |body: String| Descriptor::parse_shipped("test", &body).unwrap_err().field;
+    for elsewhere in [
+        "${LOCALAPPDATA}/Demo/Data",
+        "${installDir}",
+        "${installDir}/Other",
+        "${installDir}/Data/../Other",
+        "C:/Games/Data",
+    ] {
+        assert_eq!(
+            field(body(elsewhere, &|_| {})),
+            "os.windows.state.writeAccess",
+            "{elsewhere}"
+        );
+    }
+    let open = body("${installDir}/Data", &|value| {
+        value["os"]["windows"]["close"]["beforeCapture"] = false.into();
+    });
+    assert_eq!(field(open), "os.windows.close.beforeCapture");
+    let linux = body("${installDir}/Data", &|value| {
+        let mut profile = value["os"]["windows"].take();
+        profile["roots"] = serde_json::json!({ "files": ["${installDir}/Data"] });
+        profile["executable"]["candidates"][0]["template"] = "${HOME}/demo/demo".into();
+        profile["identity"] = serde_json::json!({
+            "source": { "kind": "synthetic" },
+            "format": { "charset": "alphanumeric", "maxLength": 64 },
+            "current": "config"
+        });
+        profile["state"]["files"] = serde_json::json!([]);
+        value["os"] = serde_json::json!({ "linux": profile });
+    });
+    assert_eq!(field(linux), "os.linux.state.writeAccess");
+}
+
+/// Refused in the next generation of a launcher as well.
+#[test]
+fn write_access_is_refused_in_a_successor_of_the_user() {
+    let refused = with_successor(|next| {
+        next["roots"]["files"] = serde_json::json!(["${LOCALAPPDATA}/Demo", "${installDir}/Data"]);
+        next["close"]["beforeCapture"] = true.into();
+        next["state"]["writeAccess"] = "${installDir}/Data".into();
+    })
+    .unwrap_err();
+    assert_eq!(refused.field, "os.windows.successor.state.writeAccess");
+}
+
+#[test]
+fn a_least_size_of_nothing_is_refused() {
+    let with_least = |bytes: u64| {
+        with_windows(|v| {
+            v["os"]["windows"]["setup"] = serde_json::json!({
+                "trigger": [{
+                    "kind": "pathNonEmpty",
+                    "path": "${LOCALAPPDATA}/Demo/session.json",
+                    "minBytes": bytes
+                }]
+            });
+        })
+    };
+    assert!(with_least(8192).is_ok());
+    let error = with_least(0).unwrap_err();
+    assert_eq!(error.field, "os.windows.setup[0].minBytes");
+}
+
 #[test]
 fn forgetting_cannot_be_made_sticky_without_something_to_hold_back() {
     let err = with_windows(|v| {

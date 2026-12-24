@@ -1,0 +1,79 @@
+{
+  "id": "starrail",
+  "schemaVersion": 1,
+  "name": "Honkai: Star Rail",
+  "shortName": "Star Rail",
+  "os": {
+    "windows": {
+      "roots": { "files": ["${installDir}/StarRail_Data/SDKCaches"] },
+      "detect": { "executableResolves": true },
+      "executable": {
+        "fileName": "StarRail.exe",
+        "candidates": [
+          {
+            "kind": "registry",
+            "root": "HKCU",
+            "key": "Software\\Cognosphere\\HYP\\1_0\\hkrpg_global",
+            "value": "GameInstallPath"
+          },
+          {
+            "kind": "path",
+            "template": "${ProgramFiles}/HoYoPlay/games/Star Rail Games/StarRail.exe"
+          }
+        ]
+      },
+      "identity": {
+        "source": { "kind": "synthetic" },
+        "format": { "charset": "alphanumeric", "maxLength": 64 },
+        "current": "config"
+      },
+      "state": {
+        "directories": [
+          {
+            "live": "${installDir}/StarRail_Data/SDKCaches/HoYoPass",
+            "snapshot": "HoYoPass",
+            "clearOnSetup": true,
+            "snapshotMarker": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/StarRail_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "writeAccess": "${installDir}/StarRail_Data/SDKCaches"
+      },
+      "close": {
+        "processes": ["StarRail.exe"],
+        "timeoutMs": 8000,
+        "settleMs": 500,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/StarRail_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/StarRail_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "settleMs": 10000,
+        "displayNameFromId": false,
+        "missingSnapshotHint": "Add this account through setup first."
+      }
+    }
+  }
+}

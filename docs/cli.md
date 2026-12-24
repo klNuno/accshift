@@ -134,9 +134,12 @@ same platform switch, Steam settings, PIN prompt, operation lock and exit
 codes as `switch`. It skips platforms disabled in the app or unavailable in
 this build and reports them under `skipped`. The CLI stops at the first
 failure, and the report says which platforms switched, which one failed and
-why, and which were not tried; the exit code is the failed step's (3 for an
-account no longer listed, 1 for a platform error). A name two personas share
-is refused with `ambiguous_persona` and their ids.
+why, and which were not tried; the exit code is the failed step's, as `switch`
+would give it (3 for an account no longer listed, 5 for a folder accshift may not
+write in or that is not there yet, 1 for a platform error). An account that is
+switched but whose launcher does not start is no failure here, while `switch`
+then exits with 1. A name two personas share is refused with `ambiguous_persona`
+and their ids.
 
 ```
 $ accshift persona Main

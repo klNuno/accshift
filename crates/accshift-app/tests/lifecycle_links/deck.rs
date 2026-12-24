@@ -46,6 +46,27 @@ fn deck_pin_disabled_links_and_cancel_all_decline_without_switching() {
 }
 
 #[test]
+fn deck_switch_whose_launcher_did_not_start_is_no_failure() {
+    let app = App::new("steam");
+    let mut controller = started();
+    let now = Instant::now();
+    controller.on_urls(&[link("account-1")], now);
+    controller.poll(&app.view(), now);
+    controller.answer(DeepLinkAnswer::Confirmed(true), &app.view(), now);
+    let done = controller.answer(DeepLinkAnswer::NotStarted, &app.view(), now);
+    assert!(
+        matches!(
+            done.as_slice(),
+            [DeepLinkAction::Deck(DeckAction::Reply(
+                _,
+                DeckResult::NotStarted
+            ))]
+        ),
+        "{done:?}"
+    );
+}
+
+#[test]
 fn deck_failed_switch_cannot_confirm_or_leak_into_the_queued_request() {
     let app = App::new("steam");
     let mut controller = started();

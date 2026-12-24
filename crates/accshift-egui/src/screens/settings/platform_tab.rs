@@ -1,5 +1,6 @@
 //! The per-platform tabs: the path tabs (Riot, Battle.net, Ubisoft, Epic,
-//! GOG, Jagex, Discord, EA, Rockstar, Claude, Antigravity) and the Roblox tab.
+//! GOG, Jagex, Discord, EA, Rockstar, Claude, Antigravity, the HoYoverse games)
+//! and the Roblox tab.
 //!
 //! ```text
 //! .settings-grid
@@ -192,6 +193,34 @@ fn path_tab_for(id: &str) -> Option<PathTab> {
             true,
             "settings.antigravityPath",
             [Some("%LOCALAPPDATA%\\Programs\\antigravity\\Antigravity.exe"), None, None],
+        ),
+        "genshin" => path_tab(
+            "settings.genshin",
+            "settings.showGenshinLastLogin",
+            true,
+            "settings.genshinPath",
+            [Some("%ProgramFiles%\\HoYoPlay\\games\\Genshin Impact game\\GenshinImpact.exe"), None, None],
+        ),
+        "starrail" => path_tab(
+            "settings.starrail",
+            "settings.showStarrailLastLogin",
+            true,
+            "settings.starrailPath",
+            [Some("%ProgramFiles%\\HoYoPlay\\games\\Star Rail Games\\StarRail.exe"), None, None],
+        ),
+        "zenless" => path_tab(
+            "settings.zenless",
+            "settings.showZenlessLastLogin",
+            true,
+            "settings.zenlessPath",
+            [Some("%ProgramFiles%\\HoYoPlay\\games\\ZenlessZoneZero Game\\ZenlessZoneZero.exe"), None, None],
+        ),
+        "petitplanet" => path_tab(
+            "settings.petitplanet",
+            "settings.showPetitplanetLastLogin",
+            true,
+            "settings.petitplanetPath",
+            [Some("%ProgramFiles%\\HoYoPlay\\games\\Petit Planet Game\\PetitPlanet.exe"), None, None],
         ),
         _ => return None,
     })
@@ -612,6 +641,30 @@ mod tests {
                 "antigravity",
                 include_str!(
                     "../../../../accshift-core/src/platforms/descriptor/descriptors/antigravity.json"
+                ),
+            ),
+            (
+                "genshin",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/genshin.json"
+                ),
+            ),
+            (
+                "starrail",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/starrail.json"
+                ),
+            ),
+            (
+                "zenless",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/zenless.json"
+                ),
+            ),
+            (
+                "petitplanet",
+                include_str!(
+                    "../../../../accshift-core/src/platforms/descriptor/descriptors/petitplanet.json"
                 ),
             ),
         ];

@@ -34,6 +34,10 @@ pub const SNAPSHOT_PLATFORM_IDS: &[&str] = &[
     "rockstar",
     "claude",
     "antigravity",
+    "genshin",
+    "starrail",
+    "zenless",
+    "petitplanet",
 ];
 
 /// Infix marking the temporary file a legacy upgrade writes before renaming it

@@ -227,6 +227,10 @@ fn require_service_returns_ok_for_known_platforms() {
         "rockstar",
         "claude",
         "antigravity",
+        "genshin",
+        "starrail",
+        "zenless",
+        "petitplanet",
     ];
     #[cfg(not(windows))]
     let platforms: &[&str] = &["steam"];

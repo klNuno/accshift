@@ -42,25 +42,29 @@ The command-line tool, checksums and older versions are on the
 
 ## Supported platforms
 
-| Platform        | Windows | macOS | Linux |
-| --------------- | :-----: | :---: | :---: |
-| Steam           |   ✅    |  ✅   |  ✅   |
-| Riot Games      |   ✅    |       |       |
-| Battle.net      |   ✅    |  ✅   |       |
-| Epic Games      |   ✅    |       |       |
-| Ubisoft Connect |   ✅    |       |       |
-| Roblox          |   ✅    |       |       |
-| GOG Galaxy      |  Beta   |       |       |
-| Jagex Launcher  |  Beta   |       |       |
-| Discord         |  Beta   |       |       |
-| EA app          |  Beta   |       |       |
-| Rockstar Games  |  Beta   |       |       |
-| Claude          |  Alpha  |       |       |
-| Antigravity     |  Alpha  |       |       |
+| Platform          | Windows | macOS | Linux |
+| ----------------- | :-----: | :---: | :---: |
+| Steam             |   ✅    |  ✅   |  ✅   |
+| Riot Games        |   ✅    |       |       |
+| Battle.net        |   ✅    |  ✅   |       |
+| Epic Games        |   ✅    |       |       |
+| Ubisoft Connect   |   ✅    |       |       |
+| Roblox            |   ✅    |       |       |
+| GOG Galaxy        |  Beta   |       |       |
+| Jagex Launcher    |  Beta   |       |       |
+| Discord           |  Beta   |       |       |
+| EA app            |  Beta   |       |       |
+| Rockstar Games    |  Beta   |       |       |
+| Claude            |  Alpha  |       |       |
+| Antigravity       |  Alpha  |       |       |
+| Genshin Impact    |  Alpha  |       |       |
+| Honkai: Star Rail |  Alpha  |       |       |
+| Zenless Zone Zero |  Alpha  |       |       |
+| Petit Planet      |  Alpha  |       |       |
 
 Beta means built and working, but too few users have reported back to call it
-stable. Alpha means built and tested on made-up data only: no switch between
-real accounts has been confirmed yet. [Open an
+stable. Alpha means built and tested mostly on made-up data: few or no switches
+between real accounts have been confirmed yet. [Open an
 issue](https://github.com/klNuno/accshift/issues/new/choose) for a bug or a
 missing platform. Most platforms are a JSON descriptor, so you can add a
 launcher without compiling anything
@@ -151,4 +155,4 @@ server/             # the telemetry worker
 
 [MIT](LICENSE). Not affiliated with Valve, Blizzard, Riot Games, Epic Games,
 Ubisoft, Roblox Corporation, CD PROJEKT, Jagex, Discord, Electronic Arts,
-Rockstar Games, Anthropic or Google. Use at your own risk.
+Rockstar Games, Anthropic, Google or HoYoverse. Use at your own risk.

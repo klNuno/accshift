@@ -282,7 +282,7 @@ impl RealBackend {
             let section = cfg.custom_platforms.get(id);
             section.map_or(0, |section| section.accounts.len() as u64)
         };
-        let counts: [(&str, u64); 13] = [
+        let counts: [(&str, u64); 17] = [
             (ids::STEAM, steam_count),
             (ids::RIOT, cfg.riot.profiles.len() as u64),
             (ids::BATTLE_NET, cfg.battle_net.accounts.len() as u64),
@@ -296,6 +296,10 @@ impl RealBackend {
             (ids::ROCKSTAR, listed(ids::ROCKSTAR)),
             (ids::CLAUDE, listed(ids::CLAUDE)),
             (ids::ANTIGRAVITY, listed(ids::ANTIGRAVITY)),
+            (ids::GENSHIN, listed(ids::GENSHIN)),
+            (ids::STARRAIL, listed(ids::STARRAIL)),
+            (ids::ZENLESS, listed(ids::ZENLESS)),
+            (ids::PETITPLANET, listed(ids::PETITPLANET)),
         ];
         for (platform, count) in counts {
             if count > 0 {

@@ -58,6 +58,10 @@ body:
         - Rockstar Games Launcher
         - Claude
         - Antigravity
+        - Genshin Impact
+        - "Honkai: Star Rail"
+        - Zenless Zone Zero
+        - Petit Planet
         - Other
     validations:
       required: true

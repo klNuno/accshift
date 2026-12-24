@@ -196,27 +196,24 @@ impl Print {
 /// A non-empty file, or (when `recursive`) a directory holding one anywhere
 /// below it.
 pub(super) fn path_has_content(path: &Path, recursive: bool) -> bool {
-    if path.is_dir() {
-        return recursive && dir_has_nonempty_file(path);
-    }
-    fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false)
+    path_holds(path, recursive, 1)
 }
 
-pub(super) fn dir_has_nonempty_file(dir: &Path) -> bool {
+/// The same for a file of `min_bytes` or more.
+pub(super) fn path_holds(path: &Path, recursive: bool, min_bytes: u64) -> bool {
+    if path.is_dir() {
+        return recursive && dir_holds(path, min_bytes);
+    }
+    fs::metadata(path).is_ok_and(|meta| meta.len() >= min_bytes)
+}
+
+fn dir_holds(dir: &Path, min_bytes: u64) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if dir_has_nonempty_file(&path) {
-                return true;
-            }
-        } else if fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) {
-            return true;
-        }
-    }
-    false
+    entries
+        .flatten()
+        .any(|entry| path_holds(&entry.path(), true, min_bytes))
 }
 
 /// What a JSON text holds at `key`, member names joined by dots.

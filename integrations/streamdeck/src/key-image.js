@@ -19,6 +19,10 @@ const TILE_COLORS = {
   rockstar: "#b57a00",
   claude: "#c6613f",
   antigravity: "#1a73e8",
+  genshin: "#12877c",
+  starrail: "#c23d88",
+  zenless: "#c4660a",
+  petitplanet: "#3f8a2a",
 };
 const DEFAULT_TILE = "#a855f7";
 

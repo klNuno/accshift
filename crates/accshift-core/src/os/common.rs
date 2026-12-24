@@ -289,6 +289,18 @@ fn terminate_pid(_pid: Pid) -> bool {
     false
 }
 
+/// Whether nothing here may close the process: see the Windows function.
+#[cfg(target_os = "windows")]
+fn out_of_reach(pid: Pid) -> bool {
+    super::imp::out_of_reach(pid.as_u32())
+}
+
+/// Only Windows keeps a process of the user apart from their other programs.
+#[cfg(not(target_os = "windows"))]
+fn out_of_reach(_pid: Pid) -> bool {
+    false
+}
+
 pub fn kill_process(process_name: &str) -> Result<(), AppError> {
     let matcher = NameMatcher::new(process_name);
     let any_failure = with_refreshed_system(|system| {
@@ -384,27 +396,39 @@ pub fn quit_processes_and_wait(
     timeout_ms: u32,
     settle: Duration,
 ) -> Vec<String> {
+    quit_processes(process_names, picks, timeout_ms, settle, |process| {
+        kill_live_process(process) || !out_of_reach(process.pid())
+    })
+}
+
+/// [`quit_processes_and_wait`], where `end` is false for a process that nothing
+/// here may close. When none but such are left, the wait is over.
+fn quit_processes(
+    process_names: &[&str],
+    picks: Option<Picks<'_>>,
+    timeout_ms: u32,
+    settle: Duration,
+    end: impl Fn(&sysinfo::Process) -> bool,
+) -> Vec<String> {
     let matchers: Vec<NameMatcher> = process_names.iter().map(|n| NameMatcher::new(n)).collect();
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     let mut closed_any = false;
     // Scanned again after each round: a helper may start another one while
     // the client goes down.
     let timed_out = loop {
-        let (watched, doubtful) = scan(picks, |system| {
+        let (watched, refused, doubtful) = scan(picks, |system| {
             let (ours, doubtful): (Vec<_>, Vec<_>) = system
                 .processes()
                 .values()
                 .filter(|p| is_own_match(system, p, &matchers, picks))
                 .partition(|p| picked(p, picks) == Some(true));
-            for process in &ours {
-                kill_live_process(process);
-            }
+            let refused = ours.iter().filter(|process| !end(process)).count();
             let watched: Vec<Pid> = ours.iter().map(|p| p.pid()).collect();
-            (watched, !doubtful.is_empty())
+            (watched, refused, !doubtful.is_empty())
         });
-        if watched.is_empty() {
+        if refused == watched.len() {
             // No wait ends what nothing here may kill.
-            break doubtful;
+            break doubtful || refused > 0;
         }
         closed_any = true;
         while pids_alive(&watched) && Instant::now() < deadline {
@@ -653,6 +677,61 @@ mod tests {
         assert!(!child.wait().unwrap().success());
         assert!(quit_processes_and_wait(&[&name], None, 8_000, Duration::ZERO).is_empty());
         let _ = std::fs::remove_file(&exe);
+    }
+
+    // Regression: a game that may not be ended was waited for until the end of
+    // the delay, though nothing here could close it.
+    #[cfg(windows)]
+    #[test]
+    fn what_nothing_here_may_close_is_not_waited_for() {
+        use super::quit_processes;
+        use std::os::windows::process::CommandExt;
+        use std::time::{Duration, Instant};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let name = format!("accshift-refused-{}.exe", std::process::id());
+        let exe = std::env::temp_dir().join(&name);
+        let ping = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("PING.EXE");
+        std::fs::copy(ping, &exe).unwrap();
+        let start = || {
+            std::process::Command::new(&exe)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap()
+        };
+        let mut game = start();
+        let refused = game.id();
+
+        let asked = Instant::now();
+        let stuck = quit_processes(&[&name], None, 8_000, Duration::ZERO, |_| false);
+        let waited = asked.elapsed();
+        let game_lives = game.try_wait().unwrap().is_none();
+
+        // Another one that does close may take the first along: that is waited
+        // for, as long as was asked.
+        let mut helper = start();
+        let asked = Instant::now();
+        let mixed = quit_processes(&[&name], None, 1_000, Duration::ZERO, |process| {
+            process.pid().as_u32() != refused && process.kill()
+        });
+        let mixed_waited = asked.elapsed();
+        let helper_gone = helper.try_wait().unwrap().is_some();
+
+        for child in [&mut game, &mut helper] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&exe);
+        assert_eq!(stuck, [name.as_str()]);
+        assert!(waited < Duration::from_secs(4), "{waited:?}");
+        assert!(game_lives);
+        assert_eq!(mixed, [name.as_str()]);
+        assert!(mixed_waited >= Duration::from_secs(1), "{mixed_waited:?}");
+        assert!(helper_gone);
     }
 
     // A command-line tool may share its process name with the launcher, whose

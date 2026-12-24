@@ -40,8 +40,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub use engine::{
-    launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_auto_sign_in,
-    unnamed_session, unnamed_sign_in, unnamed_yet, DescriptorOrigin, DescriptorService,
+    launcher_replaced, launcher_still_running, never_started, restored_without_launcher,
+    switched_without_launcher, unnamed_auto_sign_in, unnamed_session, unnamed_sign_in, unnamed_yet,
+    write_refused, DescriptorOrigin, DescriptorService,
 };
 pub use schema::{Descriptor, DescriptorError};
 
@@ -59,6 +60,13 @@ const EMBEDDED: &[(&str, &str)] = &[
         "antigravity.json",
         include_str!("descriptors/antigravity.json"),
     ),
+    ("genshin.json", include_str!("descriptors/genshin.json")),
+    ("starrail.json", include_str!("descriptors/starrail.json")),
+    ("zenless.json", include_str!("descriptors/zenless.json")),
+    (
+        "petitplanet.json",
+        include_str!("descriptors/petitplanet.json"),
+    ),
 ];
 
 /// Parses every shipped descriptor, keeping the failures rather than hiding
@@ -67,7 +75,7 @@ pub fn load_embedded() -> (Vec<Descriptor>, Vec<DescriptorError>) {
     let mut loaded = Vec::new();
     let mut errors = Vec::new();
     for (name, body) in EMBEDDED {
-        match Descriptor::parse(&format!("embedded:{name}"), body) {
+        match Descriptor::parse_shipped(&format!("embedded:{name}"), body) {
             Ok(descriptor) => loaded.push(descriptor),
             Err(error) => errors.push(error),
         }
@@ -528,6 +536,10 @@ mod tests {
             (ids::ROCKSTAR, "Rockstar", "Rockstar Games Launcher"),
             (ids::CLAUDE, "Claude", "Claude"),
             (ids::ANTIGRAVITY, "Antigravity", "Antigravity"),
+            (ids::GENSHIN, "Genshin", "Genshin Impact"),
+            (ids::STARRAIL, "Star Rail", "Honkai: Star Rail"),
+            (ids::ZENLESS, "Zenless", "Zenless Zone Zero"),
+            (ids::PETITPLANET, "Petit Planet", "Petit Planet"),
         ] {
             let descriptor = loaded.iter().find(|d| d.id == id).unwrap();
             assert_eq!(descriptor.short_name, short_name);
@@ -582,6 +594,10 @@ mod tests {
             "rockstar",
             "claude",
             "antigravity",
+            "genshin",
+            "starrail",
+            "zenless",
+            "petitplanet",
         ] {
             assert!(ids.contains(&expected), "{expected} has no service");
         }

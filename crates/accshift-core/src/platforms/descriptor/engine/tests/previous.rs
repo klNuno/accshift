@@ -321,9 +321,7 @@ fn a_launcher_that_cannot_be_found_stops_the_restore_before_it_writes() {
 fn a_launcher_that_does_not_start_is_told_from_a_failed_restore() {
     let _config = config_guard();
     let (service, ctx, live) = with_a_launcher("previous-not-started");
-    let program = ctx.root.join("Demo.exe");
-    fs::write(&program, b"not a program").unwrap();
-    config_bridge::set_path_override(&ctx, "gog", &program.display().to_string()).unwrap();
+    break_the_launcher(&ctx);
 
     let error = service.restore_previous(&ctx, ANNA).unwrap_err();
     // No value in these messages: they may name an account.
@@ -332,6 +330,48 @@ fn a_launcher_that_does_not_start_is_told_from_a_failed_restore() {
     assert_eq!(captures(&service, &ctx, ANNA), ["anna", "boris"]);
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
     let _ = fs::remove_dir_all(&ctx.root);
+}
+
+// Regression: the user refuses the prompt that starts a game as administrator.
+// The switch read as a failed one, with the account that left still marked.
+#[test]
+fn a_launcher_that_does_not_start_is_told_from_a_failed_switch() {
+    let _config = config_guard();
+    let (service, ctx, live) = with_a_launcher("switch-not-started");
+    add(&service, &ctx, &live, CARLA, "carla");
+    break_the_launcher(&ctx);
+
+    let error = service.switch(&ctx, ANNA).unwrap_err();
+    let why = switched_without_launcher(&error).unwrap();
+    assert!(why.starts_with("Could not launch "));
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+#[test]
+fn an_add_goes_on_when_the_launcher_does_not_start() {
+    let _config = config_guard();
+    let (service, ctx, live) = with_a_launcher("add-not-started");
+    break_the_launcher(&ctx);
+
+    let setup = service.begin(&ctx).unwrap();
+    assert_eq!(setup.state, "waiting_for_client");
+    assert!(!live.join("session.json").exists());
+
+    // There is nothing the user could open when it is not installed.
+    config_bridge::set_path_override(&ctx, "gog", "").unwrap();
+    assert_eq!(
+        service.begin(&ctx).unwrap_err(),
+        "Could not locate Test Launcher executable"
+    );
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
+/// Empty: Windows opens a window about any other text, and waits for an answer.
+fn break_the_launcher(ctx: &TempCtx<TempDir>) {
+    let program = ctx.root.join("Demo.exe");
+    fs::write(&program, b"").unwrap();
+    config_bridge::set_path_override(ctx, "gog", &program.display().to_string()).unwrap();
 }
 
 /// [`overwritten`] on a launcher that accshift has to start.

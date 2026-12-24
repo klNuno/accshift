@@ -12,7 +12,11 @@
     "ea",
     "rockstar",
     "claude",
-    "antigravity"
+    "antigravity",
+    "genshin",
+    "starrail",
+    "zenless",
+    "petitplanet"
   ],
   "themeIds": ["dark", "light", "midnight", "glass-dark", "glass-light", "liquid-glass"],
   "preferredLanguages": ["fr-FR"]

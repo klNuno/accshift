@@ -27,9 +27,13 @@ pub mod ids {
     pub const ROCKSTAR: &str = "rockstar";
     pub const CLAUDE: &str = "claude";
     pub const ANTIGRAVITY: &str = "antigravity";
+    pub const GENSHIN: &str = "genshin";
+    pub const STARRAIL: &str = "starrail";
+    pub const ZENLESS: &str = "zenless";
+    pub const PETITPLANET: &str = "petitplanet";
 
     /// Every platform the app knows about, in display order.
-    pub const ALL: [&str; 13] = [
+    pub const ALL: [&str; 17] = [
         STEAM,
         RIOT,
         BATTLE_NET,
@@ -43,6 +47,10 @@ pub mod ids {
         ROCKSTAR,
         CLAUDE,
         ANTIGRAVITY,
+        GENSHIN,
+        STARRAIL,
+        ZENLESS,
+        PETITPLANET,
     ];
 }
 
@@ -55,7 +63,8 @@ pub mod ids {
 #[cfg(any(windows, target_os = "macos"))]
 pub mod battle_net;
 /// Platforms described by a JSON descriptor and run by a single engine. GOG,
-/// Jagex, Epic, Ubisoft, Discord, the EA app, Rockstar, Claude and Antigravity live here instead of
+/// Jagex, Epic, Ubisoft, Discord, the EA app, Rockstar, Claude, Antigravity and
+/// the HoYoverse games live here instead of
 /// in a module of their own.
 pub mod descriptor;
 #[cfg(windows)]

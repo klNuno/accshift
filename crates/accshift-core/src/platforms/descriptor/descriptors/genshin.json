@@ -1,0 +1,79 @@
+{
+  "id": "genshin",
+  "schemaVersion": 1,
+  "name": "Genshin Impact",
+  "shortName": "Genshin",
+  "os": {
+    "windows": {
+      "roots": { "files": ["${installDir}/GenshinImpact_Data/SDKCaches"] },
+      "detect": { "executableResolves": true },
+      "executable": {
+        "fileName": "GenshinImpact.exe",
+        "candidates": [
+          {
+            "kind": "registry",
+            "root": "HKCU",
+            "key": "Software\\Cognosphere\\HYP\\1_0\\hk4e_global",
+            "value": "GameInstallPath"
+          },
+          {
+            "kind": "path",
+            "template": "${ProgramFiles}/HoYoPlay/games/Genshin Impact game/GenshinImpact.exe"
+          }
+        ]
+      },
+      "identity": {
+        "source": { "kind": "synthetic" },
+        "format": { "charset": "alphanumeric", "maxLength": 64 },
+        "current": "config"
+      },
+      "state": {
+        "directories": [
+          {
+            "live": "${installDir}/GenshinImpact_Data/SDKCaches/HoYoPass",
+            "snapshot": "HoYoPass",
+            "clearOnSetup": true,
+            "snapshotMarker": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/GenshinImpact_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "writeAccess": "${installDir}/GenshinImpact_Data/SDKCaches"
+      },
+      "close": {
+        "processes": ["GenshinImpact.exe"],
+        "timeoutMs": 8000,
+        "settleMs": 500,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/GenshinImpact_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "pathNonEmpty",
+            "path": "${installDir}/GenshinImpact_Data/SDKCaches/HoYoPass",
+            "recursive": true,
+            "minBytes": 8192
+          }
+        ],
+        "settleMs": 10000,
+        "displayNameFromId": false,
+        "missingSnapshotHint": "Add this account through setup first."
+      }
+    }
+  }
+}

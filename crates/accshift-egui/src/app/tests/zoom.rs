@@ -365,6 +365,10 @@ fn afk_overlay_stays_unscaled_at_150_percent() {
     }
 }
 
+/// The middle of Welcome's Next button at 100%, in a 1000 x 680 window. Each
+/// row of platform names the step lists moves it 17 px down.
+const WELCOME_NEXT: Pos2 = pos2(677.0, 507.0);
+
 #[test]
 fn onboarding_modal_stays_unscaled_at_150_percent() {
     for animations in ["off", "on"] {
@@ -390,14 +394,13 @@ fn onboarding_modal_stays_unscaled_at_150_percent() {
             Some(Step::Welcome),
             "onboarding Welcome visible ({animations})"
         );
-        // Exact 100% coordinates of the Welcome "Next" button in onboarding-glass-dark-100.
-        click_at(&mut shell, &ctx, size, &mut t, pos2(677.0, 472.0));
+        click_at(&mut shell, &ctx, size, &mut t, WELCOME_NEXT);
         t += 0.05;
         step_shell(&mut shell, &ctx, size, t, Vec::new());
         assert_eq!(
             app_ref(&shell).onboarding.view.as_ref().map(|v| v.step),
             Some(Step::Features),
-            "onboarding Welcome Next button must stay at 100% coordinates (677, 472) at 150% ({animations})"
+            "onboarding Welcome Next button must stay at its 100% coordinates at 150% ({animations})"
         );
     }
 }
@@ -947,8 +950,7 @@ fn the_tour_spotlight_follows_a_zoom_change() {
     settle(&mut shell, &ctx, size, &mut t, |app| {
         app.onboarding.view.is_some()
     });
-    // Welcome's Next, at its 100% place.
-    click_at(&mut shell, &ctx, size, &mut t, pos2(677.0, 472.0));
+    click_at(&mut shell, &ctx, size, &mut t, WELCOME_NEXT);
     for _ in 0..4 {
         t += 0.1;
         step_shell(&mut shell, &ctx, size, t, Vec::new());

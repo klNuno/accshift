@@ -86,7 +86,7 @@ impl DescriptorService {
             Ok(()) => self
                 .launch(app, start.profile)
                 .map_err(|error| match capture {
-                    Capture::Latest => error,
+                    Capture::Latest => format!("{SWITCHED_NOT_STARTED}{error}"),
                     Capture::Previous => format!("{RESTORED_NOT_STARTED}{error}"),
                 }),
             Err(error) => {
@@ -130,6 +130,7 @@ impl DescriptorService {
             // exits, so capturing it while it runs would store nothing.
             self.quit_and_wait(app, closed)?;
         }
+        self.require_write_access(app, &self.runtime(app)?, closed)?;
         self.settle_before(app, closed)?;
 
         // Snapshot the outgoing account first. Aborting here is the point:
@@ -227,14 +228,17 @@ impl DescriptorService {
             }
         };
 
-        self.launch(app, start.profile).inspect_err(|e| {
+        // The session is kept and cleared by now. When the user refused the
+        // prompt that starts it, they can still open the launcher themselves.
+        if let Err(error) = self.launch(app, start.profile) {
             log_platform_error(
                 app,
                 &source,
                 &format!("{} setup launch failed", self.descriptor.short_name),
-                e.clone(),
+                error,
             );
-        })?;
+            self.require_launcher(app, start.profile)?;
+        }
 
         Ok(make_setup_status(
             &setup_id,
@@ -303,6 +307,11 @@ impl DescriptorService {
         };
         if let Some(status) = self.try_adopt(app, &runtime, unknown, start, was_running)? {
             return Ok(BeginOutcome::Adopted(status));
+        }
+        // A launcher that never ran has nothing to clear: starting it, which
+        // comes next, is what makes the folder.
+        if self.has_write_access_folder(&runtime) {
+            self.require_write_access(app, &runtime, closed)?;
         }
 
         self.capture_or_stop(app, &runtime, &cfg, ReplacedBy::Add)?;
@@ -539,6 +548,17 @@ impl DescriptorService {
         let mut job = self.jobs.touch(setup_id)?;
         let start = self.generation()?;
         let runtime = self.runtime(app)?;
+        let synthetic = matches!(runtime.profile.identity.source, IdentitySource::Synthetic);
+        // The add left nobody in place. A switch has put an account there since,
+        // whose session would pass for a new one.
+        if synthetic
+            && self
+                .current_from(&runtime, &config::load_config(app))
+                .is_some()
+        {
+            self.jobs.remove(setup_id);
+            return Ok(make_setup_status(setup_id, "failed", "", "", ""));
+        }
         let on_successor = self.is_successor(runtime.profile);
         let away = job.on_successor && !on_successor;
         if on_successor && !job.on_successor {
@@ -655,7 +675,6 @@ impl DescriptorService {
             return keep_waiting();
         }
 
-        let synthetic = matches!(runtime.profile.identity.source, IdentitySource::Synthetic);
         let key = if synthetic {
             generate_account_id()
         } else {
@@ -731,8 +750,12 @@ impl DescriptorService {
             Condition::AnyOf { conditions } => conditions
                 .iter()
                 .any(|nested| self.condition_holds(runtime, nested, input)),
-            Condition::PathNonEmpty { path, recursive } => match runtime.spec_path(path) {
-                Ok(resolved) => path_has_content(&resolved, *recursive),
+            Condition::PathNonEmpty {
+                path,
+                recursive,
+                min_bytes,
+            } => match runtime.spec_path(path) {
+                Ok(resolved) => path_holds(&resolved, *recursive, min_bytes.unwrap_or(1)),
                 Err(_) => false,
             },
             Condition::PathFresh { path, window_ms } => match runtime.spec_path(path) {
