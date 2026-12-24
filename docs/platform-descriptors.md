@@ -230,8 +230,9 @@ id beside it: the launcher renewed it, or somebody else signed in since, and its
 start tells which.
 
 Such a launcher may also trade its session for another each time it starts. Closed
-halfway, it leaves one that nothing opens any more. So before it is closed it gets up to
-30 seconds from its start to write the next one, then the id.
+halfway, it leaves one that nothing opens any more. So before it is closed it gets time
+to write the next one, then the id: up to 30 seconds from its start, or from the last
+session it wrote.
 
 `jsonFile`, `iniFile` and every other `nativeHook` read the id in the session itself. With
 `current` set to `identity`, when `captureWhen` finds a session that does not say
