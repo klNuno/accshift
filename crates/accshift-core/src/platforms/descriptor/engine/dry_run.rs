@@ -112,7 +112,7 @@ impl DescriptorService {
         let unseen = self.may_hold_an_unseen_session(&runtime);
         if unseen {
             plan.warn(
-                "No account id and no session were found, so adding an account would leave the session as it is."
+                "No session was found, so adding an account would leave the session as it is."
                     .to_string(),
             );
         }

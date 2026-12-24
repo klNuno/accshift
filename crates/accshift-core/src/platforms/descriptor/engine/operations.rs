@@ -377,7 +377,13 @@ impl DescriptorService {
         let captured = || self.require_snapshot(app, runtime, &id).is_ok();
         let had_one = captured();
         self.capture_current_account(app)?;
-        if !had_one && !self.blocked_ids(cfg).contains(&id) && !captured() {
+        // The copy it had may be of a session the launcher has renewed since.
+        let lost = if had_one {
+            !self.capture_worth_running(runtime) && self.shows_uncopied_session(app, runtime, by)?
+        } else {
+            !captured()
+        };
+        if lost && !self.blocked_ids(cfg).contains(&id) {
             return Err(self.unnamed_session_error());
         }
         Ok(())
@@ -628,10 +634,17 @@ impl DescriptorService {
             ));
         }
         // Every way back to waiting starts the launcher again: the user
-        // cannot finish signing in with it closed.
+        // cannot finish signing in with it closed. It stays open as long as the
+        // first time, or each look would close it.
         let keep_waiting = || {
+            let again = SetupJob {
+                triggered_at: None,
+                closing: false,
+                ..job.clone()
+            };
+            self.jobs.insert(setup_id.to_string(), again)?;
             self.relaunch_after_failure(app, &start, &source);
-            make_setup_status(setup_id, "waiting_for_login", "", "", "")
+            Ok(make_setup_status(setup_id, "waiting_for_login", "", "", ""))
         };
 
         let still_holds = setup
@@ -639,7 +652,7 @@ impl DescriptorService {
             .iter()
             .all(|condition| self.condition_holds(&runtime, condition, input));
         if !still_holds || self.still_on(&start).is_err() {
-            return Ok(keep_waiting());
+            return keep_waiting();
         }
 
         let synthetic = matches!(runtime.profile.identity.source, IdentitySource::Synthetic);
@@ -650,7 +663,7 @@ impl DescriptorService {
                 Some(id) => id,
                 // The confirm pass says a session exists but no id came
                 // with it: keep waiting rather than store an unnamed one.
-                None => return Ok(keep_waiting()),
+                None => return keep_waiting(),
             }
         };
 
@@ -661,7 +674,7 @@ impl DescriptorService {
                 .read_identity_detail(&runtime)
                 .is_some_and(|now| now.id != key)
         {
-            return Ok(keep_waiting());
+            return keep_waiting();
         }
 
         // An id we minted names nothing once its capture is rejected, and
@@ -680,7 +693,7 @@ impl DescriptorService {
             // was closed before it wrote the session. Keep waiting rather
             // than hand back an account that restores to a login screen.
             reject(&key);
-            return Ok(keep_waiting());
+            return keep_waiting();
         }
         config_bridge::touch_account(app, &self.descriptor.id, &key, now_unix_ms())?;
         if runtime.profile.identity.current == CurrentSource::Config {

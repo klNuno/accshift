@@ -106,6 +106,10 @@
             "kind": "jsonValue",
             "path": "${APPDATA}/Claude/config.json",
             "key": "oauth:tokenCache*"
+          },
+          {
+            "kind": "pathNonEmpty",
+            "path": "${APPDATA}/Claude/Network/Cookies"
           }
         ],
         "confirm": [
@@ -227,6 +231,10 @@
               "kind": "jsonValue",
               "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/config.json",
               "key": "oauth:tokenCache*"
+            },
+            {
+              "kind": "pathNonEmpty",
+              "path": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/Network/Cookies"
             }
           ],
           "confirm": [

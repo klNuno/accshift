@@ -110,6 +110,7 @@
           }
         ],
         "displayNameFromId": false,
+        "settleMs": 10000,
         "missingSnapshotHint": "Add this account through setup first."
       }
     }

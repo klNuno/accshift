@@ -5,6 +5,7 @@
 use super::*;
 use crate::platforms::descriptor::load_embedded;
 use crate::platforms::descriptor::packages::fake;
+use crate::platforms::descriptor::schema::Setup;
 
 const ONE: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
 const TWO: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
@@ -324,33 +325,94 @@ fn a_session_without_its_cookies_is_neither_listed_nor_erased() {
     }
 }
 
+/// The copy it has may be of tokens the app has replaced since.
+#[test]
+fn a_listed_account_without_its_cookies_keeps_its_last_tokens() {
+    for install in INSTALLS {
+        let claude = machine(install, "no-cookies-listed").with_two_accounts();
+        claude.edit(&[("oauth:tokenCacheV2", "renewed for TWO".into())]);
+        fs::remove_file(claude.data("Network/Cookies")).unwrap();
+        claude.assert_stops(&[ONE]);
+        put(&claude.data("Network/Cookies"), "cookies of TWO");
+        claude.switch(ONE).unwrap();
+        claude.switch(TWO).unwrap();
+        assert_eq!(claude.config()["oauth:tokenCacheV2"], "renewed for TWO");
+    }
+}
+
+/// Runs until closed, and is closed 400 ms after a sign-in.
+fn stays_open(claude: &mut Machine, change: impl Fn(&mut Setup)) {
+    const APP: &str = "nothing-here.exe";
+    let mut descriptor = harmless(shipped());
+    for profile in descriptor.os.values_mut() {
+        let next = profile.successor.as_deref_mut().unwrap();
+        for (close, setup) in [
+            (&mut next.close, &mut next.setup),
+            (&mut profile.close, &mut profile.setup),
+        ] {
+            assert!(setup.settle_ms > 30_000);
+            setup.settle_ms = 400;
+            close.processes = vec![APP.to_string()];
+            change(setup);
+        }
+    }
+    claude.service = on(&claude.root, descriptor, DescriptorOrigin::Embedded);
+    *claude.service.probes.open.lock().unwrap() = Some(APP.to_string());
+}
+
+fn wait_for_the_app_to_settle() {
+    std::thread::sleep(std::time::Duration::from_millis(450));
+}
+
+/// Closing it at each look would leave no time to do anything in it.
+#[test]
+fn an_add_does_not_close_the_app_again_and_again() {
+    for install in INSTALLS {
+        let mut claude = machine(install, "cookies-never").with_two_accounts();
+        stays_open(&mut claude, |_| {});
+        let setup = claude.begin().unwrap();
+        claude.sign_in(THREE);
+        fs::remove_file(claude.data("Network/Cookies")).unwrap();
+        let launched = launches(&claude.service);
+        assert_eq!(claude.poll(&setup).0, "waiting_for_login");
+        wait_for_the_app_to_settle();
+        assert_eq!(claude.poll(&setup).0, "waiting_for_login");
+        assert_eq!(launches(&claude.service), launched, "never closed");
+        drop(claude);
+
+        // What the capture needs is missing once the app is closed only.
+        let mut claude = machine(install, "closed-in-vain").with_two_accounts();
+        stays_open(&mut claude, |setup| {
+            let never = serde_json::json!({ "kind": "sinceStart", "ms": 3_600_000 });
+            setup.confirm.push(serde_json::from_value(never).unwrap());
+        });
+        let setup = claude.begin().unwrap();
+        claude.sign_in(THREE);
+        assert_eq!(claude.poll(&setup).0, "waiting_for_login");
+        let launched = launches(&claude.service);
+        for closed in 1..=2 {
+            wait_for_the_app_to_settle();
+            for _ in 0..3 {
+                assert_eq!(claude.poll(&setup).0, "waiting_for_login");
+                assert_eq!(launches(&claude.service), launched + closed);
+            }
+        }
+    }
+}
+
 /// The app writes its cookies up to 30 s after a sign-in.
 #[test]
 fn an_add_leaves_the_app_open_until_its_cookies_are_written() {
-    const APP: &str = "nothing-here.exe";
     for install in INSTALLS {
         let mut claude = machine(install, "cookies-late").with_two_accounts();
-        let mut descriptor = harmless(shipped());
-        for profile in descriptor.os.values_mut() {
-            let next = profile.successor.as_deref_mut().unwrap();
-            for (close, setup) in [
-                (&mut next.close, &mut next.setup),
-                (&mut profile.close, &mut profile.setup),
-            ] {
-                assert!(setup.settle_ms > 30_000);
-                setup.settle_ms = 400;
-                close.processes = vec![APP.to_string()];
-            }
-        }
-        claude.service = on(&claude.root, descriptor, DescriptorOrigin::Embedded);
+        stays_open(&mut claude, |_| {});
         let setup = claude.begin().unwrap();
-        *claude.service.probes.open.lock().unwrap() = Some(APP.to_string());
         claude.sign_in(THREE);
         put(&claude.data("Network/Cookies"), "nobody yet");
         assert_eq!(claude.poll(&setup).0, "waiting_for_login");
         put(&claude.data("Network/Cookies"), "cookies of THREE");
         assert_eq!(claude.poll(&setup).0, "waiting_for_login");
-        std::thread::sleep(std::time::Duration::from_millis(450));
+        wait_for_the_app_to_settle();
         assert_eq!(claude.poll(&setup), ("ready".into(), THREE.into()));
         claude.switch(ONE).unwrap();
         claude.switch(THREE).unwrap();

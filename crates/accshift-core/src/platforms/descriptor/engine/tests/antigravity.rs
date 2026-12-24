@@ -206,6 +206,34 @@ fn what_the_app_wrote_since_is_kept_when_the_account_leaves() {
     assert_eq!(pc.entry(FIRST), Some(format!("boris in {FIRST}")));
 }
 
+/// One entry alone may be half a session.
+#[test]
+fn an_add_leaves_the_app_open_until_both_entries_are_written() {
+    const APP: &str = "nothing-here.exe";
+    let mut pc = machine("entries-late");
+    pc.sign_in("anna", &BOTH);
+    let anna = pc.begin().account_id;
+    let mut descriptor = harmless(shipped());
+    for profile in descriptor.os.values_mut() {
+        assert!(profile.setup.settle_ms >= 10_000);
+        profile.setup.settle_ms = 400;
+        profile.close.processes = vec![APP.to_string()];
+    }
+    pc.service = on(&pc.root, descriptor, DescriptorOrigin::Embedded);
+    *pc.service.probes.open.lock().unwrap() = Some(APP.to_string());
+    let setup = pc.begin();
+    pc.sign_in("boris", &[FIRST]);
+    assert_eq!(pc.poll(&setup).state, "waiting_for_login");
+    pc.sign_in("boris", &BOTH);
+    assert_eq!(pc.poll(&setup).state, "waiting_for_login");
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let boris = pc.poll(&setup);
+    assert_eq!(boris.state, "ready", "{}", boris.error_message);
+    pc.switch(&anna);
+    pc.switch(&boris.account_id);
+    pc.assert_signed_in("boris", &BOTH);
+}
+
 #[test]
 fn a_sign_out_in_the_app_leaves_the_copy_alone() {
     let pc = machine("signed-out");

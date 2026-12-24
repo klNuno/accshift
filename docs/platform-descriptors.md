@@ -240,7 +240,8 @@ sign back in when that is already done, rather than replace it with no copy kept
 Where a sign-out in the launcher ends the copies too, the hook says so, as
 `rockstar-auto-sign-in` does, and the user is asked to sign in again instead.
 With `jsonFile` and `iniFile` both also stop there without `captureWhen`, whatever
-`current` says, and when the file holds an id whose session could not be captured.
+`current` says, and when the file holds an id whose session could not be captured: the
+account has no copy, or the markers hold something that no copy has.
 Nothing says then whether a sign-out ends the copies, so the user is asked to sign in
 if the launcher wants it, and not to sign out.
 
@@ -374,7 +375,8 @@ captured. `captureWhen` takes the same conditions:
 
 `settleMs` leaves the launcher open that long once `trigger` holds. A launcher made with
 a web browser writes its cookies up to 30 seconds late, and closing it sooner loses them.
-There is no wait when the user closes it first.
+There is no wait when the user closes it first. When `confirm` then fails, the launcher
+opens again and the wait starts over.
 
 `adoptSignedIn` takes the session already on the machine as the new account,
 instead of wiping it and asking the user to sign in again. With `synthetic`, an add

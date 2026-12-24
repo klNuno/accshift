@@ -581,9 +581,16 @@ impl DescriptorService {
         runtime: &Runtime<'_>,
         by: ReplacedBy,
     ) -> Result<bool, String> {
-        if !self.capture_worth_running(runtime) {
-            return Ok(false);
-        }
+        Ok(self.capture_worth_running(runtime) && self.shows_uncopied_session(app, runtime, by)?)
+    }
+
+    /// The same, of what `captureWhen` may not take for a session.
+    pub(super) fn shows_uncopied_session(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        by: ReplacedBy,
+    ) -> Result<bool, String> {
         let state = &runtime.profile.state;
         let scratch = self.snapshot_root(app, IDENTITY_SCRATCH_DIR)?;
         let discard = || {
