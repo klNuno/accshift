@@ -5,7 +5,8 @@
 //! platform modules with raw `winreg`; simple value access goes through here.
 //! Steam's auto-login registry access lives in `os::windows`.
 
-use winreg::enums::KEY_WRITE;
+use windows_sys::Win32::System::Registry::RegFlushKey;
+use winreg::enums::{KEY_QUERY_VALUE, KEY_WRITE};
 use winreg::{RegKey, RegValue, HKEY};
 
 pub use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -66,7 +67,19 @@ pub fn write_raw(
         .create_subkey(key_path)
         .map_err(|e| format!("Could not open registry key {key_path}: {e}"))?;
     key.set_raw_value(value_name, data)
-        .map_err(|e| format!("Could not write registry value {key_path}\\{value_name}: {e}"))
+        .map_err(|e| format!("Could not write registry value {key_path}\\{value_name}: {e}"))?;
+    save_to_disk(&key);
+    Ok(())
+}
+
+/// Has Windows save the changes of a key to disk now. Left to itself it may
+/// take a minute, and a crash of the computer in between brings the previous
+/// account's values back beside the new account's files.
+///
+/// `key` needs `KEY_QUERY_VALUE`. Best effort: the values are already set.
+pub(crate) fn save_to_disk(key: &RegKey) {
+    // SAFETY: the handle is open for as long as `key` lives.
+    unsafe { RegFlushKey(key.raw_handle() as _) };
 }
 
 /// Create-or-open `key_path` and set `value_name` to `data`.
@@ -81,12 +94,16 @@ pub fn write_string(
         .map_err(|e| format!("Could not open registry key {key_path}: {e}"))?;
     key.set_value(value_name, &data)
         .map_err(|e| format!("Could not write registry value {key_path}\\{value_name}: {e}"))?;
+    save_to_disk(&key);
     Ok(())
 }
 
 /// Delete a value, best effort: a missing key or value is ignored.
 pub fn delete_value(root: HKEY, key_path: &str, value_name: &str) {
-    if let Ok(key) = RegKey::predef(root).open_subkey_with_flags(key_path, KEY_WRITE) {
-        let _ = key.delete_value(value_name);
+    let access = KEY_WRITE | KEY_QUERY_VALUE;
+    if let Ok(key) = RegKey::predef(root).open_subkey_with_flags(key_path, access) {
+        if key.delete_value(value_name).is_ok() {
+            save_to_disk(&key);
+        }
     }
 }
