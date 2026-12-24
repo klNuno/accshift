@@ -1301,7 +1301,7 @@ fn a_manual_capture_of_another_account_keeps_the_saved_session() {
     let error = capture
         .capture(Some(&live("puuid-b")))
         .expect_err("another account's session was captured");
-    assert!(error.contains("a different account"), "{error}");
+    assert_eq!(error, crate::platforms::RIOT_CAPTURE_OTHER_ACCOUNT);
     capture.assert_unchanged();
 }
 

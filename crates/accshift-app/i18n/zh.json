@@ -521,6 +521,8 @@
   "riot.leagueGameActive": "《英雄联盟》对局正在进行中，因此未做任何更改。请结束或退出对局后再试。",
   "riot.capturedSession": "已捕获 {profile} 的会话",
   "riot.captureSignInFirst": "请打开 Riot 客户端，必要时登录，以保存 {profile}。请勾选“保持登录状态”。",
+  "riot.captureOtherAccount": "Riot 客户端登录的是其他账户。请登录 {profile} 后重新捕获。",
+  "riot.captureAlreadySaved": "此 Riot 账户已保存在另一个配置文件中。请改用该配置文件。",
   "riot.setupPendingLabel": "Riot 账号",
   "riot.setupWaitingForClient": "等待 Riot 客户端...",
   "riot.setupWaitingForLogin": "请登录你要添加的 Riot 账号。",

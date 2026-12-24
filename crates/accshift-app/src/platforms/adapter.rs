@@ -790,11 +790,20 @@ impl PlatformAdapter {
                         return Ok(());
                     }
                 } else if let Err(error) = backend.riot_capture_profile(profile_id) {
-                    if error.message != accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST {
-                        return Err(error);
-                    }
+                    let key = match error.message.as_str() {
+                        accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST => {
+                            "riot.captureSignInFirst"
+                        }
+                        accshift_core::platforms::RIOT_CAPTURE_OTHER_ACCOUNT => {
+                            "riot.captureOtherAccount"
+                        }
+                        accshift_core::platforms::RIOT_CAPTURE_ALREADY_SAVED => {
+                            "riot.captureAlreadySaved"
+                        }
+                        _ => return Err(error),
+                    };
                     outcome.push(TaskEffect::Toast(Text::with(
-                        "riot.captureSignInFirst",
+                        key,
                         [("profile", display_name.as_str())],
                     )));
                     return Ok(());

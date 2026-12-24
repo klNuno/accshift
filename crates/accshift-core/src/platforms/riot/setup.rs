@@ -952,7 +952,7 @@ pub(super) fn capture_signed_in_session(
             "Refused a capture: the signed-in Riot account is not this profile's",
             format!("profile={}", crate::platforms::redact_id(profile_id)),
         );
-        return Err("The Riot Client is signed in to a different account than this profile. Sign in to this profile's account, then capture again.".into());
+        return Err(crate::platforms::RIOT_CAPTURE_OTHER_ACCOUNT.into());
     }
     if let Some(refusal) = refuse_manual_capture(
         &cfg.riot.profiles,
@@ -965,9 +965,7 @@ pub(super) fn capture_signed_in_session(
             CaptureRefusal::NoLiveSession | CaptureRefusal::UnknownIdentity => {
                 crate::platforms::RIOT_CAPTURE_SIGN_IN_FIRST
             }
-            CaptureRefusal::LiveAccountAlreadyOwned => {
-                "This Riot account is already saved on another profile. Switch to that profile instead of capturing it here."
-            }
+            CaptureRefusal::LiveAccountAlreadyOwned => crate::platforms::RIOT_CAPTURE_ALREADY_SAVED,
         };
         log_platform_info(
             app_handle,
