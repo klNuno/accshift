@@ -115,6 +115,60 @@ pub(super) fn unique_tmp_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name(format!(".accshift-{}-{n}.tmp", std::process::id()))
 }
 
+/// Whether `name` is one [`unique_tmp_path`] gives.
+fn is_tmp_name(name: &str) -> bool {
+    let numbers = name
+        .strip_prefix(".accshift-")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .and_then(|rest| rest.split_once('-'));
+    numbers.is_some_and(|(process, n)| {
+        [process, n]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// A temp file younger than this may belong to a write that goes on.
+const STALE_TMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Deletes the temp files that writes cut short left in the app's own folders,
+/// the saved sessions included, and returns how many. Each holds a whole copy
+/// of the file it was to replace.
+pub fn remove_stale_temp_files(app_handle: &dyn AppContext) -> usize {
+    let mut folders = client_store_folders(app_handle);
+    if let Ok(root) = app_data_root(app_handle) {
+        folders.push(root.join("state"));
+    }
+    if let Ok(root) = app_local_data_root(app_handle) {
+        folders.extend([root.join("state"), root.join("platforms")]);
+    }
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            // Of the entry itself: a link is not followed.
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() && !crate::fs_utils::is_link(&entry) {
+                folders.push(entry.path());
+            }
+            let age = metadata
+                .modified()
+                .ok()
+                .and_then(|written| now.duration_since(written).ok());
+            if metadata.is_file()
+                && entry.file_name().to_str().is_some_and(is_tmp_name)
+                && age.is_some_and(|age| age >= STALE_TMP_AGE)
+                && fs::remove_file(entry.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// Writes `bytes` to a new temp file next to `path`, synced.
 fn stage_tmp(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<std::path::PathBuf, String> {
     let tmp_path = unique_tmp_path(path);
