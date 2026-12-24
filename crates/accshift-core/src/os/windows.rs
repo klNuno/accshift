@@ -252,7 +252,7 @@ pub fn steam_htmlcache_path() -> Result<PathBuf, AppError> {
 pub fn set_auto_login_user(username: &str) -> Result<(), AppError> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let steam_key = hkcu
-        .open_subkey_with_flags("Software\\Valve\\Steam", KEY_WRITE)
+        .open_subkey_with_flags("Software\\Valve\\Steam", KEY_WRITE | KEY_QUERY_VALUE)
         .map_err(|e| AppError::RegistryWrite(e.to_string()))?;
 
     // Capture whatever was there before so a partial failure below can be
@@ -275,19 +275,22 @@ pub fn set_auto_login_user(username: &str) -> Result<(), AppError> {
                 let _ = steam_key.set_value("AutoLoginUser", &"");
             }
         }
+        super::registry::save_to_disk(&steam_key);
         return Err(AppError::RegistryWrite(e.to_string()));
     }
+    super::registry::save_to_disk(&steam_key);
     Ok(())
 }
 
 pub fn clear_auto_login_user() -> Result<(), AppError> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let steam_key = hkcu
-        .open_subkey_with_flags("Software\\Valve\\Steam", KEY_WRITE)
+        .open_subkey_with_flags("Software\\Valve\\Steam", KEY_WRITE | KEY_QUERY_VALUE)
         .map_err(|e| AppError::RegistryWrite(e.to_string()))?;
     steam_key
         .set_value("AutoLoginUser", &"")
         .map_err(|e| AppError::RegistryWrite(e.to_string()))?;
+    super::registry::save_to_disk(&steam_key);
     Ok(())
 }
 

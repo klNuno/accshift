@@ -82,6 +82,21 @@ pub(super) async fn fetch_local_json(
         .map_err(|e| format!("Could not parse Riot local response {path}: {e}"))
 }
 
+/// The PUUID of the signed-in account: `sub` in the userinfo, or the subject of
+/// the RSO authorization when a client (144) leaves `sub` out.
+async fn live_puuid(access: &RiotLocalApiAccess) -> Option<String> {
+    let read = |value: Value, field: &str| {
+        let id = value.get(field)?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    };
+    let userinfo = fetch_local_json(access, "/riot-client-auth/v1/userinfo").await;
+    if let Some(id) = userinfo.ok().and_then(|value| read(value, "sub")) {
+        return Some(id);
+    }
+    let authorization = fetch_local_json(access, "/rso-auth/v1/authorization").await;
+    read(authorization.ok()?, "subject").filter(|id| Uuid::parse_str(id).is_ok())
+}
+
 pub(super) fn detect_live_identity_with_access(
     access: &RiotLocalApiAccess,
 ) -> Result<RiotDetectedIdentity, String> {
@@ -100,14 +115,7 @@ pub(super) fn detect_live_identity_with_access(
             .map(|a| trim_or_empty(&a.tag_line))
             .unwrap_or_default();
 
-        let userinfo = fetch_local_json(access, "/riot-client-auth/v1/userinfo")
-            .await
-            .unwrap_or(Value::Null);
-        let account_puuid = userinfo
-            .get("sub")
-            .and_then(Value::as_str)
-            .map(trim_or_empty)
-            .unwrap_or_default();
+        let account_puuid = live_puuid(access).await.unwrap_or_default();
 
         if account_name.is_empty() && account_tag_line.is_empty() && account_puuid.is_empty() {
             return Err("Riot local API did not return account identity".into());
