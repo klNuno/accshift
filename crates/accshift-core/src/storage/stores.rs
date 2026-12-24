@@ -101,6 +101,18 @@ pub(super) fn join_all(root: PathBuf, segments: &[&str]) -> PathBuf {
         .fold(root, |path, segment| path.join(segment))
 }
 
+/// The folders of the client stores.
+pub(super) fn client_store_folders(app_handle: &dyn AppContext) -> Vec<PathBuf> {
+    let folder = |store: &ClientStoreLayout| {
+        let root = match store.root {
+            StoreRoot::Config => app_config_root(app_handle),
+            StoreRoot::Cache => app_cache_root(app_handle),
+        };
+        Some(join_all(root.ok()?, store.current).parent()?.to_path_buf())
+    };
+    CLIENT_STORES.iter().filter_map(folder).collect()
+}
+
 pub fn client_store_path(app_handle: &dyn AppContext, store_id: &str) -> Result<PathBuf, String> {
     let layout = client_store_layout(store_id)
         .ok_or_else(|| format!("Unknown client store id: {store_id}"))?;
