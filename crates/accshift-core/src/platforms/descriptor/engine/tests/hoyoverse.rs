@@ -175,12 +175,14 @@ fn give_write_access(folder: &Path) {
     run(&program, &args);
 }
 
-fn run(program: &str, args: &[String]) {
+/// What the program answers.
+fn run(program: &str, args: &[String]) -> String {
     let done = crate::os::hidden_command(program)
         .args(args)
         .output()
         .unwrap();
     assert!(done.status.success(), "{args:?}: {done:?}");
+    String::from_utf8_lossy(&done.stdout).into_owned()
 }
 
 fn can_write(folder: &Path) -> bool {
@@ -198,18 +200,24 @@ impl Locked {
     fn new(folder: PathBuf) -> Self {
         let (program, args) = crate::os::write_access_command(&folder).unwrap();
         let read = args[2].replace(")M", ")RX");
-        let folder_arg = args[0].clone();
-        run(
-            &program,
-            &[
-                folder_arg,
-                "/inheritance:r".into(),
-                "/grant:r".into(),
-                read,
-                "/Q".into(),
-            ],
+        let inside = format!("{}\\*", args[0]);
+        let icacls = |target: &str, options: &[&str]| {
+            let args = std::iter::once(target)
+                .chain(options.iter().copied())
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            run(&program, &args)
+        };
+        // What the test made can have rights of its own, such as the
+        // administrators', which outlive the inherited ones.
+        icacls(&args[0], &["/reset", "/Q"]);
+        icacls(&args[0], &["/inheritance:r", "/grant:r", &read, "/Q"]);
+        icacls(&inside, &["/reset", "/T", "/L", "/Q"]);
+        assert!(
+            !can_write(&folder),
+            "not read only: {}",
+            icacls(&args[0], &[])
         );
-        assert!(!can_write(&folder), "{} is not read only", folder.display());
         Self(folder)
     }
 }
