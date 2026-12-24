@@ -413,7 +413,7 @@ fn real_payloads() -> Vec<RealPayload> {
             "starrail",
             "00112233445566778899aabbccddeeff",
             "Honkai: Star Rail Main",
-            "starrail",
+            "star rail",
         ),
         (
             "zenless",
@@ -425,7 +425,7 @@ fn real_payloads() -> Vec<RealPayload> {
             "petitplanet",
             "00112233445566778899aabbccddeeff",
             "Petit Planet Main",
-            "petitplanet",
+            "petit planet",
         ),
         ("ea", "ea1", "EA Main", "ea"),
         (
