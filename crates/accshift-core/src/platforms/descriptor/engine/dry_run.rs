@@ -109,7 +109,14 @@ impl DescriptorService {
             Err(e) => return plan.warn(e),
         };
         let state = &runtime.profile.state;
-        for item in StateItem::all(state).filter(|item| item.clear_on_setup()) {
+        let unseen = self.may_hold_an_unseen_session(&runtime);
+        if unseen {
+            plan.warn(
+                "No session was found, so adding an account would leave the session as it is."
+                    .to_string(),
+            );
+        }
+        for item in StateItem::all(state).filter(|item| !unseen && item.clear_on_setup()) {
             match plan_target(&runtime, item) {
                 Ok(target) => plan.simple_step(PlanAction::Delete, item.plan_kind(), target, NOTE),
                 Err(e) => plan.warn(e.to_string()),

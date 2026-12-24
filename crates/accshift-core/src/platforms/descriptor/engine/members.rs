@@ -1,6 +1,7 @@
 //! A few top-level members of a JSON file, taken and put back in its text: the
 //! rest of the file keeps every byte.
 
+use crate::platforms::descriptor::schema::names_member;
 use std::ops::Range;
 
 /// What a file that is not there yet starts from.
@@ -77,12 +78,16 @@ fn members(text: &str) -> Result<Vec<Member>, String> {
 /// When a name comes twice, the last one counts, as it does for a reader.
 pub(super) fn pick<'a>(text: &'a str, names: &[String]) -> Result<Vec<(String, &'a str)>, String> {
     let found = members(text)?;
-    Ok(names
-        .iter()
-        .filter_map(|name| {
-            let member = found.iter().rfind(|member| member.name == *name)?;
-            Some((name.clone(), &text[member.value.clone()]))
-        })
+    let last = |at: usize| {
+        let mut later = found[at + 1..].iter();
+        !later.any(|member| member.name == found[at].name)
+    };
+    let picked = names.iter().flat_map(|wanted| {
+        let ours = (0..found.len()).filter(|at| names_member(wanted, &found[*at].name));
+        ours.filter(|at| last(*at)).map(|at| &found[at])
+    });
+    Ok(picked
+        .map(|member| (member.name.clone(), &text[member.value.clone()]))
         .collect())
 }
 
@@ -116,7 +121,9 @@ pub(super) fn put(text: &str, names: &[String], held: &str) -> Result<String, St
     let mut out = text[..open].to_string();
     let mut wrote = false;
     for (index, member) in found.iter().enumerate() {
-        let ours = names.contains(&member.name);
+        let ours = names
+            .iter()
+            .any(|wanted| names_member(wanted, &member.name));
         let value = held.iter().find(|(name, _)| *name == member.name);
         let again = found[index + 1..]
             .iter()
@@ -214,6 +221,18 @@ mod tests {
         assert_eq!(
             put(EMPTY, &chosen, r#"{"locale":1,"nested":2}"#).unwrap(),
             r#"{"locale":1,"nested":2}"#
+        );
+    }
+
+    #[test]
+    fn a_name_ending_with_a_star_is_every_member_that_starts_so() {
+        let chosen = names(&["oauth:*"]);
+        let file = r#"{"oauth:v1":1,"locale":"fr","oauth:v2":2,"my oauth:v3":3}"#;
+        let picked = pick(file, &chosen).unwrap();
+        assert_eq!(object_of(&picked), r#"{"oauth:v1":1,"oauth:v2":2}"#);
+        assert_eq!(
+            put(file, &chosen, r#"{"oauth:v2":20,"oauth:v9":90}"#).unwrap(),
+            r#"{"locale":"fr","oauth:v2":20,"my oauth:v3":3,"oauth:v9":90}"#
         );
     }
 

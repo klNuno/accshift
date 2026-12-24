@@ -391,6 +391,18 @@ fn real_payloads() -> Vec<RealPayload> {
         ("jagex", "j1", "Jagex Main", "jagex"),
         ("discord", "d1", "Discord Main", "discord"),
         ("rockstar", "rockstar1", "Rockstar Main", "rockstar"),
+        (
+            "claude",
+            "0a0b0c0d-0000-4000-8000-000000000001",
+            "Claude Main",
+            "claude",
+        ),
+        (
+            "antigravity",
+            "00112233445566778899aabbccddeeff",
+            "Antigravity Main",
+            "antigravity",
+        ),
         ("ea", "ea1", "EA Main", "ea"),
         (
             "ubisoft",

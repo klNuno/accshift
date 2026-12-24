@@ -173,6 +173,8 @@ fn settings_tab_key(id: &str) -> Option<&'static str> {
         "discord" => "settings.discord",
         "ea" => "settings.ea",
         "rockstar" => "settings.rockstar",
+        "claude" => "settings.claude",
+        "antigravity" => "settings.antigravity",
         _ => return None,
     })
 }

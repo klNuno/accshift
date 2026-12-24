@@ -139,6 +139,8 @@ struct SetupJob {
     /// The real ids of the accounts listed under one we minted: they are on no
     /// row, and none of them is a new account.
     listed_under_another_id: HashSet<String>,
+    /// Since when the trigger holds, for [`Setup::settle_ms`](super::schema::Setup).
+    triggered_at: Option<u64>,
     /// The user signed in, and the launcher has yet to close.
     closing: bool,
     /// The flow reached the launcher's next generation. While that one updates
@@ -518,6 +520,8 @@ fn unnamed_end(source: &IdentitySource) -> &'static str {
     };
     if hook.is_some_and(|hook| hook.sign_out_ends_copies()) {
         UNNAMED_AUTO_SIGN_IN
+    } else if source.session_file().is_some() {
+        UNNAMED_SIGN_IN
     } else {
         UNNAMED_SESSION
     }
@@ -673,6 +677,17 @@ const UNNAMED_AUTO_SIGN_IN: &str = ": could not tell which account is signed in,
 /// [`unnamed_session`], where the user is to sign in and never to sign out.
 pub fn unnamed_auto_sign_in(message: &str) -> Option<&str> {
     message.strip_suffix(UNNAMED_AUTO_SIGN_IN)
+}
+
+/// The same, for a launcher known by the file that names its account, also when
+/// it names one and the rest of its session is missing. Whether its sign-out
+/// ends the copies kept here is not something that file says.
+const UNNAMED_SIGN_IN: &str = ": could not find all of the session that is signed in, so it cannot be kept. If the launcher asks you to sign in, do so, then try again. Do not sign out there.";
+
+/// [`unnamed_session`], where the user may have to sign in and is never to sign
+/// out.
+pub fn unnamed_sign_in(message: &str) -> Option<&str> {
+    message.strip_suffix(UNNAMED_SIGN_IN)
 }
 
 /// The same, for a launcher that names its account at each start: see

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::platforms::descriptor::schema::names_member;
 
 /// Reads the last `tail_bytes` of a file the launcher keeps open.
 ///
@@ -225,6 +226,24 @@ pub(super) fn json_value(text: &str, key: &str) -> Option<Value> {
         value = value.get_mut(name)?.take();
     }
     Some(value)
+}
+
+/// Whether a JSON text has something at `key`, whose last name may end with `*`.
+pub(super) fn json_has(text: &str, key: &str) -> bool {
+    let (parent, last) = match key.rsplit_once('.') {
+        Some((parent, last)) => (json_value(text, parent), last),
+        None => (
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).ok(),
+            key,
+        ),
+    };
+    parent
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|members| {
+            let mut members = members.iter();
+            members.any(|(name, value)| names_member(last, name) && !is_empty(value))
+        })
 }
 
 /// A value that says nothing: null, or an empty text, list or object.

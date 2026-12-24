@@ -4,7 +4,9 @@ use super::*;
 use std::sync::Arc;
 
 mod adoption;
+mod antigravity;
 mod captures;
+mod claude;
 mod clearing;
 mod closing;
 mod ea;

@@ -85,9 +85,14 @@ impl AddFlowEntry {
 
     fn key(&self, kind: SetupKey) -> String {
         match self.shared_texts {
-            // The one thing to do in that launcher that no other asks for.
-            Some(_) if self.platform_id == "rockstar" && kind == SetupKey::WaitingForLogin => {
-                setup_key("rockstar", kind)
+            // What to do in that launcher, or not to do, that no other asks for.
+            Some(_)
+                if matches!(
+                    self.platform_id.as_str(),
+                    "rockstar" | "claude" | "antigravity"
+                ) && kind == SetupKey::WaitingForLogin =>
+            {
+                setup_key(&self.platform_id, kind)
             }
             Some(_) => setup_key("platform", kind),
             None => setup_key(&self.platform_id, kind),

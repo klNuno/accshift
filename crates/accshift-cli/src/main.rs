@@ -613,7 +613,9 @@ fn classify(error: &accshift_core::error::PlatformError, message: &str) -> (&'st
         || message.contains("Invalid Jagex account ID")
         || message.contains("Invalid Discord account ID")
         || message.contains("Invalid EA account ID")
-        || message.contains("Invalid Rockstar account ID");
+        || message.contains("Invalid Rockstar account ID")
+        || message.contains("Invalid Claude account ID")
+        || message.contains("Invalid Antigravity account ID");
     if unknown_account {
         ("unknown_account", exit::UNKNOWN_ACCOUNT)
     } else {

@@ -10,7 +10,9 @@
     "jagex",
     "discord",
     "ea",
-    "rockstar"
+    "rockstar",
+    "claude",
+    "antigravity"
   ],
   "themeIds": ["dark", "light", "midnight", "glass-dark", "glass-light", "liquid-glass"],
   "preferredLanguages": ["fr-FR"]

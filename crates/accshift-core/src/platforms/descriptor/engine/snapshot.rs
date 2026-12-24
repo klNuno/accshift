@@ -581,9 +581,16 @@ impl DescriptorService {
         runtime: &Runtime<'_>,
         by: ReplacedBy,
     ) -> Result<bool, String> {
-        if !self.capture_worth_running(runtime) {
-            return Ok(false);
-        }
+        Ok(self.capture_worth_running(runtime) && self.shows_uncopied_session(app, runtime, by)?)
+    }
+
+    /// The same, of what `captureWhen` may not take for a session.
+    pub(super) fn shows_uncopied_session(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        by: ReplacedBy,
+    ) -> Result<bool, String> {
         let state = &runtime.profile.state;
         let scratch = self.snapshot_root(app, IDENTITY_SCRATCH_DIR)?;
         let discard = || {
@@ -687,6 +694,15 @@ impl DescriptorService {
             .capture_when
             .iter()
             .all(|condition| self.condition_holds(runtime, condition, ConditionInput::default()))
+    }
+
+    /// Whether `captureWhen` sees no session on a launcher whose account is named
+    /// in a file, that file naming somebody or not. Either nobody is signed in,
+    /// or the launcher keeps its session where the descriptor does not look, and
+    /// what an add clears may still be part of it.
+    pub(super) fn may_hold_an_unseen_session(&self, runtime: &Runtime<'_>) -> bool {
+        runtime.profile.identity.source.session_file().is_some()
+            && !self.capture_worth_running(runtime)
     }
 }
 

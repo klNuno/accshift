@@ -20,7 +20,7 @@
     ],
     "category": "Utility",
     "shortDescription": "One-click account switcher for Steam, Riot, Battle.net, Epic and more",
-    "longDescription": "Accshift switches game launcher accounts in one click: Steam, Riot Games (Valorant, League of Legends), Battle.net (Overwatch 2, Diablo IV), Epic Games (Fortnite, Rocket League), Ubisoft Connect, Roblox, GOG Galaxy, Jagex Launcher, Discord, the EA app and Rockstar Games Launcher. No passwords are stored and session data is encrypted at rest. Includes a GUI and a scriptable CLI.",
+    "longDescription": "Accshift switches game launcher accounts in one click: Steam, Riot Games (Valorant, League of Legends), Battle.net (Overwatch 2, Diablo IV), Epic Games (Fortnite, Rocket League), Ubisoft Connect, Roblox, GOG Galaxy, Jagex Launcher, Discord, the EA app, Rockstar Games Launcher, and the Claude and Antigravity apps. No passwords are stored and session data is encrypted at rest. Includes a GUI and a scriptable CLI.",
     "homepage": "https://github.com/klNuno/accshift",
     "windows": {
       "allowDowngrades": false,

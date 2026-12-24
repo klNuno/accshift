@@ -344,7 +344,8 @@ impl OsProfile {
                 false,
             )?;
             validate_snapshot_name(source, &format!("{at}.snapshot"), &item.snapshot)?;
-            if item.members.is_empty() || item.members.iter().any(String::is_empty) {
+            let start = |name: &'_ String| name.strip_suffix('*').unwrap_or(name).to_string();
+            if item.members.is_empty() || item.members.iter().any(|name| start(name).is_empty()) {
                 return Err(DescriptorError::new(
                     source,
                     format!("{at}.members"),
@@ -394,7 +395,10 @@ impl OsProfile {
                 .filter(|other| other.live == item.live)
                 .flat_map(|other| &other.members);
             for (position, name) in item.members.iter().enumerate() {
-                if item.members[..position].contains(name) || earlier.clone().any(|n| n == name) {
+                let shared = |other: &String| {
+                    names_member(other, &start(name)) || names_member(name, &start(other))
+                };
+                if item.members[..position].iter().any(shared) || earlier.clone().any(shared) {
                     return Err(DescriptorError::new(
                         source,
                         format!("{at}.members[{position}]"),
@@ -841,7 +845,8 @@ impl Condition {
             }
             Condition::JsonValue { path, key } => {
                 validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, false)?;
-                validate_json_key(source, &format!("{field}.key"), key)
+                let names = key.strip_suffix('*').unwrap_or(key);
+                validate_json_key(source, &format!("{field}.key"), names)
             }
             Condition::CredentialPresent { target } => {
                 validate_in_credential_roots(source, &format!("{field}.target"), target, roots)

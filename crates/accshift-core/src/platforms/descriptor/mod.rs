@@ -41,7 +41,7 @@ use std::sync::OnceLock;
 
 pub use engine::{
     launcher_replaced, launcher_still_running, restored_without_launcher, unnamed_auto_sign_in,
-    unnamed_session, unnamed_yet, DescriptorOrigin, DescriptorService,
+    unnamed_session, unnamed_sign_in, unnamed_yet, DescriptorOrigin, DescriptorService,
 };
 pub use schema::{Descriptor, DescriptorError};
 
@@ -54,6 +54,11 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("discord.json", include_str!("descriptors/discord.json")),
     ("ea.json", include_str!("descriptors/ea.json")),
     ("rockstar.json", include_str!("descriptors/rockstar.json")),
+    ("claude.json", include_str!("descriptors/claude.json")),
+    (
+        "antigravity.json",
+        include_str!("descriptors/antigravity.json"),
+    ),
 ];
 
 /// Parses every shipped descriptor, keeping the failures rather than hiding
@@ -521,6 +526,8 @@ mod tests {
             (ids::DISCORD, "Discord", "Discord"),
             (ids::EA, "EA", "EA app"),
             (ids::ROCKSTAR, "Rockstar", "Rockstar Games Launcher"),
+            (ids::CLAUDE, "Claude", "Claude"),
+            (ids::ANTIGRAVITY, "Antigravity", "Antigravity"),
         ] {
             let descriptor = loaded.iter().find(|d| d.id == id).unwrap();
             assert_eq!(descriptor.short_name, short_name);
@@ -566,7 +573,15 @@ mod tests {
     fn every_shipped_platform_has_a_service_on_windows() {
         let ids: Vec<&str> = services().iter().map(|s| s.id()).collect();
         for expected in [
-            "gog", "jagex", "epic", "ubisoft", "discord", "ea", "rockstar",
+            "gog",
+            "jagex",
+            "epic",
+            "ubisoft",
+            "discord",
+            "ea",
+            "rockstar",
+            "claude",
+            "antigravity",
         ] {
             assert!(ids.contains(&expected), "{expected} has no service");
         }

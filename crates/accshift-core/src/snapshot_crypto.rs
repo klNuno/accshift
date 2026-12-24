@@ -24,7 +24,16 @@ pub const ENCRYPTED_HEADER: &[u8] = b"ACCS";
 /// [`crate::storage::platform_snapshots_dir`]. Battle.net and Steam are absent
 /// on purpose: neither uses the snapshot mechanism.
 pub const SNAPSHOT_PLATFORM_IDS: &[&str] = &[
-    "riot", "ubisoft", "epic", "gog", "jagex", "discord", "ea", "rockstar",
+    "riot",
+    "ubisoft",
+    "epic",
+    "gog",
+    "jagex",
+    "discord",
+    "ea",
+    "rockstar",
+    "claude",
+    "antigravity",
 ];
 
 /// Infix marking the temporary file a legacy upgrade writes before renaming it
