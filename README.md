@@ -55,13 +55,15 @@ The command-line tool, checksums and older versions are on the
 | Discord         |  Beta   |       |       |
 | EA app          |  Beta   |       |       |
 | Rockstar Games  |  Beta   |       |       |
-| Claude          |  Beta   |       |       |
-| Antigravity     |  Beta   |       |       |
+| Claude          |  Alpha  |       |       |
+| Antigravity     |  Alpha  |       |       |
 
 Beta means built and working, but too few users have reported back to call it
-stable. [Open an issue](https://github.com/klNuno/accshift/issues/new/choose)
-for a bug or a missing platform. Most platforms are a JSON descriptor, so you
-can add a launcher without compiling anything
+stable. Alpha means built and tested on made-up data only: no switch between
+real accounts has been confirmed yet. [Open an
+issue](https://github.com/klNuno/accshift/issues/new/choose) for a bug or a
+missing platform. Most platforms are a JSON descriptor, so you can add a
+launcher without compiling anything
 ([docs/platform-descriptors.md](./docs/platform-descriptors.md)).
 
 ## Features
