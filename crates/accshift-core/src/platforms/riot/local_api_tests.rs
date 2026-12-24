@@ -157,6 +157,55 @@ fn no_usable_login_route_fails_closed() {
     assert_eq!(login(&read_riot_login_state(&access)), (false, None));
 }
 
+const ALIAS: &str = "/player-account/aliases/v1/active";
+const USERINFO: &str = "/riot-client-auth/v1/userinfo";
+const AUTHORIZATION: &str = "/rso-auth/v1/authorization";
+const PUUID_A: &str = "11111111-1111-4111-8111-111111111111";
+
+fn live_puuid(routes: Vec<Route>) -> Result<String, String> {
+    let (access, _) = synthetic_api(routes);
+    detect_live_identity_with_access(&access).map(|identity| identity.account_puuid)
+}
+
+/// Riot Client 144 can answer the userinfo without `sub`. Its RSO
+/// authorization still names the account, so a reconnect can be verified.
+#[test]
+fn the_rso_authorization_names_the_account_when_the_userinfo_does_not() {
+    let authorization = r#"{"subject":"11111111-1111-4111-8111-111111111111","accessToken":{}}"#;
+    for userinfo in [
+        (USERINFO, "200 OK", r#"{"userInfo":""}"#),
+        (USERINFO, "200 OK", r#"{"sub":" "}"#),
+        (USERINFO, "404 Not Found", "{}"),
+    ] {
+        let routes = vec![userinfo, (AUTHORIZATION, "200 OK", authorization)];
+        assert_eq!(live_puuid(routes).as_deref(), Ok(PUUID_A), "{userinfo:?}");
+    }
+}
+
+#[test]
+fn a_named_userinfo_is_enough() {
+    let (access, seen) = synthetic_api(vec![(
+        USERINFO,
+        "200 OK",
+        r#"{"sub":"11111111-1111-4111-8111-111111111111"}"#,
+    )]);
+    let identity = detect_live_identity_with_access(&access).unwrap();
+    assert_eq!(identity.account_puuid, PUUID_A);
+    assert_eq!(*seen.lock().unwrap(), [ALIAS, USERINFO]);
+}
+
+/// Signed out, or a subject that is no account id: nobody is named.
+#[test]
+fn an_authorization_without_an_account_names_nobody() {
+    for (status, body) in [
+        ("404 Not Found", r#"{"errorCode":"RESOURCE_NOT_FOUND"}"#),
+        ("200 OK", r#"{"subject":""}"#),
+        ("200 OK", r#"{"subject":"riot-client"}"#),
+    ] {
+        assert!(live_puuid(vec![(AUTHORIZATION, status, body)]).is_err());
+    }
+}
+
 /// A Google sign-in with "Stay signed in" ticked answers `persistLogin: false`
 /// while the client writes the PSL refresh token (Dev Build `ae609bf`, log of
 /// 2026-11-22). The setup clears the live session before it starts, so that
