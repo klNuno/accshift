@@ -524,6 +524,8 @@
   "riot.leagueGameActive": "A League of Legends match is active, so nothing was changed. Finish or leave the match, then try again.",
   "riot.capturedSession": "Captured session for {profile}",
   "riot.captureSignInFirst": "Open Riot Client, and sign in if needed, to save {profile}. Select “Stay signed in”.",
+  "riot.captureOtherAccount": "Riot Client holds another account. Sign in to {profile} there, then capture again.",
+  "riot.captureAlreadySaved": "Another profile already holds this Riot account. Switch to that profile instead.",
   "riot.setupPendingLabel": "Riot Account",
   "riot.setupWaitingForClient": "Waiting for Riot Client...",
   "riot.setupWaitingForLogin": "Sign in to the Riot account you want to add.",

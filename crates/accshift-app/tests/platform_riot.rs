@@ -276,26 +276,35 @@ fn a_failed_run_toasts_the_error_logs_it_and_does_not_reload() {
 }
 
 #[test]
-fn a_capture_of_a_signed_out_client_asks_to_sign_in_first() {
+fn a_refused_capture_says_why_in_the_language_of_the_app() {
     let backend = support::scripted("dev");
     let adapter = PlatformAdapter::shipped("riot").unwrap();
-    backend.push(
-        "riot_capture_profile",
-        Err(accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST),
-    );
     let task = PlatformTask::RiotCapture {
         profile_id: "riot-2".to_string(),
         display_name: "Demo".to_string(),
         verified_only: false,
     };
-    let outcome = adapter.run_task(&task, &backend, &settings(), &CloseGame::NO);
-    assert_eq!(
-        outcome.effects,
-        vec![TaskEffect::Toast(Text::with(
+    for (error, key) in [
+        (
+            accshift_core::platforms::RIOT_CAPTURE_SIGN_IN_FIRST,
             "riot.captureSignInFirst",
-            [("profile", "Demo")]
-        ))]
-    );
+        ),
+        (
+            accshift_core::platforms::RIOT_CAPTURE_OTHER_ACCOUNT,
+            "riot.captureOtherAccount",
+        ),
+        (
+            accshift_core::platforms::RIOT_CAPTURE_ALREADY_SAVED,
+            "riot.captureAlreadySaved",
+        ),
+    ] {
+        backend.push("riot_capture_profile", Err(error));
+        let outcome = adapter.run_task(&task, &backend, &settings(), &CloseGame::NO);
+        assert_eq!(
+            outcome.effects,
+            vec![TaskEffect::Toast(Text::with(key, [("profile", "Demo")]))]
+        );
+    }
 }
 
 #[test]

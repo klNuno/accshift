@@ -230,6 +230,16 @@ pub const RIOT_SIGN_IN_REQUIRED: &str =
 pub const RIOT_CAPTURE_SIGN_IN_FIRST: &str =
     "Open the Riot Client, and sign in to this account if needed with 'Stay signed in' checked, then capture again. Nothing was saved.";
 
+/// A manual Riot capture while the client holds another account than the
+/// profile's. The UI localizes it.
+pub const RIOT_CAPTURE_OTHER_ACCOUNT: &str =
+    "The Riot Client is signed in to a different account than this profile. Sign in to this profile's account, then capture again.";
+
+/// A manual Riot capture of an account another profile already holds. The UI
+/// localizes it.
+pub const RIOT_CAPTURE_ALREADY_SAVED: &str =
+    "This Riot account is already saved on another profile. Switch to that profile instead of capturing it here.";
+
 /// Shared refusal for a targeted session refresh. The UI localizes it.
 pub const RECONNECT_UNVERIFIED: &str = "Could not verify the selected account. Nothing was saved.";
 
