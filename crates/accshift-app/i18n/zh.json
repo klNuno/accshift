@@ -459,7 +459,7 @@
   "toast.switchSteamAdmin": "Steam 正以管理员身份运行。请关闭 Steam 后重试切换到 {account}。",
   "toast.switchSteamGame": "{game} 正在运行，而 Steam 需要关闭。请退出游戏后重试。",
   "toast.addSteamRunning": "请关闭 Steam 后重新添加账号。",
-  "toast.switchedNotStarted": "已在 {platform} 切换到 {account}，但启动器没有启动。请自行打开。",
+  "toast.switchedNotStarted": "启动器没有启动，但已切换到 {account}。",
   "toast.switchTargetFailed": "无法在 {platform} 切换到 {account}。请打开日志查看原因，然后重试。",
   "toast.lockBusy": "Accshift 仍在完成另一项操作。请稍候再试。",
   "toast.lockOtherInstance": "另一个 Accshift 正在切换账号。请等待其完成或将其关闭，然后重试。",
