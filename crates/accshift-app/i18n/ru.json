@@ -459,6 +459,7 @@
   "toast.switchSteamAdmin": "Steam запущен от имени администратора. Закройте Steam и повторите переход на {account}.",
   "toast.switchSteamGame": "Игра {game} запущена, а Steam нужно закрыть. Закройте игру и повторите попытку.",
   "toast.addSteamRunning": "Закройте Steam и попробуйте добавить аккаунт снова.",
+  "toast.switchedNotStarted": "В {platform} выбран аккаунт {account}, но лаунчер не запустился. Откройте его сами.",
   "toast.switchTargetFailed": "Не удалось перейти на {account} в {platform}. Откройте логи, чтобы узнать причину, и повторите попытку.",
   "toast.lockBusy": "Accshift ещё завершает другую операцию. Подождите немного и повторите попытку.",
   "toast.lockOtherInstance": "Другой Accshift уже меняет аккаунт. Дождитесь завершения или закройте его и повторите попытку.",

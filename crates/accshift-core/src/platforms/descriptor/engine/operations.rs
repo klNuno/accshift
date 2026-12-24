@@ -86,7 +86,7 @@ impl DescriptorService {
             Ok(()) => self
                 .launch(app, start.profile)
                 .map_err(|error| match capture {
-                    Capture::Latest => error,
+                    Capture::Latest => format!("{SWITCHED_NOT_STARTED}{error}"),
                     Capture::Previous => format!("{RESTORED_NOT_STARTED}{error}"),
                 }),
             Err(error) => {

@@ -11,6 +11,7 @@ use crate::platforms::{PlatformAdapter, PlatformRegistry, RuntimeOs};
 use crate::settings::AppSettings;
 use crate::stores::ClientStores;
 use crate::text::Text;
+use accshift_core::platforms::descriptor::switched_without_launcher;
 use accshift_core::platforms::steam::switch_params::CloseGame;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -154,9 +155,11 @@ fn switch_one(
                 ),
             )
         })?;
-    adapter
-        .switch_account(backend, account, settings, &step.close_game)
-        .map_err(failure)
+    match adapter.switch_account(backend, account, settings, &step.close_game) {
+        // The account is the one asked for: only its launcher stayed closed.
+        Err(error) if switched_without_launcher(&error.message).is_some() => Ok(()),
+        result => result.map_err(failure),
+    }
 }
 
 /// The saved personas and the running switch.

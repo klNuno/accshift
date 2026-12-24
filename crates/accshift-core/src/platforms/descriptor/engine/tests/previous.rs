@@ -334,6 +334,24 @@ fn a_launcher_that_does_not_start_is_told_from_a_failed_restore() {
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
+// Regression: the user refuses the prompt that starts a game as administrator.
+// The switch read as a failed one, with the account that left still marked.
+#[test]
+fn a_launcher_that_does_not_start_is_told_from_a_failed_switch() {
+    let _config = config_guard();
+    let (service, ctx, live) = with_a_launcher("switch-not-started");
+    add(&service, &ctx, &live, CARLA, "carla");
+    let program = ctx.root.join("Demo.exe");
+    fs::write(&program, b"not a program").unwrap();
+    config_bridge::set_path_override(&ctx, "gog", &program.display().to_string()).unwrap();
+
+    let error = service.switch(&ctx, ANNA).unwrap_err();
+    let why = switched_without_launcher(&error).unwrap();
+    assert!(why.starts_with("Could not launch "));
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(ANNA));
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
 /// [`overwritten`] on a launcher that accshift has to start.
 fn with_a_launcher(tag: &str) -> (DescriptorService, TempCtx<TempDir>, PathBuf) {
     let root = scratch(tag);

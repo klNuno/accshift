@@ -356,6 +356,14 @@ fn persona_report_merges_a_single_retry_without_replaying_successes() {
     run(&mut controller, persona(&[("riot", "riot-2")]));
     assert_eq!(statuses(&controller)[0], PersonaStep::SignInRequired);
 
+    // Only the launcher stayed closed: the account is the one asked for.
+    backend.push(
+        "platform_switch_account",
+        Err("The account is switched, but its launcher did not start: Could not launch it"),
+    );
+    run(&mut controller, persona(&[("riot", "riot-2")]));
+    assert_eq!(statuses(&controller)[0], PersonaStep::Done);
+
     // A new interrupted run must replace the old successes, including
     // platforms never reached. A retry of Steam cannot also start Roblox.
     backend.clear_log();

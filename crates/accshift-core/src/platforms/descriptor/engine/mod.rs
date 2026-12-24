@@ -670,6 +670,16 @@ pub fn restored_without_launcher(message: &str) -> bool {
     message.starts_with(RESTORED_NOT_STARTED)
 }
 
+/// Opens the error of a switch that went through and only left the launcher
+/// closed, as when the user refuses the prompt of one that runs as
+/// administrator.
+const SWITCHED_NOT_STARTED: &str = "The account is switched, but its launcher did not start: ";
+
+/// [`restored_without_launcher`] for a switch, with why it did not start.
+pub fn switched_without_launcher(message: &str) -> Option<&str> {
+    message.strip_prefix(SWITCHED_NOT_STARTED)
+}
+
 /// What follows the launcher's name when its session belongs to nobody known.
 const UNNAMED_SESSION: &str = ": could not tell which account is signed in, so its session cannot be kept. Sign out there, or sign back in if you already did, then try again.";
 

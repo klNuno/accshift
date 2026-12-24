@@ -602,7 +602,9 @@ fn guard_switch(
 /// unknown accounts). Match the precise per-platform "account/profile not
 /// found" messages instead of any "not found".
 fn classify(error: &accshift_core::error::PlatformError, message: &str) -> (&'static str, u8) {
-    use accshift_core::platforms::descriptor::{never_started, write_refused};
+    use accshift_core::platforms::descriptor::{
+        never_started, switched_without_launcher, write_refused,
+    };
     let unknown_account = error.kind == PlatformErrorKind::AccountNotFound
         || message.contains("Invalid username") // Steam
         || message.contains("account not found") // Battle.net, Roblox
@@ -623,6 +625,8 @@ fn classify(error: &accshift_core::error::PlatformError, message: &str) -> (&'st
         || message.contains("Invalid Petit Planet account ID");
     if unknown_account {
         ("unknown_account", exit::UNKNOWN_ACCOUNT)
+    } else if switched_without_launcher(message).is_some() {
+        ("launcher_not_started", exit::GENERIC)
     } else if write_refused(message).is_some() {
         ("write_access_refused", exit::IO)
     } else if never_started(message).is_some() {

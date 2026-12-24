@@ -1,6 +1,7 @@
 //! Switching account, and the profile fetch after a switch.
 
 use super::*;
+use accshift_core::platforms::descriptor::switched_without_launcher;
 
 impl SwitchTicket {
     fn report(
@@ -30,6 +31,15 @@ impl SwitchTicket {
                 )),
             ),
             Err(error) if error.is_pin_locked() => (SwitchStatus::Locked, None),
+            Err(error) if switched_without_launcher(&error.message).is_some() => {
+                let why = switched_without_launcher(&error.message).unwrap_or_default();
+                let text = known_cause_toast(why, &self.platform_name)
+                    .unwrap_or_else(|| Text::with("toast.switchedNotStarted", target));
+                (
+                    SwitchStatus::NotStarted,
+                    Some(Toast::new(text, ToastKind::Info)),
+                )
+            }
             Err(error) if error.running_game().is_some() => {
                 let game = error.running_game().unwrap_or_default().to_string();
                 let text = Text::with("toast.switchSteamGame", [("game", game.as_str())]);
@@ -123,7 +133,7 @@ impl AccountLoader {
         self.switching_account_id = None;
         let account = &ticket.account;
         match outcome.report.status {
-            SwitchStatus::Switched => {
+            SwitchStatus::Switched | SwitchStatus::NotStarted => {
                 self.current_account_epoch += 1;
                 self.current_account = account.id.clone();
                 if let Some(sessions) = hooks.session_warning_states() {

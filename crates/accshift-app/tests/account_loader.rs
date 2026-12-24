@@ -345,6 +345,38 @@ fn switch_result_manual_login_clears_the_previous_active_account() {
 }
 
 #[test]
+fn switch_result_without_a_launcher_marks_the_new_account() {
+    for (why, key) in [
+        ("Could not launch Petit Planet", "toast.switchedNotStarted"),
+        (
+            "Could not locate Petit Planet executable",
+            "toast.addAccountClientMissing",
+        ),
+    ] {
+        let hooks = Hooks("petitplanet");
+        let mut loader = AccountLoader::new(Some("petitplanet".into()));
+        let load = loader.begin_load(&hooks, LoadOptions::default());
+        loader.finish_load(
+            &load,
+            snapshot(vec![alice(), bob()], "alice"),
+            &hooks,
+            None,
+            0.0,
+        );
+        let ticket = loader.begin_switch(&bob()).unwrap();
+        let error = format!("The account is switched, but its launcher did not start: {why}");
+        let outcome = loader.finish_switch(&ticket, Err(BackendError::new(error)), &hooks);
+        assert_eq!(outcome.report.status, SwitchStatus::NotStarted);
+        assert_eq!(loader.current_account(), "bob");
+        assert_eq!(
+            outcome.report.feedback.unwrap().text.key_str(),
+            Some(key),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn switch_result_refusal_does_not_report_a_load_error() {
     let hooks = Hooks("steam");
     let mut loader = AccountLoader::new(Some("steam".into()));

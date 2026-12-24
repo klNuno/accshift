@@ -459,6 +459,7 @@
   "toast.switchSteamAdmin": "Steam tourne en administrateur. Ferme Steam et réessaie de passer à {account}.",
   "toast.switchSteamGame": "{game} est en cours et Steam doit se fermer. Quitte le jeu, puis réessaie.",
   "toast.addSteamRunning": "Ferme Steam et réessaie d'ajouter le compte.",
+  "toast.switchedNotStarted": "{account} est actif sur {platform}, mais le lanceur n'a pas démarré. Ouvre-le toi-même.",
   "toast.switchTargetFailed": "Impossible de passer à {account} sur {platform}. Ouvre les logs pour voir la cause, puis réessaie.",
   "toast.lockBusy": "Accshift est encore en train de terminer une autre opération. Attends un instant, puis réessaie.",
   "toast.lockOtherInstance": "Un autre Accshift change déjà de compte. Attends qu'il ait fini ou ferme-le, puis réessaie.",
