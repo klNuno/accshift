@@ -920,9 +920,65 @@ pub(super) fn terminate_pid(pid: u32) -> bool {
     }
 }
 
+/// Whether Windows keeps `pid` out of our reach, as it does a program that
+/// runs as administrator while accshift does not: it may not be opened to be
+/// ended, and each of its windows refuses to be asked to close. False for one
+/// without a window: nothing was refused there yet.
+pub(super) fn out_of_reach(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HWND, LPARAM,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+
+    struct Asked {
+        pid: u32,
+        refused: bool,
+        delivered: bool,
+    }
+    unsafe extern "system" fn ask(window: HWND, asked: LPARAM) -> i32 {
+        // SAFETY: `asked` is the `Asked` below, which outlives EnumWindows and
+        // which nothing else touches meanwhile. Windows checks the handle.
+        unsafe {
+            let asked = &mut *(asked as *mut Asked);
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &mut owner);
+            if owner == asked.pid && IsWindowVisible(window) != 0 {
+                if PostMessageW(window, WM_CLOSE, 0, 0) != 0 {
+                    asked.delivered = true;
+                } else if GetLastError() == ERROR_ACCESS_DENIED {
+                    asked.refused = true;
+                }
+            }
+        }
+        1
+    }
+
+    let mut asked = Asked {
+        pid,
+        refused: false,
+        delivered: false,
+    };
+    // SAFETY: the handle is only closed, and the pointer is a local.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            CloseHandle(handle);
+            return false;
+        }
+        if GetLastError() != ERROR_ACCESS_DENIED {
+            return false;
+        }
+        EnumWindows(Some(ask), &raw mut asked as LPARAM);
+    }
+    asked.refused && !asked.delivered
+}
+
 #[cfg(test)]
 mod terminate_tests {
-    use super::terminate_pid;
+    use super::{out_of_reach, terminate_pid};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -952,6 +1008,15 @@ mod terminate_tests {
     fn terminate_pid_reports_a_process_it_cannot_open() {
         // Pid 0 is the idle process: OpenProcess always refuses it.
         assert!(!terminate_pid(0));
+    }
+
+    #[test]
+    fn a_process_without_a_refused_window_is_within_reach() {
+        // Our own process may be opened. The system's may not, and has no
+        // window to ask.
+        assert!(!out_of_reach(std::process::id()));
+        assert!(!out_of_reach(4));
+        assert!(!out_of_reach(0));
     }
 }
 
