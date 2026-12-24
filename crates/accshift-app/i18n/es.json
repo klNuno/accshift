@@ -521,6 +521,8 @@
   "riot.leagueGameActive": "Hay una partida de League of Legends en curso, así que no se cambió nada. Termina o sal de la partida y vuelve a intentarlo.",
   "riot.capturedSession": "Sesión capturada para {profile}",
   "riot.captureSignInFirst": "Abre el cliente de Riot e inicia sesión si hace falta para guardar {profile}. Marca «Mantener sesión iniciada».",
+  "riot.captureOtherAccount": "El cliente de Riot está en otra cuenta. Inicia sesión en {profile} y vuelve a capturar.",
+  "riot.captureAlreadySaved": "Otro perfil ya tiene esta cuenta de Riot. Usa ese perfil.",
   "riot.setupPendingLabel": "Cuenta de Riot",
   "riot.setupWaitingForClient": "Esperando al Riot Client...",
   "riot.setupWaitingForLogin": "Inicia sesión en la cuenta de Riot que quieres añadir.",
