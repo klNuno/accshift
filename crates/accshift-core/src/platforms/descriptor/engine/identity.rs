@@ -98,7 +98,8 @@ impl DescriptorService {
                 let hook = hooks::hook(name)?;
                 let mut ctx = runtime.hook_context(paths);
                 if let (Some(put), Some(key)) = (&runtime.last_switch, hook.late_session()) {
-                    if ctx.path(key).and_then(file_mark) == put.log_mark {
+                    let live = ctx.path(key).and_then(file_mark);
+                    if live.is_some() && live == put.log_mark {
                         // The session is still the one put in place, and the
                         // launcher has not said so yet.
                         return Some(bare_identity(self.normalise_id(&put.account_id)))

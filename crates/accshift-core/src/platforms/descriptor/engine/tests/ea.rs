@@ -370,6 +370,15 @@ fn an_app_open_for_long_is_closed_at_once() {
     assert!(asked.elapsed() < Duration::from_secs(10));
 }
 
+/// A session that could not be read when it was put in place, then is gone.
+#[test]
+fn a_switch_that_saw_no_session_names_nobody_later() {
+    let ea = machine("unseen").with_two_accounts();
+    config_bridge::set_last_switch(&*ea.ctx, "ea", ONE, now_unix_ms(), None, None).unwrap();
+    fs::remove_file(ea.at("cookie.ini")).unwrap();
+    assert_eq!(ea.current(), None);
+}
+
 /// It opens on the sign-in form, whatever the newest settings say.
 #[test]
 fn an_app_with_no_session_has_nobody_signed_in() {
