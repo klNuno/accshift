@@ -353,21 +353,28 @@ fn the_cli_links_the_vc_runtime_like_the_gui() {
     );
 }
 
-/// A script tells what the user has to allow from any other failure.
+/// A script tells what the user has to do from any other failure.
 #[test]
-fn a_folder_that_stays_read_only_exits_as_a_permission_error() {
+fn what_the_user_has_to_do_has_a_code_of_its_own() {
     use accshift_core::error::PlatformError;
-    for (message, code) in [
+    for (message, code, status) in [
+        (
+            "The account is switched, but its launcher did not start: Could not launch Petit Planet",
+            "launcher_not_started",
+            exit::GENERIC,
+        ),
         (
             "Petit Planet: Windows must allow accshift once to write in the folder where this game keeps its session. The account was not changed. Try again, and accept when Windows asks.",
             "write_access_refused",
+            exit::IO,
         ),
         (
             "Petit Planet: the folder of its session is not there yet. Nothing was changed. Start the game once, then try again.",
             "session_folder_missing",
+            exit::IO,
         ),
     ] {
         let error = PlatformError::new(PlatformErrorKind::Io, message);
-        assert_eq!(classify(&error, message), (code, exit::IO));
+        assert_eq!(classify(&error, message), (code, status));
     }
 }
