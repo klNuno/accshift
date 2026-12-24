@@ -829,8 +829,18 @@ impl Condition {
                 }
                 Ok(())
             }
-            Condition::PathNonEmpty { path, .. } => {
-                validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, true)
+            Condition::PathNonEmpty {
+                path, min_bytes, ..
+            } => {
+                validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, true)?;
+                if *min_bytes == Some(0) {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.minBytes"),
+                        "expected a size above zero, found 0: an empty file is no content",
+                    ));
+                }
+                Ok(())
             }
             Condition::PathFresh { path, window_ms } => {
                 validate_spec_in_file_roots(source, &format!("{field}.path"), path, roots, true)?;

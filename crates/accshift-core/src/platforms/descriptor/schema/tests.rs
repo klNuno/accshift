@@ -471,6 +471,24 @@ fn a_nested_condition_is_validated_like_any_other() {
 }
 
 #[test]
+fn a_least_size_of_nothing_is_refused() {
+    let with_least = |bytes: u64| {
+        with_windows(|v| {
+            v["os"]["windows"]["setup"] = serde_json::json!({
+                "trigger": [{
+                    "kind": "pathNonEmpty",
+                    "path": "${LOCALAPPDATA}/Demo/session.json",
+                    "minBytes": bytes
+                }]
+            });
+        })
+    };
+    assert!(with_least(8192).is_ok());
+    let error = with_least(0).unwrap_err();
+    assert_eq!(error.field, "os.windows.setup[0].minBytes");
+}
+
+#[test]
 fn forgetting_cannot_be_made_sticky_without_something_to_hold_back() {
     let err = with_windows(|v| {
         v["os"]["windows"]["identity"]["blocklistOnForget"] = serde_json::json!(true);

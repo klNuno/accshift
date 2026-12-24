@@ -886,6 +886,10 @@ pub enum Condition {
         path: PathSpec,
         #[serde(default)]
         recursive: bool,
+        /// The least a file must weigh to count, for a store that is never
+        /// empty and grows with the first sign-in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_bytes: Option<u64>,
     },
     /// A non-empty file written within the window. A stale mtime means the
     /// launcher never flushed the new session.

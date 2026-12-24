@@ -731,8 +731,12 @@ impl DescriptorService {
             Condition::AnyOf { conditions } => conditions
                 .iter()
                 .any(|nested| self.condition_holds(runtime, nested, input)),
-            Condition::PathNonEmpty { path, recursive } => match runtime.spec_path(path) {
-                Ok(resolved) => path_has_content(&resolved, *recursive),
+            Condition::PathNonEmpty {
+                path,
+                recursive,
+                min_bytes,
+            } => match runtime.spec_path(path) {
+                Ok(resolved) => path_holds(&resolved, *recursive, min_bytes.unwrap_or(1)),
                 Err(_) => false,
             },
             Condition::PathFresh { path, window_ms } => match runtime.spec_path(path) {

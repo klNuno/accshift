@@ -1300,6 +1300,25 @@ fn non_empty_check_walks_into_subdirectories_only_when_asked() {
     assert!(!path_has_content(&dir, false));
 }
 
+// A store that is never empty: only its size tells whether someone signed in.
+#[test]
+fn a_least_size_counts_the_file_and_not_the_folder() {
+    let root = scratch("least-size");
+    let store = root.join("store");
+    fs::create_dir_all(store.join("nested")).unwrap();
+    let file = store.join("nested/data");
+    // Two files that only reach the size together are not one that does.
+    fs::write(&file, [1; 4096]).unwrap();
+    fs::write(store.join("nested/data.crc"), [1; 4096]).unwrap();
+    assert!(!path_holds(&store, true, 8192));
+    assert!(!path_holds(&file, false, 8192));
+
+    fs::write(&file, [1; 8192]).unwrap();
+    assert!(path_holds(&store, true, 8192));
+    assert!(path_holds(&file, false, 8192));
+    assert!(!path_holds(&store, false, 8192));
+}
+
 #[test]
 fn a_directory_is_fresh_on_the_newest_file_below_it() {
     // A store of many files is rewritten file by file, so the directory's

@@ -369,7 +369,7 @@ captured. `captureWhen` takes the same conditions:
 | ------------------- | ------------------------------------------------------------------------------------------------- |
 | `newIdentity`       | The user signed in to an account that has nothing captured yet.                                   |
 | `identityPresent`   | The identity source gives an id.                                                                  |
-| `pathNonEmpty`      | `path` has content. `recursive` also looks in the folders below.                                  |
+| `pathNonEmpty`      | `path` has content. `recursive` also looks in the folders below. `minBytes` is the least a file must weigh to count. |
 | `pathFresh`         | `path` has content written in the last `windowMs`.                                                |
 | `jsonValue`         | The JSON file at `path` holds something at `key`, names joined by dots, `*` last: `a.tokens*`.    |
 | `credentialPresent` | The Credential Manager holds `target`, or cannot say.                                             |
