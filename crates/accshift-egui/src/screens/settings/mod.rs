@@ -235,8 +235,8 @@ enum Span {
     One,
     /// Two on a viewport wider than 980 px.
     TwoIfRoomy,
-    /// Two whenever the grid has them.
-    Two,
+    /// The whole row.
+    Row,
 }
 
 fn field_label_style(v: &Vars) -> TextStyle {

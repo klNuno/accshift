@@ -24,9 +24,9 @@ const RADIUS: f32 = 10.0;
 const PAD_Y: f32 = 12.0;
 const PAD_X: f32 = 5.0;
 /// The square behind the logo, and the logo in it.
-const BADGE: f32 = 40.0;
+const BADGE: f32 = 44.0;
 const BADGE_RADIUS: f32 = 10.0;
-const LOGO: f32 = 22.0;
+const LOGO: f32 = 26.0;
 const NAME_GAP: f32 = 8.0;
 const NAME_H: f32 = 18.0;
 /// The logo on a light accent, where white would not read.
@@ -193,7 +193,7 @@ fn tile_button(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, tile: &Tile) -> bool {
         // A descriptor has no logo: its first two letters, as in the title bar.
         None => {
             let short: String = tile.name.chars().take(2).collect();
-            let style = TextStyle::new(15.0, 600)
+            let style = TextStyle::new(16.0, 600)
                 .line_height(LineHeight::Px(LOGO))
                 .align(TextAlign::Center)
                 .color(logo.to_color32());

@@ -252,7 +252,7 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
         CardItem::Platforms(Item::Tiles(tiles))
     };
     let mut cards = vec![CardSpec {
-        span: Span::Two,
+        span: Span::Row,
         items: vec![
             CardItem::Platforms(Item::SearchRow(t("settings.platforms"))),
             list,
@@ -395,7 +395,7 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
         items.push(CardItem::Stack(LIST_GAP, problems));
     }
     cards.push(CardSpec {
-        span: Span::TwoIfRoomy,
+        span: Span::One,
         items,
     });
     cards

@@ -111,7 +111,7 @@ fn place(cards: &[CardSpec], cols: usize, roomy: bool) -> Vec<(usize, usize, usi
     let (mut col, mut row) = (0, 0);
     for spec in cards {
         let span = match spec.span {
-            Span::Two => cols.min(2),
+            Span::Row => cols,
             Span::TwoIfRoomy if roomy => cols.min(2),
             _ => 1,
         };
