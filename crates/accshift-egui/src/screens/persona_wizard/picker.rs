@@ -5,7 +5,7 @@ use crate::app::persona_wizard::PersonaWizard;
 use crate::icons;
 use crate::screens::personas::PersonasInput;
 use crate::ui::anim;
-use crate::ui::components::{icon, platform_icons};
+use crate::ui::components::platform_icons::{self, Logo};
 use crate::ui::paint::{Border, BoxShadow, BoxStyle, Corners};
 use crate::ui::snap;
 use crate::ui::text::{self, LineHeight, TextStyle};
@@ -51,16 +51,17 @@ pub(super) fn picker(
     } else {
         UNASSIGN
     };
-    let svg = platform_icons::platform(platform_id).unwrap_or(platform_icons::PERSONAS);
-    icon::paint(
+    let logo =
+        platform_icons::platform(platform_id).unwrap_or(Logo::Mark(platform_icons::PERSONAS));
+    logo.paint(
         ui.painter(),
-        svg,
         Rect::from_min_size(
             top + vec2(0.0, snap::centre(head_h, 16.0, ppp)),
             Vec2::splat(16.0),
         ),
         accent,
         1.0,
+        Vec2::ZERO,
     );
     let title = translate_with(
         input.locale,
@@ -194,9 +195,8 @@ pub(super) fn picker(
                 .map(str::to_owned);
             let shown = url.is_some_and(|url| paint_avatar(ui, avatar, &url, 8.0, input));
             if !shown {
-                icon::paint(
+                logo.paint(
                     ui.painter(),
-                    svg,
                     Rect::from_min_size(
                         avatar.min
                             + vec2(
@@ -207,6 +207,7 @@ pub(super) fn picker(
                     ),
                     accent.mix(0.75, v.fg_muted),
                     1.0,
+                    Vec2::ZERO,
                 );
             }
             let names_h = if has_sub(account) {

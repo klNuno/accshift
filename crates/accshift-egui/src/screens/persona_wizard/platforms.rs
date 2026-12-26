@@ -4,7 +4,7 @@
 use crate::app::persona_wizard::PersonaWizard;
 use crate::screens::personas::PersonasInput;
 use crate::ui::anim;
-use crate::ui::components::{icon, platform_icons};
+use crate::ui::components::platform_icons::{self, Logo};
 use crate::ui::paint::{Border, BoxStyle, Corners};
 use crate::ui::snap;
 use crate::ui::text::{self, LineHeight, TextStyle};
@@ -95,13 +95,14 @@ pub(super) fn platform_grid(
         .paint(ui.painter(), rect);
         let inner = layout.min + vec2(bw + PLATFORM_PAD, bw + PLATFORM_PAD);
         let content_w = layout.width() - 2.0 * (bw + PLATFORM_PAD);
-        let svg = platform_icons::platform(&platform.id).unwrap_or(platform_icons::PERSONAS);
-        icon::paint(
+        let logo =
+            platform_icons::platform(&platform.id).unwrap_or(Logo::Mark(platform_icons::PERSONAS));
+        logo.paint(
             ui.painter(),
-            svg,
             Rect::from_min_size(inner, Vec2::splat(PLATFORM_ICON)),
             if assigned { accent } else { fg },
-            1.0,
+            if assigned { 1.0 } else { 0.0 },
+            Vec2::ZERO,
         );
         let name_top = inner.y + PLATFORM_ICON + PLATFORM_GAP;
         text::paint(

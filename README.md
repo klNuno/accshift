@@ -155,4 +155,5 @@ server/             # the telemetry worker
 
 [MIT](LICENSE). Not affiliated with Valve, Blizzard, Riot Games, Epic Games,
 Ubisoft, Roblox Corporation, CD PROJEKT, Jagex, Discord, Electronic Arts,
-Rockstar Games, Anthropic, Google or HoYoverse. Use at your own risk.
+Rockstar Games, Anthropic, OpenAI, Google or HoYoverse. The platform logos and
+game icons belong to their owners. Use at your own risk.
