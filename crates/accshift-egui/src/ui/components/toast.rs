@@ -142,10 +142,14 @@ struct Geometry {
 
 /// `.toast-text`: one line with an ellipsis, or `white-space: normal`.
 fn message_style(v: &Vars, wraps: bool) -> TextStyle {
-    TextStyle::new(MESSAGE_SIZE, 400)
+    let style = TextStyle::new(MESSAGE_SIZE, 400)
         .line_height(LineHeight::Number(v.line_height))
-        .color(v.fg.to_color32())
-        .nowrap(!wraps)
+        .color(v.fg.to_color32());
+    if wraps {
+        style
+    } else {
+        style.nowrap(true)
+    }
 }
 
 /// A `<button>`: the UA `font:` resets the line height to `normal`.
