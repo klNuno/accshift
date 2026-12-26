@@ -367,7 +367,7 @@
   "platform.setupConnected": "Подключено",
   "platform.setupReady": "Аккаунт {platform} добавлен",
   "platform.setupReadyWithProfile": "Добавлен {profile}",
-  "platform.setupAlreadyListed": "{profile} уже есть в списке. Чтобы добавить другой аккаунт, начните заново и выберите именно его: иногда браузер сам берёт последний.",
+  "platform.setupAlreadyListed": "{profile} уже есть в списке. Чтобы добавить другой аккаунт, начните заново и выберите его при входе.",
   "platform.setupFailed": "Не удалось настроить {platform}",
   "platform.setupFailedMessage": "Accshift не смог завершить добавление этого аккаунта {platform}.",
   "platform.renameNewAccount": "Назовите этот аккаунт",

@@ -9,10 +9,11 @@
 //! `.toast`: `--bg-overlay` under `--card-bg-image`, `--radius-md`, the
 //! theme border, `--elevation-medium`, `margin-top: 8px`, at most
 //! `min(380px, 100vw - 32px)` wide. `.toast-body`: a row centred on its
-//! cross axis (top aligned for errors), `gap: 8px`, `padding: 9px 12px`: a
-//! 14 px status icon in `--fg-subtle`, `--success` or `--danger`, the message
-//! (12 px on the body's line height, one line with an ellipsis, wrapping for
-//! errors), the optional action buttons and the 18 px dismiss button. Buttons
+//! cross axis (top aligned when the message wraps), `gap: 8px`,
+//! `padding: 9px 12px`: a 14 px status icon in `--fg-subtle`, `--success` or
+//! `--danger`, the message (12 px on the body's line height, one line with an
+//! ellipsis, wrapping for errors and for what stays until it is closed, which
+//! is there to be read), the optional action buttons and the 18 px dismiss button. Buttons
 //! that would leave the message less than half the toast go under it.
 //!
 //! The countdown lives in [`ToastQueue`]; this reports hovers, dismissals and
@@ -45,9 +46,9 @@ const MARGIN_TOP: f32 = 8.0;
 const GAP: f32 = 8.0;
 const PAD_X: f32 = 12.0;
 const PAD_Y: f32 = 9.0;
-/// The status icon, and its `margin-top: 2px` on an error.
+/// The status icon, and its `margin-top: 2px` beside a message that wraps.
 const ICON: f32 = 14.0;
-const ERROR_ICON_TOP: f32 = 2.0;
+const WRAPPED_ICON_TOP: f32 = 2.0;
 /// `.toast-close`: 18 px, its cross 10 px.
 const CLOSE: f32 = 18.0;
 const CLOSE_ICON: f32 = 10.0;
@@ -93,6 +94,8 @@ struct Item {
     id: u64,
     message: String,
     kind: ToastType,
+    /// Up until the user closes it.
+    stays: bool,
     /// The buttons' labels and what each sends.
     buttons: Vec<(String, ToastEvent)>,
     mounted: f64,
@@ -129,22 +132,20 @@ fn progress(now: f64, start: f64, duration: f64, motion: Motion) -> f64 {
 struct Geometry {
     size: egui::Vec2,
     border: f32,
+    /// The message goes on as many lines as it takes.
+    wraps: bool,
     icon: Rect,
     message: Rect,
     buttons: Vec<Rect>,
     close: Rect,
 }
 
-/// `.toast-text`: one line with an ellipsis, `white-space: normal` on errors.
-fn message_style(v: &Vars, kind: ToastType) -> TextStyle {
-    let style = TextStyle::new(MESSAGE_SIZE, 400)
+/// `.toast-text`: one line with an ellipsis, or `white-space: normal`.
+fn message_style(v: &Vars, wraps: bool) -> TextStyle {
+    TextStyle::new(MESSAGE_SIZE, 400)
         .line_height(LineHeight::Number(v.line_height))
-        .color(v.fg.to_color32());
-    if kind == ToastType::Error {
-        style
-    } else {
-        style.nowrap(true)
-    }
+        .color(v.fg.to_color32())
+        .nowrap(!wraps)
 }
 
 /// A `<button>`: the UA `font:` resets the line height to `normal`.
@@ -158,8 +159,7 @@ fn action_style(v: &Vars) -> TextStyle {
 fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry {
     let ppp = ctx.pixels_per_point();
     let border = snap::border_width(v.border_px(), ppp);
-    let error = item.kind == ToastType::Error;
-    let style = message_style(v, item.kind);
+    let style = message_style(v, true);
     let line = style
         .line_box(ctx)
         .map_or(MESSAGE_SIZE * v.line_height, |l| l.height);
@@ -196,7 +196,8 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
         (sides + fixed + text_w).min(max_w)
     };
     let message_w = (width - sides - fixed).max(0.0);
-    let message_h = if error {
+    let wraps = item.kind == ToastType::Error || item.stays && text_w > message_w;
+    let message_h = if wraps {
         text::layout(
             ctx,
             &item.message,
@@ -209,7 +210,7 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     };
     let button_h = buttons.iter().map(|b| b.y).fold(0.0, f32::max);
     let content_h = [
-        ICON + if error { ERROR_ICON_TOP } else { 0.0 },
+        ICON + if wraps { WRAPPED_ICON_TOP } else { 0.0 },
         message_h,
         if under { 0.0 } else { button_h },
         CLOSE,
@@ -218,14 +219,14 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     .fold(0.0, f32::max);
     let top = border + PAD_Y;
     let place = |h: f32, extra: f32| {
-        if error {
+        if wraps {
             top + extra
         } else {
             top + snap::centre(content_h, h, ppp)
         }
     };
     let mut x = border + PAD_X;
-    let icon = Rect::from_min_size(pos2(x, place(ICON, ERROR_ICON_TOP)), vec2(ICON, ICON));
+    let icon = Rect::from_min_size(pos2(x, place(ICON, WRAPPED_ICON_TOP)), vec2(ICON, ICON));
     x += ICON + GAP;
     let message = Rect::from_min_size(pos2(x, place(message_h, 0.0)), vec2(message_w, message_h));
     x += message_w + GAP;
@@ -256,6 +257,7 @@ fn geometry(ctx: &egui::Context, v: &Vars, item: &Item, max_w: f32) -> Geometry 
     Geometry {
         size: vec2(width, bottom + PAD_Y + border),
         border,
+        wraps,
         icon,
         message,
         buttons,
@@ -292,6 +294,7 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
             Some(item) => {
                 item.message = message;
                 item.kind = entry.kind;
+                item.stays = entry.duration_ms.is_none();
                 item.buttons = buttons;
             }
             None => {
@@ -300,6 +303,7 @@ pub fn toast_stack(ui: &mut Ui, viewport: Rect, props: &ToastProps) -> Vec<Toast
                     id: entry.id,
                     message,
                     kind: entry.kind,
+                    stays: entry.duration_ms.is_none(),
                     buttons,
                     mounted: now,
                     leaving: None,
@@ -467,7 +471,7 @@ fn paint_toast(
         &text_painter,
         at(g.message),
         &item.message,
-        &message_style(v, item.kind),
+        &message_style(v, g.wraps),
     );
 
     for (index, ((label, event), r)) in item.buttons.iter().zip(&g.buttons).enumerate() {
@@ -574,6 +578,7 @@ mod tests {
                 )
                 .resolve(locale),
                 kind: ToastType::Error,
+                stays: true,
                 buttons: ["common.retry", "toast.openLogs"]
                     .map(|key| (translate(locale, key), ToastEvent::OpenLogs))
                     .to_vec(),
@@ -612,6 +617,56 @@ mod tests {
             }
         }
         assert!(cramped.is_empty(), "CRAMPED_TOAST: {cramped:?}");
+    }
+
+    // Regression: a notice that waits for the user ended on an ellipsis, with
+    // what to do next cut off.
+    #[test]
+    fn a_notice_that_stays_is_read_whole() {
+        let vars = Vars::new(&accshift_theme::ResolvedTheme::new(
+            &accshift_theme::theme_application(
+                &accshift_theme::ThemeRegistry::new().theme(Some("glass-dark")),
+                100.0,
+                true,
+            ),
+        ));
+        for (stays, name) in [(true, "ada@example.com"), (true, "a"), (false, "a")] {
+            for locale in LOCALES {
+                let ctx = egui::Context::default();
+                text::install(&ctx, locale == Locale::Zh);
+                let key = "platform.setupAlreadyListed";
+                let message = accshift_app::text::Text::with(key, [("profile", name)]);
+                let item = Item {
+                    id: 1,
+                    message: message.resolve(locale),
+                    kind: ToastType::Info,
+                    stays,
+                    buttons: Vec::new(),
+                    mounted: 0.0,
+                    leaving: None,
+                    fixed: None,
+                    placed: None,
+                    flip: None,
+                    hovered: false,
+                };
+                let mut measured = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+                    let g = geometry(&ctx, &vars, &item, MAX_W);
+                    let whole = text::layout(
+                        &ctx,
+                        &item.message,
+                        &message_style(&vars, true),
+                        Rect::from_min_size(pos2(0.0, 0.0), vec2(g.message.width(), 0.0)),
+                    );
+                    measured = Some((g, whole.unwrap().height));
+                });
+                out.textures_delta.clear();
+                let (g, whole) = measured.unwrap();
+                assert_eq!(g.wraps, stays, "{locale:?}");
+                assert_eq!(g.message.height() >= whole, stays, "{locale:?}");
+                assert!(g.size.y > g.message.height(), "{locale:?}");
+            }
+        }
     }
 
     #[test]
