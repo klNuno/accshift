@@ -450,6 +450,16 @@ fn the_account_that_is_signed_in_is_kept_when_it_is_picked() {
             sign_in(&live, kind, "1111");
             assert_eq!(copies(&service, &ctx), [("1111".into(), false)]);
 
+            // The plan says the same, and what comes back is what it takes.
+            let plan = service.plan_switch(&ctx, "1111").unwrap();
+            let failing = |warning: &String| warning.contains("No snapshot");
+            assert!(!plan.warnings.iter().any(failing), "{:?}", plan.warnings);
+            let session = live.join("session.json").display().to_string();
+            let back = plan.steps.iter().find(|step| {
+                step.action == PlanAction::Restore && Path::new(&step.target) == Path::new(&session)
+            });
+            assert_eq!(back.unwrap().note, "from the capture above");
+
             service.switch(&ctx, "1111").unwrap();
             assert_eq!(copies(&service, &ctx), [("1111".into(), true)]);
             assert_eq!(launches(&service), 1);
@@ -480,6 +490,8 @@ fn an_account_with_no_copy_is_refused_unless_its_session_is_there() {
         let refused = |id: &str| {
             let error = service.switch(&ctx, id).unwrap_err();
             assert!(error.starts_with("No auth snapshot found for account"));
+            let plan = service.plan_switch(&ctx, id).unwrap();
+            assert!(plan.warnings[0].ends_with("the switch would fail here."));
             assert_eq!(launches(&service), 0);
         };
         sign_in(&live, kind, "1111");
