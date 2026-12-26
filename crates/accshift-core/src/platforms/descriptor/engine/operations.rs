@@ -127,14 +127,16 @@ impl DescriptorService {
     }
 
     /// Whether the live session is the one of this account, and says so itself:
-    /// a capture of it can then go under that account.
+    /// a capture of it can then go under that account. A log may be behind.
     pub(super) fn is_signed_in(
         &self,
         app: &dyn AppContext,
         runtime: &Runtime<'_>,
         account_id: &str,
     ) -> bool {
-        runtime.profile.identity.current == CurrentSource::Identity
+        let identity = &runtime.profile.identity;
+        identity.current == CurrentSource::Identity
+            && session_names_itself(&identity.source)
             && self.capture_worth_running(runtime)
             && self.current_account_id(app).as_deref() == Some(account_id)
             && !self
@@ -541,9 +543,9 @@ impl DescriptorService {
         Ok(true)
     }
 
-    /// Names a freshly captured account after whatever the platform calls it,
-    /// so the list never opens on a raw id. Returns the name to report. An
-    /// account listed before its capture keeps the name it has.
+    /// Names a freshly captured account, still signed in, after whatever the
+    /// platform calls it, so the list never opens on a raw id. Returns the name
+    /// to report. An account listed before its capture keeps the name it has.
     pub(super) fn seed_label(
         &self,
         app: &dyn AppContext,
@@ -560,7 +562,7 @@ impl DescriptorService {
         }
         let name = found.display_name.clone().or_else(|| {
             let snapshots = crate::storage::platform_snapshots_dir(app, &self.descriptor.id).ok();
-            self.launcher_name(runtime, snapshots.as_deref(), &found.id, false)
+            self.launcher_name(runtime, snapshots.as_deref(), &found.id, true)
         });
         match name {
             Some(name) => {

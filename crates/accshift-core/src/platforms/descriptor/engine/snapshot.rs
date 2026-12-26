@@ -48,6 +48,18 @@ impl DescriptorService {
         account_id: &str,
         replaces_previous: bool,
     ) -> Result<(), String> {
+        self.renaming(app, runtime, account_id, || {
+            self.replace_capture(app, runtime, account_id, replaces_previous)
+        })
+    }
+
+    fn replace_capture(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+        replaces_previous: bool,
+    ) -> Result<(), String> {
         runtime.check_json_files()?;
         let cache_dir = self.snapshot_root(app, account_id)?;
         snapshot_crypto::replace_dir_with(&cache_dir, |staged| {
@@ -223,7 +235,9 @@ impl DescriptorService {
         } else {
             Live::Untouched
         };
-        self.run_restore(app, runtime, account_id, live, Some(&cache_dir))
+        self.renaming(app, runtime, account_id, || {
+            self.run_restore(app, runtime, account_id, live, Some(&cache_dir))
+        })
     }
 
     /// Puts `live` in place of the live session, and swaps the two captures of

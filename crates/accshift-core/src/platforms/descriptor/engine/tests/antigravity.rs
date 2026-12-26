@@ -354,7 +354,7 @@ fn accounts_added_before_the_terms_were_kept_still_come_back() {
     pc.accept_terms("boris");
     pc.switch(&anna);
     pc.assert_signed_in("anna", &[UNIFIED]);
-    assert_eq!(pc.accepted_by(), "boris@example.com", "the app will ask");
+    assert_eq!(pc.accepted_by(), Value::Null, "the app will ask");
     pc.accept_terms("anna");
     for (id, who) in [(&boris, "boris"), (&anna, "anna")] {
         pc.switch(id);
@@ -393,4 +393,30 @@ fn an_account_goes_by_the_address_beside_its_token() {
     config_bridge::set_label(&*pc.ctx, "antigravity", &anna.account_id, "Work").unwrap();
     pc.switch(&anna.account_id);
     assert_eq!(pc.labels()[0].1, "Work");
+    // The row of Boris holds the session of Carl since that switch.
+    assert_eq!(pc.labels()[1].1, "carl@example.com");
+}
+
+/// Regression: a name read in a session that left said who a row was, and
+/// picking it opened somebody else.
+#[test]
+fn an_address_follows_the_session_its_row_holds() {
+    let pc = machine("address-follows");
+    pc.sign_in_with_address("anna");
+    let anna = pc.begin().account_id;
+    let setup = pc.begin();
+    pc.sign_in_with_address("boris");
+    let boris = pc.poll(&setup).account_id;
+    // Carl signs in within the app, on the row of Boris.
+    pc.sign_in_with_address("carl");
+    pc.switch(&anna);
+    let labels = |of_boris: &str| {
+        [
+            (anna.clone(), "anna@example.com".to_string()),
+            (boris.clone(), of_boris.to_string()),
+        ]
+    };
+    assert_eq!(pc.labels(), labels("carl@example.com"));
+    pc.service.restore_previous(&*pc.ctx, &boris).unwrap();
+    assert_eq!(pc.labels(), labels("boris@example.com"));
 }

@@ -485,7 +485,8 @@ impl IdentitySource {
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum NameSource {
     /// One value of a JSON file captured with the session.

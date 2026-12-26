@@ -205,9 +205,11 @@ user name or an email address. The first one that answers wins:
 ]
 ```
 
-It is read in the account's own capture, or in the live session for the account that
-is signed in. It is only shown: a name the user typed always wins, two accounts may
-have the same one, and no account is ever told from another by it.
+`jsonFile` and `credential` are read in the account's own capture, or in the live
+session for the account that is signed in. A hook is only asked about that one: the
+name it gives is stored with the capture. A name is only shown: one the user typed
+always wins, two accounts may have the same one, and no account is ever told from
+another by it.
 
 `current` is `identity` (read live every time) or `config` (remembered by us,
 for launchers that keep no readable marker). `discovery` widens the account list
@@ -283,7 +285,8 @@ nothing counts as missing. The flags that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
   markers holds something. An empty file or folder does not count. With `current` set
-  to `identity`, the account that is signed in needs no capture: the switch takes it.
+  to `identity` and an id read in the session itself, the account that is signed in
+  needs no capture: the switch takes it.
 - `clearOnSetup`: deleted when a setup flow clears the live session. When one of
   the items cannot be, the others are put back and nothing is added.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
@@ -434,9 +437,10 @@ opens again and the wait starts over.
 instead of wiping it and asking the user to sign in again. With `synthetic`, an add
 does it without being asked.
 
-An add ends when the user signs in to an account that is already listed, too, once
-nobody was signed in: a browser often picks the last account by itself. The session is
-captured again under that account, and the user is told that nothing was added.
+When the id is read in the session itself and `clearOnSetup` deletes it, an add also
+ends on an account that is already listed: a browser often signs in to the last one by
+itself. The session is captured again under that account, and the user is told that
+nothing was added.
 
 ### `successor`: a launcher that was replaced
 

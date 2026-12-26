@@ -693,8 +693,9 @@ fn an_address_takes_the_place_of_an_id_and_never_of_a_name() {
         config_bridge::set_label(&*claude.ctx, "claude", ONE, &ONE.to_uppercase()).unwrap();
         config_bridge::set_label(&*claude.ctx, "claude", TWO, "Work").unwrap();
         claude.tell(&[(ONE, "one@example.com"), (TWO, "two@example.com")]);
-        assert_eq!(claude.label(ONE), "one@example.com");
         assert_eq!(claude.label(TWO), "Work");
+        claude.switch(ONE).unwrap();
+        assert_eq!(claude.label(ONE), "one@example.com");
 
         for id in [ONE, TWO, ONE] {
             claude.switch(id).unwrap();

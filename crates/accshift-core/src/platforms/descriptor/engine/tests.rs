@@ -901,6 +901,24 @@ fn a_log_older_than_the_last_switch_does_not_name_the_current_account() {
     assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_ONE));
 }
 
+/// A log may name the account that left: its word is not enough to file the
+/// session that is there under it.
+#[test]
+fn an_account_named_by_a_log_is_not_kept_when_it_is_picked() {
+    let _config = config_guard();
+    let root = scratch("log-pick");
+    let live = root.join("live");
+    let ctx = TempCtx { root: root.clone() };
+    let service = log_service(&live);
+    write_log(&live, UUID_ONE, Duration::ZERO);
+    fs::write(live.join("user.dat"), b"session of somebody").unwrap();
+    assert_eq!(service.current_account_id(&ctx).as_deref(), Some(UUID_ONE));
+
+    let error = service.switch(&ctx, UUID_ONE).unwrap_err();
+    assert!(error.starts_with("No auth snapshot found for account"));
+    assert!(!service.snapshot_has_content(&ctx, UUID_ONE));
+}
+
 fn append_log(live: &Path, line: &str) {
     let log = live.join("logs").join("launcher_log.txt");
     let mut content = fs::read_to_string(&log).unwrap();

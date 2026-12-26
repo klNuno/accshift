@@ -331,6 +331,11 @@ fn a_name_is_read_only_where_the_session_is() {
         let error = read(id, &name).unwrap_err();
         assert_eq!(error.field, format!("os.windows.identity.name[0].{field}"));
     }
+    // A slip in `claim` would show the token itself.
+    let slip =
+        serde_json::json!({ "kind": "jsonFile", "path": session, "key": "a", "claims": "email" });
+    let error = read("demo", &slip).unwrap_err();
+    assert!(error.to_string().contains("claims"), "{error}");
 }
 
 #[test]

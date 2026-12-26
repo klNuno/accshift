@@ -480,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_names_nobody() {
+    fn a_damaged_file_never_gives_the_address_of_another() {
         let whole = [
             ("000003.log", log(BOTH)),
             (
@@ -497,8 +497,9 @@ mod tests {
                         "000003.log" => log_values(bytes),
                         _ => table_values(bytes),
                     };
+                    let other = "bob@example.com";
                     for value in values {
-                        address_of(&value, ADA);
+                        assert_ne!(address_of(&value, ADA).as_deref(), Some(other));
                     }
                 }
             }

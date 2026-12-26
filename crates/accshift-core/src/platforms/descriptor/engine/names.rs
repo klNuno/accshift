@@ -17,7 +17,8 @@ impl DescriptorService {
     }
 
     /// What the launcher calls an account: read in its capture, or in the live
-    /// session when `live` says it is the one signed in.
+    /// session when `live` says it is the one signed in. A hook reads what the
+    /// launcher shows now, so it is only asked about that one.
     pub(super) fn launcher_name(
         &self,
         runtime: &Runtime<'_>,
@@ -52,6 +53,9 @@ impl DescriptorService {
                     (held.blob.to_vec(), key, "")
                 }
                 NameSource::NativeHook { name, paths } => {
+                    if !live {
+                        return None;
+                    }
                     let ctx = runtime.hook_context(paths);
                     let name = hooks::name_hook(name)?.account_name(&ctx, account_id)?;
                     return shown_name(&name);
@@ -64,6 +68,34 @@ impl DescriptorService {
             }
             shown_name(token_claims(text)?.get(claim)?.as_str()?)
         })
+    }
+
+    /// Runs `change`, which puts another capture in place of the account's. A
+    /// label that is the name in the one that leaves follows: with no id in the
+    /// session, the new one may be of somebody else.
+    pub(super) fn renaming(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+        change: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let captured = || {
+            let snapshots = crate::storage::platform_snapshots_dir(app, &self.descriptor.id).ok();
+            self.launcher_name(runtime, snapshots.as_deref(), account_id, false)
+        };
+        let before = captured();
+        change()?;
+        let shown = config_bridge::accounts(app, &self.descriptor.id)
+            .into_iter()
+            .find(|account| self.normalise_id(&account.account_id) == account_id)
+            .map(|account| account.label);
+        if before.is_some() && shown == before {
+            if let Some(now) = captured().filter(|now| before.as_ref() != Some(now)) {
+                let _ = config_bridge::set_label(app, &self.descriptor.id, account_id, &now);
+            }
+        }
+        Ok(())
     }
 }
 
