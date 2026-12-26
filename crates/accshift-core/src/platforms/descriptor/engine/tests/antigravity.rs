@@ -36,8 +36,9 @@ fn harmless(mut antigravity: Descriptor) -> Descriptor {
 }
 
 fn on(root: &Path, antigravity: Descriptor, origin: DescriptorOrigin) -> DescriptorService {
-    let local = root.join("local").display().to_string();
-    DescriptorService::new(antigravity, origin).with_environment([("LOCALAPPDATA", local)])
+    let at = |name: &str| root.join(name).display().to_string();
+    DescriptorService::new(antigravity, origin)
+        .with_environment([("LOCALAPPDATA", at("local")), ("APPDATA", at("roaming"))])
 }
 
 fn machine(tag: &str) -> Machine {
@@ -285,4 +286,111 @@ fn accounts_of_a_user_descriptor_with_this_id_stay() {
     pc.assert_signed_in("anna", &BOTH);
     pc.switch(&boris);
     pc.assert_signed_in("boris", &BOTH);
+}
+
+impl Machine {
+    /// Signs `who` in as the app writes it, the address beside the token.
+    fn sign_in_with_address(&self, who: &str) {
+        self.sign_in(who, &[]);
+        let session = serde_json::json!({
+            "token": format!("token of {who}"),
+            "id_token_email": format!("{who}@example.com"),
+        });
+        self.write(UNIFIED, &session.to_string());
+    }
+
+    fn storage(&self) -> Value {
+        let path = self.root.join("roaming/Antigravity/app_storage.json");
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    /// `who` clicked Continue in the app's own window about its terms.
+    fn accept_terms(&self, who: &str) {
+        let folder = self.root.join("roaming/Antigravity");
+        fs::create_dir_all(&folder).unwrap();
+        let storage = serde_json::json!({
+            "theme": "dark",
+            "agy.onboarding.lastLoginUsername": format!("{who}@example.com"),
+            "agy.onboarding.lastLoginIsGcpTos": "false",
+        });
+        fs::write(folder.join("app_storage.json"), storage.to_string()).unwrap();
+    }
+
+    fn accepted_by(&self) -> Value {
+        assert_eq!(self.storage()["theme"], "dark");
+        self.storage()["agy.onboarding.lastLoginUsername"].clone()
+    }
+
+    fn labels(&self) -> Vec<(String, String)> {
+        let accounts = self.service.read_accounts(&*self.ctx).unwrap().into_iter();
+        accounts.map(|a| (a.account_id, a.label)).collect()
+    }
+}
+
+// Regression: the app asks to accept its terms again when the account it opens
+// on is not the one that accepted them last.
+#[test]
+fn the_terms_an_account_accepted_come_back_with_it() {
+    let pc = machine("terms");
+    pc.sign_in("anna", &[UNIFIED]);
+    pc.accept_terms("anna");
+    let anna = pc.begin().account_id;
+    let setup = pc.begin();
+    pc.sign_in("boris", &[UNIFIED]);
+    let boris = pc.poll(&setup).account_id;
+    pc.accept_terms("boris");
+    for (id, who) in [(&anna, "anna"), (&boris, "boris"), (&anna, "anna")] {
+        pc.switch(id);
+        assert_eq!(pc.accepted_by(), format!("{who}@example.com"));
+        assert_eq!(pc.storage()["agy.onboarding.lastLoginIsGcpTos"], "false");
+    }
+}
+
+/// What a copy of an earlier version lacks is never made up: the app asks once.
+#[test]
+fn accounts_added_before_the_terms_were_kept_still_come_back() {
+    let pc = machine("terms-before");
+    let [anna, boris] = pc.with_two_accounts(&[UNIFIED]);
+    pc.accept_terms("boris");
+    pc.switch(&anna);
+    pc.assert_signed_in("anna", &[UNIFIED]);
+    assert_eq!(pc.accepted_by(), "boris@example.com", "the app will ask");
+    pc.accept_terms("anna");
+    for (id, who) in [(&boris, "boris"), (&anna, "anna")] {
+        pc.switch(id);
+        assert_eq!(pc.accepted_by(), format!("{who}@example.com"));
+    }
+    // An acceptance is no session: nobody is listed for it.
+    pc.sign_in("nobody", &[]);
+    let setup = pc.begin();
+    assert_eq!(setup.state, "waiting_for_client");
+    assert_eq!(pc.listed().len(), 2);
+}
+
+#[test]
+fn an_account_goes_by_the_address_beside_its_token() {
+    let pc = machine("address");
+    pc.sign_in_with_address("anna");
+    let anna = pc.begin();
+    assert_eq!(anna.account_display_name, "anna@example.com");
+    let setup = pc.begin();
+    pc.sign_in_with_address("boris");
+    let boris = pc.poll(&setup);
+    assert_eq!(boris.account_display_name, "boris@example.com");
+    let expected = [
+        (anna.account_id.clone(), "anna@example.com".to_string()),
+        (boris.account_id.clone(), "boris@example.com".to_string()),
+    ];
+    assert_eq!(pc.labels(), expected);
+
+    // Nameless since an earlier version: each one gets its own address, whoever
+    // signed in to the app since.
+    for id in [&anna.account_id, &boris.account_id] {
+        config_bridge::set_label(&*pc.ctx, "antigravity", id, "").unwrap();
+    }
+    pc.sign_in_with_address("carl");
+    assert_eq!(pc.labels(), expected);
+    config_bridge::set_label(&*pc.ctx, "antigravity", &anna.account_id, "Work").unwrap();
+    pc.switch(&anna.account_id);
+    assert_eq!(pc.labels()[0].1, "Work");
 }

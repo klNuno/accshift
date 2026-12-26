@@ -26,9 +26,11 @@ impl DescriptorService {
         );
 
         if self.require_snapshot(app, &runtime, &account_id).is_err() {
-            plan.warn(format!(
-                "No snapshot stored for account {account_id}: the switch would fail here."
-            ));
+            plan.warn(if self.is_signed_in(app, &runtime, &account_id) {
+                format!("No snapshot stored for account {account_id}: it is signed in, so the switch would store its session first.")
+            } else {
+                format!("No snapshot stored for account {account_id}: the switch would fail here.")
+            });
         }
 
         if let Err(error) = runtime.check_json_files() {

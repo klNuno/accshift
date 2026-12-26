@@ -42,7 +42,7 @@ use super::plan::{DryRunPlan, PlanAction, PlanStep, PlanTargetKind};
 use super::reg;
 use super::schema::{
     Condition, CurrentSource, Descriptor, Discovery, EntryKind, Executable, ExecutableCandidate,
-    IdentitySource, OsProfile, PathSpec, PathTemplate, RegistryItem, INSTALL_DIR,
+    IdentitySource, NameSource, OsProfile, PathSpec, PathTemplate, RegistryItem, INSTALL_DIR,
 };
 
 mod access;
@@ -53,6 +53,7 @@ mod fs_probe;
 mod identity;
 mod journal;
 mod members;
+mod names;
 mod operations;
 mod reads;
 mod restore;
@@ -144,6 +145,9 @@ struct SetupJob {
     triggered_at: Option<u64>,
     /// The user signed in, and the launcher has yet to close.
     closing: bool,
+    /// Nobody was signed in once the flow was ready for it: an account signed in
+    /// since is one that signed in again.
+    signed_out: bool,
     /// The flow reached the launcher's next generation. While that one updates
     /// itself, what is left of the old one says nothing about this sign-in.
     on_successor: bool,
@@ -594,6 +598,12 @@ fn profile_uses_install_dir(profile: &OsProfile) -> bool {
             }
         }
         IdentitySource::Registry { .. } | IdentitySource::Synthetic => {}
+    }
+    for source in &profile.identity.name {
+        // The others read what the state already names.
+        if let NameSource::NativeHook { paths, .. } = source {
+            placeholders.extend(paths.values().flat_map(PathTemplate::placeholders));
+        }
     }
     for condition in profile
         .setup

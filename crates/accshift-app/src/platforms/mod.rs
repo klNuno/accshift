@@ -242,6 +242,8 @@ pub struct AddFlowStatus {
     pub account_id: Option<String>,
     pub account_display_name: Option<String>,
     pub error_message: Option<String>,
+    /// Ready on an account that was in the list already.
+    pub already_listed: bool,
 }
 
 impl AddFlowStatus {

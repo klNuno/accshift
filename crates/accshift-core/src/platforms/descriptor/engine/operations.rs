@@ -69,12 +69,25 @@ impl DescriptorService {
         // to be restorable: failing later leaves the launcher closed and, on
         // a platform we track ourselves, nobody recorded as signed in.
         match capture {
-            Capture::Latest => self.require_snapshot(app, &self.runtime(app)?, &account_id),
+            Capture::Latest => {
+                let runtime = self.runtime(app)?;
+                self.require_snapshot(app, &runtime, &account_id)
+                    .map(|_| ())
+                    .or_else(|error| {
+                        // Its copy is the first thing the switch takes.
+                        if self.is_signed_in(app, &runtime, &account_id) {
+                            Ok(())
+                        } else {
+                            Err(error)
+                        }
+                    })
+            }
             // Checked here too: found missing only once the captures are
             // swapped, a second try would swap them back.
             Capture::Previous => self
                 .require_launcher(app, start.profile)
-                .and_then(|()| self.require_previous(app, &account_id)),
+                .and_then(|()| self.require_previous(app, &account_id))
+                .map(|_| ()),
         }
         .inspect_err(|_| {
             if closed {
@@ -111,6 +124,22 @@ impl DescriptorService {
             ),
         }
         result
+    }
+
+    /// Whether the live session is the one of this account, and says so itself:
+    /// a capture of it can then go under that account.
+    pub(super) fn is_signed_in(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        account_id: &str,
+    ) -> bool {
+        runtime.profile.identity.current == CurrentSource::Identity
+            && self.capture_worth_running(runtime)
+            && self.current_account_id(app).as_deref() == Some(account_id)
+            && !self
+                .blocked_ids(&config::load_config(app))
+                .contains(account_id)
     }
 
     /// Everything a switch does between closing the launcher and starting
@@ -322,17 +351,14 @@ impl DescriptorService {
         self.still_on(start)?;
 
         let setup_id = format!("{}-setup-{}", self.descriptor.id, Uuid::new_v4());
-        self.jobs.insert(
-            setup_id.clone(),
-            SetupJob {
-                known_account_ids: known,
-                started_at: now_unix_ms(),
-                listed_under_another_id,
-                triggered_at: None,
-                closing: false,
-                on_successor: self.is_successor(runtime.profile),
-            },
-        )?;
+        let job = SetupJob {
+            known_account_ids: known,
+            started_at: now_unix_ms(),
+            listed_under_another_id,
+            on_successor: self.is_successor(runtime.profile),
+            ..SetupJob::default()
+        };
+        self.jobs.insert(setup_id.clone(), job.clone())?;
 
         // Nobody is signed in until the flow completes. With no session that the
         // descriptor can see, the launcher opens on its sign-in screen by itself,
@@ -341,8 +367,20 @@ impl DescriptorService {
             self.clear_live_state(app, &runtime)
                 .inspect_err(|_| self.jobs.remove(&setup_id))?;
         }
+        if !self.names_a_session(&runtime) {
+            let signed_out = SetupJob {
+                signed_out: true,
+                ..job
+            };
+            self.jobs.insert(setup_id.clone(), signed_out)?;
+        }
         self.clear_cache_leftovers(app);
         Ok(BeginOutcome::AwaitSignIn(setup_id))
+    }
+
+    /// Whether the launcher holds a session and says whose.
+    fn names_a_session(&self, runtime: &Runtime<'_>) -> bool {
+        self.capture_worth_running(runtime) && self.read_identity_in(runtime).is_some()
     }
 
     /// Stores the live session before a switch replaces it. One that nothing
@@ -443,7 +481,7 @@ impl DescriptorService {
             // There is no session to adopt after all: on to the sign-in flow.
             return Ok(None);
         }
-        let display_name = self.seed_label(app, &found);
+        let display_name = self.seed_label(app, runtime, &found);
 
         // Put the client back the way we found it: same session, no sign-in.
         if was_running {
@@ -506,19 +544,28 @@ impl DescriptorService {
     /// Names a freshly captured account after whatever the platform calls it,
     /// so the list never opens on a raw id. Returns the name to report. An
     /// account listed before its capture keeps the name it has.
-    pub(super) fn seed_label(&self, app: &dyn AppContext, found: &HookIdentity) -> String {
+    pub(super) fn seed_label(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        found: &HookIdentity,
+    ) -> String {
         let named = config_bridge::accounts(app, &self.descriptor.id)
             .into_iter()
             .find(|account| self.normalise_id(&account.account_id) == found.id)
             .map(|account| account.label)
-            .filter(|label| !label.trim().is_empty());
+            .filter(|label| self.is_named(&found.id, label));
         if let Some(label) = named {
             return label;
         }
-        match &found.display_name {
+        let name = found.display_name.clone().or_else(|| {
+            let snapshots = crate::storage::platform_snapshots_dir(app, &self.descriptor.id).ok();
+            self.launcher_name(runtime, snapshots.as_deref(), &found.id, false)
+        });
+        match name {
             Some(name) => {
-                let _ = config_bridge::set_label(app, &self.descriptor.id, &found.id, name);
-                name.clone()
+                let _ = config_bridge::set_label(app, &self.descriptor.id, &found.id, &name);
+                name
             }
             None => {
                 let from_id = self
@@ -576,10 +623,18 @@ impl DescriptorService {
         // What was cleared names the live session, and a folder may be left by
         // another sign-in. A log may still name the account that left.
         let session_named = cleared && live.is_some();
+        let mut already_listed = false;
         let found = live.filter(|found| {
-            !job.listed_under_another_id.contains(&found.id)
-                && (!job.known_account_ids.contains(&found.id)
-                    || cleared && !self.snapshot_has_content(app, &found.id))
+            if job.listed_under_another_id.contains(&found.id) {
+                return false;
+            }
+            if !job.known_account_ids.contains(&found.id) {
+                return true;
+            }
+            let has_copy = self.snapshot_has_content(app, &found.id);
+            already_listed =
+                has_copy && cleared && self.signed_in_again(app, &runtime, &job, &found.id);
+            cleared && !has_copy || already_listed
         });
         let new_identity = match &found {
             Some(found) => Some(found.id.clone()),
@@ -724,12 +779,32 @@ impl DescriptorService {
         // A hook that read a name off the platform names the account with
         // it, so the list never opens on a raw id. The id is checked first
         // because a synthetic key belongs to no identity that was read.
-        let display_name = match found.filter(|found| found.id == key) {
-            Some(found) => self.seed_label(app, &found),
-            None if setup.display_name_from_id => key.clone(),
-            None => String::new(),
-        };
-        Ok(make_setup_status(setup_id, "ready", key, display_name, ""))
+        let found = found
+            .filter(|found| found.id == key)
+            .unwrap_or_else(|| bare_identity(key.clone()));
+        let display_name = self.seed_label(app, &runtime, &found);
+        Ok(SetupStatus {
+            already_listed,
+            ..make_setup_status(setup_id, "ready", key, display_name, "")
+        })
+    }
+
+    /// Whether a listed account has signed in since the flow left nobody in
+    /// place. A browser does that with the account it knows without a word, and
+    /// no other one would ever come. A switch made since is not a sign-in.
+    fn signed_in_again(
+        &self,
+        app: &dyn AppContext,
+        runtime: &Runtime<'_>,
+        job: &SetupJob,
+        account_id: &str,
+    ) -> bool {
+        job.signed_out
+            && self.capture_worth_running(runtime)
+            && !config_bridge::accounts(app, &self.descriptor.id)
+                .iter()
+                .filter(|account| self.normalise_id(&account.account_id) == account_id)
+                .any(|account| account.last_used_at > Some(job.started_at))
     }
 
     pub(super) fn condition_holds(

@@ -114,11 +114,20 @@ impl OsProfile {
     ) -> Result<(), DescriptorError> {
         // The escape hatch is per platform, and it is checked here rather than
         // where the source is validated so the allowlist reads once.
+        let mut hooks = Vec::new();
         if let IdentitySource::NativeHook { name, .. } = &self.identity.source {
+            hooks.push((format!("{field}.identity.source.name"), name));
+        }
+        for (index, named) in self.identity.name.iter().enumerate() {
+            if let NameSource::NativeHook { name, .. } = named {
+                hooks.push((format!("{field}.identity.name[{index}].name"), name));
+            }
+        }
+        for (at, name) in hooks {
             if !NATIVE_HOOK_ALLOWLIST.contains(&platform_id) {
                 return Err(DescriptorError::new(
                     source,
-                    format!("{field}.identity.source.name"),
+                    at,
                     format!(
                         "expected no native hook: only {} may name one, found `{name}` on `{platform_id}`",
                         NATIVE_HOOK_ALLOWLIST.join(", ")
@@ -196,6 +205,10 @@ impl OsProfile {
 
         self.identity
             .validate(source, &format!("{field}.identity"), &self.roots)?;
+        for (index, named) in self.identity.name.iter().enumerate() {
+            let at = format!("{field}.identity.name[{index}]");
+            named.validate(source, &at, &self.state, &self.roots)?;
+        }
         self.validate_state(source, field, os)?;
 
         if let Some(launch) = &self.launch {
@@ -718,6 +731,62 @@ impl PackageCandidate {
     }
 }
 
+impl NameSource {
+    /// A name read out of the session has to be read out of its copies too, or
+    /// only the account signed in right now would have one.
+    fn validate(
+        &self,
+        source: &str,
+        field: &str,
+        state: &State,
+        roots: &Roots,
+    ) -> Result<(), DescriptorError> {
+        match self {
+            NameSource::JsonFile { path, key, claim } => {
+                if !state.files.iter().any(|item| item.live == *path) {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.path"),
+                        "expected the `live` path of a file in `state.files`, written the same way",
+                    ));
+                }
+                validate_json_key(source, &format!("{field}.key"), key)?;
+                if claim.trim() != claim {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.claim"),
+                        format!("expected the name of a claim, found `{claim}`"),
+                    ));
+                }
+                Ok(())
+            }
+            NameSource::Credential { target, key } => {
+                if !state.credentials.iter().any(|item| item.target == *target) {
+                    return Err(DescriptorError::new(
+                        source,
+                        format!("{field}.target"),
+                        format!("expected a `target` of `state.credentials`, found `{target}`"),
+                    ));
+                }
+                validate_json_key(source, &format!("{field}.key"), key)
+            }
+            NameSource::NativeHook { name, paths } => {
+                let hook = hooks::name_hook(name).ok_or_else(|| {
+                    DescriptorError::new(
+                        source,
+                        format!("{field}.name"),
+                        format!(
+                            "expected one of {}, found `{name}`",
+                            hooks::name_hook_names().join(", ")
+                        ),
+                    )
+                })?;
+                validate_hook_paths(source, field, name, hook.required_paths(), paths, roots)
+            }
+        }
+    }
+}
+
 impl Identity {
     pub(super) fn validate(
         &self,
@@ -857,25 +926,8 @@ impl Identity {
             }
             IdentitySource::NativeHook { name, paths } => {
                 let hook = validate_hook_name(source, &format!("{field}.source.name"), name)?;
-                // The hook only ever sees paths the descriptor declared here,
-                // so they are held to the sandbox like any other.
-                for (key, path) in paths {
-                    let at = format!("{field}.source.paths.{key}");
-                    path.validate(source, &at)?;
-                    validate_in_file_roots(source, &at, path, roots)?;
-                }
-                for required in hook.required_paths() {
-                    if !paths.contains_key(*required) {
-                        return Err(DescriptorError::new(
-                            source,
-                            format!("{field}.source.paths"),
-                            format!(
-                                "expected a `{required}` path for hook `{name}`, found {}",
-                                describe_keys(paths)
-                            ),
-                        ));
-                    }
-                }
+                let at = format!("{field}.source");
+                validate_hook_paths(source, &at, name, hook.required_paths(), paths, roots)?;
             }
         }
         Ok(())

@@ -13,5 +13,6 @@ pub fn to_add_flow_status(setup_id: &str, payload: &SetupStatus) -> AddFlowStatu
         account_id: optional(&payload.account_id),
         account_display_name: optional(&payload.account_display_name),
         error_message: optional(&payload.error_message),
+        already_listed: payload.already_listed,
     }
 }

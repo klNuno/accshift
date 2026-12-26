@@ -292,6 +292,48 @@ fn native_hook_is_accepted_for_the_platforms_entitled_to_one() {
 }
 
 #[test]
+fn a_name_is_read_only_where_the_session_is() {
+    let json = |path: &str, key: &str, claim: &str| serde_json::json!({ "kind": "jsonFile", "path": path, "key": key, "claim": claim });
+    let session = "${LOCALAPPDATA}/Demo/session.json";
+    let page = |paths: serde_json::Value| serde_json::json!({ "kind": "nativeHook", "name": "claude-web-cache", "paths": paths });
+    let folders = serde_json::json!({ "database": "${LOCALAPPDATA}/Demo/db", "blobs": "${LOCALAPPDATA}/Demo/blobs" });
+    let outside = serde_json::json!({ "database": "${LOCALAPPDATA}/Other", "blobs": "${LOCALAPPDATA}/Demo/blobs" });
+    let credential =
+        serde_json::json!({ "kind": "credential", "target": "demo.other", "key": "mail" });
+    let read = |id: &str, name: &serde_json::Value| {
+        with_windows(|v| {
+            v["id"] = id.into();
+            v["os"]["windows"]["identity"]["name"] = serde_json::json!([name]);
+        })
+    };
+    for (id, name) in [
+        ("demo", json(session, "user.name", "")),
+        ("demo", json(session, "tokens.id_token", "email")),
+        ("claude", page(folders.clone())),
+    ] {
+        let read = read(id, &name).unwrap();
+        assert_eq!(read.os[&Os::Windows].identity.name.len(), 1);
+    }
+    for (id, field, name) in [
+        (
+            "demo",
+            "path",
+            json("${LOCALAPPDATA}/Demo/other.json", "a", ""),
+        ),
+        ("demo", "key", json(session, "a..b", "")),
+        ("demo", "claim", json(session, "a", " email")),
+        ("demo", "target", credential),
+        ("demo", "name", page(folders)),
+        ("claude", "paths.database", page(outside)),
+        ("claude", "paths", page(serde_json::json!({}))),
+        ("claude", "name", hook_source()),
+    ] {
+        let error = read(id, &name).unwrap_err();
+        assert_eq!(error.field, format!("os.windows.identity.name[0].{field}"));
+    }
+}
+
+#[test]
 fn a_hook_this_build_does_not_have_names_the_field_and_the_known_names() {
     let err = with_windows(|v| {
         v["id"] = serde_json::json!("discord");

@@ -313,3 +313,226 @@ fn a_session_with_no_id_is_not_filed_under_the_recorded_account() {
         }
     }
 }
+
+/// A session file as an OpenAI app writes it. Its ID token names the account.
+fn write_token(live: &Path, claims: Value) {
+    use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
+    let part = |value: Value| BASE64_URL_SAFE_NO_PAD.encode(value.to_string());
+    let token = [part(serde_json::json!({ "alg": "RS256" })), part(claims)].join(".");
+    let session = serde_json::json!({ "tokens": { "id_token": token + ".signature" } });
+    fs::write(live.join("session.json"), session.to_string()).unwrap();
+}
+
+#[test]
+fn an_account_goes_by_the_address_in_its_token() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        let root = scratch(&format!("file-id-name-{kind}"));
+        let live = root.join("live");
+        let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+        let mut service = service(&live, kind);
+        for profile in service.descriptor.os.values_mut() {
+            let mut files = profile.state.files.iter();
+            let session = files.find(|item| item.snapshot == "session.json").unwrap();
+            profile.identity.name = vec![NameSource::JsonFile {
+                path: session.live.clone(),
+                key: "tokens.id_token".into(),
+                claim: "email".into(),
+            }];
+        }
+        let labels = || {
+            let accounts = service.read_accounts(&*ctx).unwrap().into_iter();
+            let mut labels: Vec<_> = accounts.map(|a| (a.account_id, a.label)).collect();
+            labels.sort();
+            labels
+        };
+        let email = |who: &str| serde_json::json!({ "email": format!("{who}@example.com") });
+        sign_in(&live, kind, "1111");
+        assert_eq!(labels(), [("1111".into(), String::new())]);
+        write_token(&live, email("ada"));
+        assert_eq!(labels(), [("1111".into(), "ada@example.com".into())]);
+
+        // Stored before the address was known, with the id for a name.
+        service.capture_current_account(&*ctx).unwrap();
+        config_bridge::set_label(&*ctx, "gog", "1111", "1111").unwrap();
+        let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+        sign_in(&live, kind, "2222");
+        write_token(&live, email("bob"));
+        let status = service
+            .get_setup_status(ctx.clone(), &started.setup_id)
+            .unwrap();
+        assert_eq!(status.account_display_name, "bob@example.com");
+        assert!(!status.already_listed);
+        let named = |ada: &str| {
+            [
+                ("1111".to_string(), ada.to_string()),
+                ("2222".to_string(), "bob@example.com".to_string()),
+            ]
+        };
+        assert_eq!(labels(), named("ada@example.com"), "read in its copy");
+        config_bridge::set_label(&*ctx, "gog", "1111", "Work").unwrap();
+        assert_eq!(labels(), named("Work"));
+
+        // Nothing that fits on a line, or that a token does not say.
+        config_bridge::set_label(&*ctx, "gog", "2222", "").unwrap();
+        for claims in [
+            serde_json::json!({ "email": 12, "name": "Bob" }),
+            serde_json::json!({ "email": "bob@example.com\nsecond line" }),
+            serde_json::json!({ "email": "b".repeat(255) }),
+            serde_json::json!(["email"]),
+        ] {
+            write_token(&live, claims);
+            service.save_snapshot(&*ctx, "2222").unwrap();
+            assert_eq!(labels()[1].1, "");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+fn copies(service: &DescriptorService, ctx: &dyn AppContext) -> Vec<(String, bool)> {
+    let accounts = service.read_accounts(ctx).unwrap().into_iter();
+    let mut copies: Vec<_> = accounts
+        .map(|account| (account.account_id, account.snapshot_saved))
+        .collect();
+    copies.sort();
+    copies
+}
+
+// Regression: the launcher's own id puts the account in the list, and picking
+// it there only said that it had no copy.
+#[test]
+fn the_account_that_is_signed_in_is_kept_when_it_is_picked() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        for close_first in [true, false] {
+            let root = scratch(&format!("file-id-pick-{kind}-{close_first}"));
+            let live = root.join("live");
+            let ctx = TempCtx { root: root.clone() };
+            let mut service = service(&live, kind);
+            for profile in service.descriptor.os.values_mut() {
+                profile.close.before_capture = close_first;
+            }
+            sign_in(&live, kind, "1111");
+            assert_eq!(copies(&service, &ctx), [("1111".into(), false)]);
+
+            service.switch(&ctx, "1111").unwrap();
+            assert_eq!(copies(&service, &ctx), [("1111".into(), true)]);
+            assert_eq!(launches(&service), 1);
+            let session = || fs::read_to_string(live.join("session.json")).unwrap();
+            assert_eq!(session(), "session of 1111");
+
+            // It comes back like any other from then on.
+            sign_in(&live, kind, "2222");
+            service.switch(&ctx, "1111").unwrap();
+            assert_eq!(session(), "session of 1111");
+            assert_eq!(
+                copies(&service, &ctx),
+                [("1111".into(), true), ("2222".into(), true)]
+            );
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+}
+
+#[test]
+fn an_account_with_no_copy_is_refused_unless_its_session_is_there() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        let root = scratch(&format!("file-id-pick-refused-{kind}"));
+        let live = root.join("live");
+        let ctx = TempCtx { root: root.clone() };
+        let service = service(&live, kind);
+        let refused = |id: &str| {
+            let error = service.switch(&ctx, id).unwrap_err();
+            assert!(error.starts_with("No auth snapshot found for account"));
+            assert_eq!(launches(&service), 0);
+        };
+        sign_in(&live, kind, "1111");
+        refused("2222");
+        assert_eq!(copies(&service, &ctx), [("1111".into(), false)]);
+
+        // Signed out: the file still names the account.
+        fs::remove_file(live.join("session.json")).unwrap();
+        refused("1111");
+        assert_eq!(copies(&service, &ctx), [("1111".into(), false)]);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+// Regression: a browser signs back in to the account it knows, without asking,
+// and the add waited for another one for ever.
+#[test]
+fn an_add_ends_when_a_listed_account_signs_in_again() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        for again in ["1111", "2222"] {
+            let root = scratch(&format!("file-id-same-{kind}-{again}"));
+            let live = root.join("live");
+            let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+            let service = service(&live, kind);
+            for id in ["1111", "2222"] {
+                sign_in(&live, kind, id);
+                service.capture_current_account(&*ctx).unwrap();
+            }
+            config_bridge::set_label(&*ctx, "gog", again, "Work").unwrap();
+
+            let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+            let poll = || {
+                service
+                    .get_setup_status(ctx.clone(), &started.setup_id)
+                    .unwrap()
+            };
+            assert_eq!(poll().state, "waiting_for_client");
+            sign_in(&live, kind, again);
+            fs::write(live.join("session.json"), "a newer session").unwrap();
+            let status = poll();
+            assert_eq!(status.state, "ready");
+            assert_eq!(status.account_id, again);
+            assert_eq!(status.account_display_name, "Work");
+            assert!(status.already_listed);
+            assert_eq!(
+                copies(&service, &*ctx),
+                [("1111".into(), true), ("2222".into(), true)]
+            );
+
+            // The copy is the one of this sign-in.
+            sign_in(&live, kind, "3333");
+            service.switch(&*ctx, again).unwrap();
+            assert_eq!(
+                fs::read_to_string(live.join("session.json")).unwrap(),
+                "a newer session"
+            );
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+}
+
+// The launcher may keep naming the account that signed out.
+#[test]
+fn an_add_started_signed_out_ends_on_the_same_account() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        let root = scratch(&format!("file-id-out-{kind}"));
+        let live = root.join("live");
+        let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+        let mut service = service(&live, kind);
+        for profile in service.descriptor.os.values_mut() {
+            let gate = profile.state.capture_when.clone();
+            profile.setup.trigger.extend(gate);
+        }
+        sign_in(&live, kind, "1111");
+        service.capture_current_account(&*ctx).unwrap();
+        fs::remove_file(live.join("session.json")).unwrap();
+
+        let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+        let poll = || {
+            let polled = service.get_setup_status(ctx.clone(), &started.setup_id);
+            let status = polled.unwrap();
+            (status.state, status.already_listed)
+        };
+        assert_eq!(poll(), ("waiting_for_client".into(), false));
+        sign_in(&live, kind, "1111");
+        assert_eq!(poll(), ("ready".into(), true));
+        let _ = fs::remove_dir_all(&root);
+    }
+}

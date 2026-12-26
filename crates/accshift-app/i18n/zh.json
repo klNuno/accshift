@@ -367,6 +367,7 @@
   "platform.setupConnected": "已连接",
   "platform.setupReady": "{platform} 账号已添加",
   "platform.setupReadyWithProfile": "已添加 {profile}",
+  "platform.setupAlreadyListed": "{profile} 已在列表中。要添加其他账号，请重新开始并选择那个账号：浏览器有时会自动使用上一个账号。",
   "platform.setupFailed": "{platform} 设置失败",
   "platform.setupFailedMessage": "Accshift 无法完成该 {platform} 账号的添加。",
   "platform.renameNewAccount": "为该账号命名",

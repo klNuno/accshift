@@ -27,7 +27,7 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 /// HTTPS API, Discord's leveldb scan, Epic's sealed token, the EA app's one
 /// file per account, Rockstar's binary number). Opening it wider would turn the
 /// descriptors back into code.
-pub const NATIVE_HOOK_ALLOWLIST: &[&str] = &["riot", "discord", "epic", "ea", "rockstar"];
+pub const NATIVE_HOOK_ALLOWLIST: &[&str] = &["riot", "discord", "epic", "ea", "rockstar", "claude"];
 
 /// A descriptor that could not be accepted, naming the offending field and
 /// what was expected of it.
@@ -361,6 +361,10 @@ fn default_install_location() -> String {
 pub struct Identity {
     pub source: IdentitySource,
     pub format: IdFormat,
+    /// Where the launcher keeps a name to show for the account, tried in order.
+    /// Shown only: two accounts may share one, and it may change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub name: Vec<NameSource>,
     /// Which account counts as "currently signed in".
     pub current: CurrentSource,
     /// Extra places accounts leave a trace, so accounts added outside accshift
@@ -474,6 +478,39 @@ impl IdentitySource {
             _ => None,
         }
     }
+}
+
+/// One place a launcher writes the name or the email address of an account.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum NameSource {
+    /// One value of a JSON file captured with the session.
+    JsonFile {
+        /// The `live` location of a `state.files` item, as it is written there.
+        path: PathSpec,
+        /// Member names joined by dots.
+        key: String,
+        /// When the value is a signed token (a JWT), which of its claims is the
+        /// name. The signature is not checked: the name is only shown.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        claim: String,
+    },
+    /// One value of a `state.credentials` entry that holds JSON.
+    Credential {
+        target: String,
+        /// Member names joined by dots.
+        key: String,
+    },
+    /// Read by a compiled hook, as for [`IdentitySource::NativeHook`].
+    NativeHook {
+        name: String,
+        #[serde(default)]
+        paths: BTreeMap<String, PathTemplate>,
+    },
 }
 
 fn default_tail_bytes() -> u64 {

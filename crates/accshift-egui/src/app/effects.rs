@@ -512,6 +512,9 @@ impl AppModel {
                 AddFlowEvent::Toast(toast) => {
                     self.toasts.push(toast, Instant::now());
                 }
+                AddFlowEvent::StickyToast(toast) => {
+                    self.toasts.push_sticky(toast, Instant::now());
+                }
                 AddFlowEvent::AccountAdded {
                     platform_id,
                     account_id,

@@ -542,12 +542,20 @@ impl DescriptorService {
         if !tracked {
             // Nothing would lead back to the capture without a row.
             touched?;
+        }
+        let named = config_bridge::accounts_in(&cfg, &self.descriptor.id)
+            .iter()
+            .filter(|account| self.normalise_id(&account.account_id) == target)
+            .any(|account| self.is_named(&target, &account.label));
+        if !named {
             let found = self
                 .read_identity_detail(&runtime)
                 .filter(|found| found.id == target);
-            if let Some(found) = found {
-                self.seed_label(app, &found);
-            }
+            self.seed_label(
+                app,
+                &runtime,
+                &found.unwrap_or_else(|| bare_identity(target)),
+            );
         }
         Ok(())
     }

@@ -38,6 +38,16 @@
           "minLength": 36,
           "lowercase": true
         },
+        "name": [
+          {
+            "kind": "nativeHook",
+            "name": "claude-web-cache",
+            "paths": {
+              "database": "${APPDATA}/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb",
+              "blobs": "${APPDATA}/Claude/IndexedDB/https_claude.ai_0.indexeddb.blob"
+            }
+          }
+        ],
         "current": "identity"
       },
       "state": {
@@ -163,6 +173,16 @@
             "minLength": 36,
             "lowercase": true
           },
+          "name": [
+            {
+              "kind": "nativeHook",
+              "name": "claude-web-cache",
+              "paths": {
+                "database": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/IndexedDB/https_claude.ai_0.indexeddb.leveldb",
+                "blobs": "${LOCALAPPDATA}/Claude-Data/claude_pzs8sxrjxfjjc/IndexedDB/https_claude.ai_0.indexeddb.blob"
+              }
+            }
+          ],
           "current": "identity"
         },
         "state": {

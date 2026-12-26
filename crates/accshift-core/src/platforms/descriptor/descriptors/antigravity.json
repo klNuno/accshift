@@ -6,6 +6,9 @@
   "os": {
     "windows": {
       "roots": {
+        "files": [
+          "${APPDATA}/Antigravity"
+        ],
         "credentials": [
           "gemini:antigravity",
           "gemini:antigravity-unified"
@@ -31,6 +34,18 @@
           "charset": "alphanumeric",
           "maxLength": 64
         },
+        "name": [
+          {
+            "kind": "credential",
+            "target": "gemini:antigravity-unified",
+            "key": "id_token_email"
+          },
+          {
+            "kind": "credential",
+            "target": "gemini:antigravity",
+            "key": "id_token_email"
+          }
+        ],
         "current": "config"
       },
       "state": {
@@ -46,6 +61,16 @@
             "snapshot": "credential-unified.json",
             "snapshotMarker": true,
             "clearOnSetup": true
+          }
+        ],
+        "jsonMembers": [
+          {
+            "live": "${APPDATA}/Antigravity/app_storage.json",
+            "snapshot": "accepted-terms.json",
+            "members": [
+              "agy.onboarding.lastLogin*",
+              "jetski.onboarding.lastLogin*"
+            ]
           }
         ],
         "captureWhen": [

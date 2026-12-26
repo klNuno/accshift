@@ -160,6 +160,7 @@ pub fn busy_status(setup_id: &str) -> SetupStatus {
         account_id: String::new(),
         account_display_name: String::new(),
         error_message: String::new(),
+        already_listed: false,
     }
 }
 

@@ -28,10 +28,12 @@ sha2 = { workspace = true }
 # run time, so Linux builds need no GTK.
 rfd = "0.18"
 dirs = { workspace = true }
+# The payload of the ID token some launchers keep.
+base64 = "0.23"
+# How Chromium stores a page's data. Already in the build through rusty-leveldb.
+snap = "1"
 
 [target.'cfg(windows)'.dependencies]
-# The payload of the Riot client's ID token.
-base64 = "0.23"
 winreg = { workspace = true }
 windows-sys = { workspace = true }
 

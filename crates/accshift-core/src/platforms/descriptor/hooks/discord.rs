@@ -63,7 +63,7 @@ impl NativeHook for LevelDbHook {
 }
 
 /// Every starting index of `needle` in `haystack`.
-fn find_all(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
+pub(super) fn find_all(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
     if needle.is_empty() {
         return out;

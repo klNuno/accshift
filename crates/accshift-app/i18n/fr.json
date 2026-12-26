@@ -367,6 +367,7 @@
   "platform.setupConnected": "Connecté",
   "platform.setupReady": "Compte {platform} ajouté",
   "platform.setupReadyWithProfile": "{profile} ajouté",
+  "platform.setupAlreadyListed": "{profile} est déjà dans la liste. Pour ajouter un autre compte, recommence et choisis cet autre compte : le navigateur reprend parfois le dernier tout seul.",
   "platform.setupFailed": "Échec de la configuration {platform}",
   "platform.setupFailedMessage": "Accshift n'a pas pu finaliser l'ajout de ce compte {platform}.",
   "platform.renameNewAccount": "Nommer ce compte",
