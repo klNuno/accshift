@@ -72,7 +72,7 @@ impl DescriptorService {
 
     /// Runs `change`, which puts another capture in place of the account's. A
     /// label that is the name in the one that leaves follows: with no id in the
-    /// session, the new one may be of somebody else.
+    /// session, the new one may be of somebody else, even when it names nobody.
     pub(super) fn renaming(
         &self,
         app: &dyn AppContext,
@@ -91,7 +91,9 @@ impl DescriptorService {
             .find(|account| self.normalise_id(&account.account_id) == account_id)
             .map(|account| account.label);
         if before.is_some() && shown == before {
-            if let Some(now) = captured().filter(|now| before.as_ref() != Some(now)) {
+            let now = captured();
+            if now != before && (now.is_some() || keeps_previous(runtime.profile)) {
+                let now = now.unwrap_or_default();
                 let _ = config_bridge::set_label(app, &self.descriptor.id, account_id, &now);
             }
         }

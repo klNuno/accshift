@@ -186,6 +186,21 @@ fn a_name_read_in_a_session_leaves_with_it() {
     service.restore_previous(&ctx, ANNA).unwrap();
     assert_eq!(label(), "boris@example.com", "only stored");
 
+    // A session that names nobody may be of anybody.
+    config_bridge::set_current_account(&ctx, "gog", ANNA).unwrap();
+    for settings in ["{}", "not json"] {
+        sign_in("boris");
+        service.capture_current_account(&ctx).unwrap();
+        assert_eq!(label(), "boris@example.com");
+        seed_live_session(&live, b"carla");
+        fs::write(live.join(SETTINGS), settings).unwrap();
+        service.capture_current_account(&ctx).unwrap();
+        assert_eq!(label(), "", "{settings}");
+    }
+    sign_in("carla");
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(label(), "carla@example.com");
+
     // Typed by the user: it says what they want, whoever is there.
     config_bridge::set_label(&ctx, "gog", ANNA, "Work").unwrap();
     service.restore_previous(&ctx, ANNA).unwrap();

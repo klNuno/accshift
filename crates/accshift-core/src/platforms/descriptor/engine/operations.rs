@@ -612,6 +612,8 @@ impl DescriptorService {
         let away = job.on_successor && !on_successor;
         if on_successor && !job.on_successor {
             job.on_successor = true;
+            // It may have come with a session, which this flow did not clear.
+            job.signed_out = !self.names_a_session(&runtime);
             self.jobs.insert(setup_id.to_string(), job.clone())?;
         }
         let setup = &runtime.profile.setup;
@@ -744,11 +746,13 @@ impl DescriptorService {
         };
 
         // The launcher may write the session as it closes, and name in it
-        // another account than the one a folder gave before.
+        // another account than the one a folder gave before. Or it takes the
+        // session with it: a listed account keeps the copy it has.
         if cleared
             && self
                 .read_identity_detail(&runtime)
                 .is_some_and(|now| now.id != key)
+            || already_listed && !self.names_a_session(&runtime)
         {
             return keep_waiting();
         }

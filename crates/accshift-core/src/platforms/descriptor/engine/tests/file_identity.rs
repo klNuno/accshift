@@ -7,6 +7,42 @@ const SOURCES: [&str; 2] = ["jsonFile", "iniFile"];
 
 /// The fixture, its id read from a file captured with the session.
 fn service(live: &Path, kind: &str) -> DescriptorService {
+    let descriptor = Descriptor::parse("test", &described(live, kind).to_string()).unwrap();
+    DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+}
+
+/// The same, replaced by the launcher whose binary is `next.exe` in `root`. That
+/// one keeps its session in `next`.
+fn replaced_service(root: &Path, live: &Path, next: &Path, kind: &str) -> DescriptorService {
+    let mut value = described(live, kind);
+    let theirs = described(next, kind);
+    let folder = |os: &str| match os {
+        "windows" => "LOCALAPPDATA",
+        _ => "HOME",
+    };
+    let executable = |os: &str, name: &str| {
+        let template = format!("${{{}}}/{name}", folder(os));
+        let candidates = serde_json::json!([{ "kind": "path", "template": template }]);
+        serde_json::json!({ "fileName": name, "candidates": candidates })
+    };
+    for (os, profile) in value["os"].as_object_mut().unwrap() {
+        let mut next = theirs["os"][os].clone();
+        for list in ["files", "directories"] {
+            for item in next["state"][list].as_array_mut().unwrap() {
+                let name = format!("next-{}", item["snapshot"].as_str().unwrap());
+                item["snapshot"] = name.into();
+            }
+        }
+        next["executable"] = executable(os, "next.exe");
+        profile["executable"] = executable(os, "first.exe");
+        profile["successor"] = next;
+    }
+    let descriptor = Descriptor::parse("test", &value.to_string()).unwrap();
+    DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+        .with_environment([(folder(std::env::consts::OS), root.display().to_string())])
+}
+
+fn described(live: &Path, kind: &str) -> Value {
     let mut value: Value = serde_json::from_str(&fixture(live)).unwrap();
     let live = live.display().to_string().replace('\\', "/");
     let path = format!("{live}/account");
@@ -28,8 +64,7 @@ fn service(live: &Path, kind: &str) -> DescriptorService {
             serde_json::json!([{ "kind": "pathNonEmpty", "path": format!("{live}/session.json") }]);
         profile["setup"]["trigger"] = serde_json::json!([{ "kind": "newIdentity" }]);
     }
-    let descriptor = Descriptor::parse("test", &value.to_string()).unwrap();
-    DescriptorService::new(descriptor, DescriptorOrigin::Embedded)
+    value
 }
 
 fn sign_in(live: &Path, kind: &str, id: &str) {
@@ -534,5 +569,84 @@ fn an_add_started_signed_out_ends_on_the_same_account() {
         sign_in(&live, kind, "1111");
         assert_eq!(poll(), ("ready".into(), true));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+// Regression: the session was read while the launcher ran and gone once it had
+// closed, and the copy that was good was replaced by nothing.
+#[test]
+fn a_session_that_goes_with_the_launcher_leaves_the_copy_alone() {
+    let _config = config_guard();
+    let mut ended = Vec::new();
+    for look in 0..6 {
+        let root = scratch(&format!("file-id-gone-{look}"));
+        let (live, next) = (root.join("live"), root.join("next"));
+        let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+        let service = replaced_service(&root, &live, &next, "jsonFile");
+        sign_in(&live, "jsonFile", "1111");
+        service.capture_current_account(&*ctx).unwrap();
+        let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+        sign_in(&live, "jsonFile", "1111");
+
+        let probes = &service.probes;
+        probes.looks.store(0, std::sync::atomic::Ordering::SeqCst);
+        *probes.at_look.lock().unwrap() = Some(Box::new(move |at| {
+            if at == look {
+                fs::remove_dir_all(&live).unwrap();
+            }
+        }));
+        let status = service.get_setup_status(ctx.clone(), &started.setup_id);
+        ended.push(status.unwrap().state == "ready");
+        *service.probes.at_look.lock().unwrap() = None;
+        assert_eq!(
+            copies(&service, &*ctx),
+            [("1111".into(), true)],
+            "gone at look {look}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+    assert!(ended.contains(&true) && ended.contains(&false), "{ended:?}");
+}
+
+// A launcher that comes to replace the first one during an add may bring a
+// session of its own, which nobody signed in to for this add.
+#[test]
+fn a_session_the_next_launcher_came_with_does_not_end_an_add() {
+    let _config = config_guard();
+    for kind in SOURCES {
+        for came_signed_in in [true, false] {
+            let root = scratch(&format!("file-id-came-{kind}-{came_signed_in}"));
+            let (live, next) = (root.join("live"), root.join("next"));
+            let binary = root.join("next.exe");
+            let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
+            let service = replaced_service(&root, &live, &next, kind);
+            fs::write(&binary, "binary").unwrap();
+            sign_in(&next, kind, "1111");
+            service.capture_current_account(&*ctx).unwrap();
+            fs::remove_file(&binary).unwrap();
+            fs::remove_dir_all(&next).unwrap();
+
+            let started = service.begin_setup(ctx.clone(), Value::Null).unwrap();
+            let poll = || {
+                let polled = service.get_setup_status(ctx.clone(), &started.setup_id);
+                let status = polled.unwrap();
+                (status.state, status.already_listed)
+            };
+            let waiting = || ("waiting_for_client".to_string(), false);
+            assert_eq!(poll(), waiting());
+            fs::write(&binary, "binary").unwrap();
+            if came_signed_in {
+                sign_in(&next, kind, "1111");
+                assert_eq!(poll(), waiting());
+                assert_eq!(poll(), waiting());
+                sign_in(&next, kind, "2222");
+                assert_eq!(poll(), ("ready".into(), false));
+            } else {
+                assert_eq!(poll(), waiting());
+                sign_in(&next, kind, "1111");
+                assert_eq!(poll(), ("ready".into(), true));
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 }
