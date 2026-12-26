@@ -585,7 +585,8 @@ fn the_account_that_is_signed_in_can_be_picked_before_it_is_added() {
         claude.sign_in(ONE);
         assert_eq!(claude.listed(), [(ONE.into(), false)]);
         let plan = claude.service.plan_switch(&*claude.ctx, ONE).unwrap();
-        assert!(plan.warnings[0].contains("store its session first"));
+        let failing = |warning: &String| warning.contains("No snapshot");
+        assert!(!plan.warnings.iter().any(failing), "{:?}", plan.warnings);
 
         claude.switch(ONE).unwrap();
         claude.assert_signed_in(Some(ONE));
