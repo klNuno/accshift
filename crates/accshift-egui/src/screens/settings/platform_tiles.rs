@@ -28,6 +28,8 @@ const BADGE: f32 = 44.0;
 const BADGE_RADIUS: f32 = 10.0;
 const LOGO: f32 = 26.0;
 const NAME_GAP: f32 = 8.0;
+/// Between a tile and its tip.
+const TIP_GAP: f32 = 4.0;
 const NAME_H: f32 = 18.0;
 /// The logo on a light accent, where white would not read.
 const DARK_INK: Rgba = Rgba::hex(0x111114, 1.0);
@@ -65,9 +67,22 @@ fn ink_on(accent: Rgba) -> Rgba {
     }
 }
 
-/// As many tiles as fit, at least one.
+/// As many tiles as fit, at least one. The slack keeps the count the same
+/// for the width a card is measured at and the one it is painted at, a float
+/// rounding step apart.
 fn columns(width: f32) -> usize {
-    (((width + GAP) / (MIN_W + GAP)).floor() as usize).max(1)
+    (((width + GAP + 0.01) / (MIN_W + GAP)).floor() as usize).max(1)
+}
+
+/// The top of a tip `height` tall for a tile whose visible part is `seen`:
+/// under it, or over it when the window ends first.
+fn tip_top(seen: Rect, height: f32, bounds: Rect) -> f32 {
+    let below = seen.bottom() + TIP_GAP;
+    if below + height > bounds.bottom() - GAP {
+        seen.top() - TIP_GAP - height
+    } else {
+        below
+    }
 }
 
 fn tile_h(ppp: f32) -> f32 {
@@ -223,7 +238,9 @@ fn tile_button(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, tile: &Tile) -> bool {
         (false, true) => String::new(),
     };
     if !tip_text.is_empty() {
-        let shown = response.hovered() || (focused && c.focus.visible);
+        // The tip is on a layer of its own: a tile scrolled away hides it.
+        let seen = rect.intersect(ui.clip_rect());
+        let shown = seen.is_positive() && (response.hovered() || (focused && c.focus.visible));
         let bounds = ctx.content_rect();
         tip(ui, id.with("tip"), &tip_text, shown, v, |size| {
             let x = rect.center().x - size.x / 2.0;
@@ -232,7 +249,7 @@ fn tile_button(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, tile: &Tile) -> bool {
                     bounds.left() + GAP,
                     (bounds.right() - size.x - GAP).max(GAP),
                 ),
-                rect.bottom() + 4.0,
+                tip_top(seen, size.y, bounds),
             )
         });
     }
@@ -258,11 +275,21 @@ mod tests {
         // 124 px tiles, 8 px apart.
         assert_eq!(columns(652.0), 5);
         assert_eq!(columns(651.0), 4);
+        assert_eq!(columns(651.9999), 5);
         assert_eq!(columns(40.0), 1);
         let row = tile_h(1.0);
         assert_eq!(height(0, 652.0, 1.0), 0.0);
         assert_eq!(height(5, 652.0, 1.0), row);
         assert_eq!(height(6, 652.0, 1.0), 2.0 * row + GAP);
+    }
+
+    #[test]
+    fn a_tip_stays_in_the_window() {
+        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(860.0, 440.0));
+        let row = |top: f32, bottom: f32| Rect::from_min_max(pos2(0.0, top), pos2(140.0, bottom));
+        assert_eq!(tip_top(row(160.0, 256.0), 28.0, bounds), 260.0);
+        // Cut by the end of the scrolled area: over the tile.
+        assert_eq!(tip_top(row(369.0, 424.0), 28.0, bounds), 337.0);
     }
 
     /// Every shipped platform has a logo, and it reads on its accent.
