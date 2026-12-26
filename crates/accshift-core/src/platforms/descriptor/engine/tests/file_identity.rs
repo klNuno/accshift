@@ -577,8 +577,9 @@ fn an_add_started_signed_out_ends_on_the_same_account() {
 #[test]
 fn a_session_that_goes_with_the_launcher_leaves_the_copy_alone() {
     let _config = config_guard();
-    let mut ended = Vec::new();
-    for look in 0..6 {
+    // It stays when nothing looks that often.
+    const NEVER: usize = usize::MAX;
+    for look in (0..6).chain([NEVER]) {
         let root = scratch(&format!("file-id-gone-{look}"));
         let (live, next) = (root.join("live"), root.join("next"));
         let ctx: AppCtx = Arc::new(TempCtx { root: root.clone() });
@@ -596,7 +597,7 @@ fn a_session_that_goes_with_the_launcher_leaves_the_copy_alone() {
             }
         }));
         let status = service.get_setup_status(ctx.clone(), &started.setup_id);
-        ended.push(status.unwrap().state == "ready");
+        assert_eq!(status.unwrap().state == "ready", look == NEVER, "{look}");
         *service.probes.at_look.lock().unwrap() = None;
         assert_eq!(
             copies(&service, &*ctx),
@@ -605,7 +606,6 @@ fn a_session_that_goes_with_the_launcher_leaves_the_copy_alone() {
         );
         let _ = fs::remove_dir_all(&root);
     }
-    assert!(ended.contains(&true) && ended.contains(&false), "{ended:?}");
 }
 
 // A launcher that comes to replace the first one during an add may bring a
