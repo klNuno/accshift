@@ -16,7 +16,7 @@ use accshift_app::i18n::{translate_with, Locale, TranslationValue};
 use accshift_app::shortcuts::{RowStatus, ShortcutTarget};
 use egui::{pos2, vec2, Context, Id, LayerId, Order, Pos2, Rect, Ui, Vec2};
 
-use super::{field_label_style, hint_style, measure, tr, CardSpec, Control, Ctx, FIELD_GAP};
+use super::{field_label_style, hint_style, measure, tr, CardSpec, Control, Ctx, Span, FIELD_GAP};
 use crate::app::settings_panel::SettingsAction;
 use crate::app::shortcuts::{DuplicateOf, TAB};
 use crate::app::vars::Vars;
@@ -169,15 +169,15 @@ pub(super) fn cards(c: &Ctx) -> Vec<CardSpec> {
     ];
     vec![
         CardSpec {
-            wide: true,
+            span: Span::TwoIfRoomy,
             items: first,
         },
         CardSpec {
-            wide: true,
+            span: Span::TwoIfRoomy,
             items: second,
         },
         CardSpec {
-            wide: true,
+            span: Span::TwoIfRoomy,
             items: third,
         },
     ]

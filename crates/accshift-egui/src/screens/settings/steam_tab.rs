@@ -18,7 +18,7 @@ use accshift_app::i18n::{translate, Locale};
 use egui::{pos2, vec2, Context, Id, Rect, Ui};
 
 use super::platform_tab::{self, error_color, input_row, RED};
-use super::{CardSpec, Ctx, Item as CardItem, View};
+use super::{CardSpec, Ctx, Item as CardItem, Span, View};
 use crate::app::platforms::{PlatformDef, RuntimeOs};
 use crate::app::settings_panel::{
     Cs2Form, Cs2Status, NumericField, SettingFlag, SettingsAction, SettingsPanel,
@@ -137,7 +137,7 @@ pub(super) fn cards(
     let cs2 = panel.cs2.as_ref().unwrap_or(&fallback);
     vec![
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Title(t("settings.accountDisplay")),
                 toggle(
@@ -163,7 +163,7 @@ pub(super) fn cards(
             ],
         },
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Title(t("settings.steamLaunch")),
                 toggle(
@@ -189,7 +189,7 @@ pub(super) fn cards(
             ],
         },
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Title(t("settings.steamInstallation")),
                 CardItem::Platform(platform_tab::Item::Path {
@@ -207,7 +207,7 @@ pub(super) fn cards(
             ],
         },
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Title(t("settings.steamApiAndData")),
                 CardItem::Steam(Item::ApiKey {
@@ -237,7 +237,7 @@ pub(super) fn cards(
             ],
         },
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Steam(Item::Cs2Title {
                     title: t("settings.cs2Bridge"),

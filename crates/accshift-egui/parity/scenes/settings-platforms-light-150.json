@@ -35,16 +35,16 @@
       "shot": "platforms"
     },
     {
-      "move": [350, 238]
+      "move": [434, 207]
     },
     {
       "wait": 300
     },
     {
-      "shot": "hover-chip"
+      "shot": "hover-tile"
     },
     {
-      "click": [350, 292]
+      "click": [583, 207]
     },
     {
       "move": [430, 5]
@@ -56,7 +56,7 @@
       "shot": "toggled"
     },
     {
-      "click": [400, 124]
+      "click": [700, 124]
     },
     {
       "text": "ub"
@@ -92,7 +92,7 @@
       "key": "Backspace"
     },
     {
-      "click": [700, 380]
+      "click": [500, 65]
     },
     {
       "wait": 300

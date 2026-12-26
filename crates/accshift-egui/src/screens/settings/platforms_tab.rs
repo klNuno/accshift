@@ -1,23 +1,24 @@
-//! The Platforms tab: the platform chips and their search, the
+//! The Platforms tab: the platform tiles and their search, the
 //! startup card (default platform, personas) and the custom platforms card
 //! of the descriptor folder.
 //!
 //! ```text
 //! .settings-grid
-//!   section.card.card-wide  .card-title-row (h3, search pill), .platforms
+//!   section.card.card-wide  .card-title-row (h3, search pill), the tiles
 //!   section.card            h3, .field (startup select), the personas chip
 //!   section.card.card-wide  h3, .descriptor-head, .descriptor-actions,
 //!                           notice or error, loaded list, problems
 //! ```
 //!
-//! Every platform of the registry is `implemented`: a chip is locked when
+//! Every platform of the registry is `implemented`: a tile is locked when
 //! its platform does not run on this system and is not already on.
 
 use accshift_app::i18n::{translate, Locale};
 use egui::accesskit::{Role, Toggled};
 use egui::{pos2, vec2, Context, Id, Rect, Sense, Ui, WidgetInfo};
 
-use super::{CardSpec, Control, Ctx, Item as CardItem, View};
+use super::platform_tiles::{self, Tile};
+use super::{CardSpec, Control, Ctx, Item as CardItem, Span, View};
 use crate::app::settings_panel::{SettingFlag, SettingsAction, SettingsPanel};
 use crate::theme::Rgba;
 use crate::ui::anim;
@@ -34,8 +35,6 @@ pub fn search_id() -> Id {
     Id::unique("settings-platform-search")
 }
 
-/// `.platforms { gap: 8px }`.
-const CHIP_GAP: f32 = 8.0;
 /// `.descriptor-head`, `.descriptor-list { gap: 4px }`.
 const LIST_GAP: f32 = 4.0;
 /// `.descriptor-actions`, `.descriptor-row { gap: 8px }`.
@@ -62,6 +61,9 @@ const ICON_SEARCH: &[u8] = concat!(
 pub enum Item {
     /// `.card-title-row`: the h3 and the search pill.
     SearchRow(String),
+    /// One tile per platform the search keeps.
+    Tiles(Vec<Tile>),
+    /// The personas switch.
     Chip(Chip),
     Para(String, Para),
     /// `.descriptor-actions`.
@@ -81,14 +83,10 @@ pub enum Item {
 
 /// `.platform-chip`: a `role="switch"` button.
 pub struct Chip {
-    /// The platform id.
-    pub key: String,
     pub label: String,
-    /// `.platform-status`, empty for none.
+    /// `.platform-status`, under the label.
     pub status: String,
     pub enabled: bool,
-    /// `disabled` (`.disabled`): not selectable and not on.
-    pub locked: bool,
     /// `--chip-accent`.
     pub accent: Rgba,
     pub action: SettingsAction,
@@ -215,7 +213,7 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
     let d = &panel.draft;
     let os = view.runtime_os;
     let query = panel.platform_search.trim().to_lowercase();
-    let chips: Vec<CardItem> = view
+    let tiles: Vec<Tile> = view
         .platforms
         .iter()
         .filter(|p| {
@@ -228,34 +226,33 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
             let selectable = p.supports(os);
             // Where a platform came from is worth saying: a descriptor the
             // user wrote is theirs to fix.
-            let status = if !selectable {
+            let note = if !selectable {
                 t("settings.platformUnsupportedOs")
             } else if p.user_provided {
                 t("settings.platformUserProvided")
             } else {
                 String::new()
             };
-            CardItem::Platforms(Item::Chip(Chip {
+            Tile {
                 key: p.id.clone(),
-                label: p.name.clone(),
-                status,
+                name: p.name.clone(),
+                note,
                 enabled,
                 locked: !selectable && !enabled,
                 accent: p.accent,
-                action: SettingsAction::TogglePlatform(p.id.clone()),
-            }))
+            }
         })
         .collect();
-    let list = if chips.is_empty() {
+    let list = if tiles.is_empty() {
         CardItem::Platforms(Item::Para(
             t("settings.platformSearchNoResults"),
             Para::NoResults,
         ))
     } else {
-        CardItem::Stack(CHIP_GAP, chips)
+        CardItem::Platforms(Item::Tiles(tiles))
     };
     let mut cards = vec![CardSpec {
-        wide: true,
+        span: Span::Row,
         items: vec![
             CardItem::Platforms(Item::SearchRow(t("settings.platforms"))),
             list,
@@ -282,7 +279,7 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
         .position(|p| p.id == d.default_platform_id)
         .unwrap_or(0);
     cards.push(CardSpec {
-        wide: false,
+        span: Span::One,
         items: vec![
             CardItem::Title(t("settings.startupAndExtras")),
             CardItem::Field {
@@ -296,11 +293,9 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
                 },
             },
             CardItem::Platforms(Item::Chip(Chip {
-                key: "personas".into(),
                 label: t("personas.title"),
                 status: t("settings.personasHint"),
                 enabled: d.personas_enabled,
-                locked: false,
                 accent: PERSONAS_ACCENT,
                 action: SettingsAction::Toggle(SettingFlag::Personas),
             })),
@@ -399,7 +394,10 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
         )));
         items.push(CardItem::Stack(LIST_GAP, problems));
     }
-    cards.push(CardSpec { wide: true, items });
+    cards.push(CardSpec {
+        span: Span::One,
+        items,
+    });
     cards
 }
 
@@ -422,17 +420,13 @@ fn chip_layout(ctx: &Context, v: &crate::app::vars::Vars, chip: &Chip, width: f3
         .map_or(0.0, |l| l.height)
     };
     let measure = |s: &str, style: &TextStyle| text::measure(ctx, s, style).unwrap_or(0.0);
-    let mut main_w = measure(&chip.label, &chip_label_style(v));
+    let main_w = measure(&chip.label, &chip_label_style(v))
+        .max(measure(&chip.status, &chip_status_style(v)));
     let label_h = wrap(&chip.label, &chip_label_style(v));
-    let mut main_h = label_h;
-    if !chip.status.is_empty() {
-        main_w = main_w.max(measure(&chip.status, &chip_status_style(v)));
-        main_h += MAIN_GAP + wrap(&chip.status, &chip_status_style(v));
-    }
     ChipLayout {
         main_w: main_w.min(avail),
         label_h,
-        main_h,
+        main_h: label_h + MAIN_GAP + wrap(&chip.status, &chip_status_style(v)),
     }
 }
 
@@ -459,6 +453,7 @@ pub(super) fn height(ctx: &Context, c: &Ctx, item: &Item, width: f32) -> f32 {
     let v = &c.view.vars;
     match item {
         Item::SearchRow(_) => search_h(ppp) + 8.0 + snap::border_width(1.0, ppp),
+        Item::Tiles(tiles) => platform_tiles::height(tiles.len(), width, ppp),
         Item::Chip(chip) => {
             chip_layout(ctx, v, chip, width).main_h.max(SWITCH.y) + 2.0 * chip_pad_y(ppp)
         }
@@ -527,8 +522,9 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
                 out.push(SettingsAction::PlatformSearch(text));
             }
         }
+        Item::Tiles(tiles) => out.extend(platform_tiles::paint(ui, r, c, tiles)),
         Item::Chip(chip) => {
-            if platform_chip(ui, r, c.scope.with(("chip", chip.key.as_str())), c, chip) {
+            if personas_chip(ui, r, c.scope.with("personas-chip"), c, chip) {
                 out.push(chip.action.clone());
             }
         }
@@ -565,42 +561,36 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
             id: descriptor_id,
             busy,
         } => {
-            let name_style = TextStyle::new(12.0, 400)
-                .line_height(LineHeight::Number(1.5))
-                .nowrap(false)
-                .color(v.fg.to_color32());
-            let code_style = TextStyle::new(11.0, 400)
-                .family("monospace")
-                .line_height(LineHeight::Number(1.5))
-                .nowrap(false)
-                .color(v.fg_subtle.to_color32());
-            let name_w = text::measure(&ctx, name, &name_style).unwrap_or(0.0);
-            text::paint(
-                ui.painter(),
-                Rect::from_min_size(
-                    pos2(r.left(), r.top() + snap::centre(r.height(), 18.0, ppp)),
-                    vec2(name_w + 1.0, 18.0),
-                ),
-                name,
-                &name_style,
-            );
-            let code_w = text::measure(&ctx, descriptor_id, &code_style).unwrap_or(0.0);
-            text::paint(
-                ui.painter(),
-                Rect::from_min_size(
-                    pos2(
-                        r.left() + name_w + ROW_GAP,
-                        r.top() + snap::centre(r.height(), 16.5, ppp),
-                    ),
-                    vec2(code_w + 1.0, 16.5),
-                ),
-                descriptor_id,
-                &code_style,
-            );
             let label = translate(c.locale, "descriptor.remove");
             let style = row_button_style(v, false);
             let size = button::size(&ctx, &label, &style);
             let rect = Rect::from_min_size(pos2(r.right() - size.x, r.top()), size);
+            let name_style = TextStyle::new(12.0, 400)
+                .line_height(LineHeight::Number(1.5))
+                .nowrap(true)
+                .color(v.fg.to_color32());
+            let code_style = TextStyle::new(11.0, 400)
+                .family("monospace")
+                .line_height(LineHeight::Number(1.5))
+                .nowrap(true)
+                .color(v.fg_subtle.to_color32());
+            // The name, then the id in what it leaves before the button.
+            let end = rect.left() - ROW_GAP;
+            let mut x = r.left();
+            for (s, style, line) in [
+                (name, &name_style, 18.0),
+                (descriptor_id, &code_style, 16.5),
+            ] {
+                let w = text::measure(&ctx, s, style).unwrap_or(0.0) + 1.0;
+                let w = w.min(end - x);
+                if w <= 0.0 {
+                    break;
+                }
+                let at = pos2(x, r.top() + snap::centre(r.height(), line, ppp));
+                let line = Rect::from_min_size(at, vec2(w, line));
+                text::paint(ui.painter(), line, s, style);
+                x += w - 1.0 + ROW_GAP;
+            }
             let props = ButtonProps {
                 label: &label,
                 aria_label: None,
@@ -726,22 +716,12 @@ fn search_pill(ui: &mut Ui, pill: Rect, c: &Ctx) -> Option<String> {
 
 /// `.platform-chip`: name and status on the left, the switch on the right.
 /// True when it was activated.
-fn platform_chip(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, chip: &Chip) -> bool {
+fn personas_chip(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, chip: &Chip) -> bool {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let v = &c.view.vars;
-    let active = !chip.locked;
-    let response = ui.interact(
-        rect,
-        id,
-        if active {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    response
-        .widget_info(|| WidgetInfo::selected(Role::CheckBox, active, chip.enabled, &chip.label));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, chip.enabled, &chip.label));
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(Role::Switch);
         node.set_toggled(if chip.enabled {
@@ -750,19 +730,15 @@ fn platform_chip(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, chip: &Chip) -> bool 
             Toggled::False
         });
     });
-    let focused = active && take_focus(ui, &response);
-    let hovered = active && response.hovered();
-    let (border, bg) = if hovered {
+    let focused = take_focus(ui, &response);
+    let (border, bg) = if response.hovered() {
         (chip.accent.mix(0.55, v.border), v.bg_card.mix(0.84, WHITE))
     } else {
         (v.border, v.bg_card.mix(0.88, WHITE))
     };
     let border = anim::transition(&ctx, id.with("border"), border, &T120);
     let bg = anim::transition(&ctx, id.with("bg"), bg, &T120);
-    let mut painter = ui.painter().clone();
-    if chip.locked {
-        painter.multiply_opacity(0.55);
-    }
+    let painter = ui.painter().clone();
     let boxed = snap::rect(rect, ppp);
     BoxStyle {
         background: bg,
@@ -783,13 +759,11 @@ fn platform_chip(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, chip: &Chip) -> bool 
         vec2(l.main_w, l.main_h),
     );
     text::paint(&painter, main, &chip.label, &chip_label_style(v));
-    if !chip.status.is_empty() {
-        let status = Rect::from_min_size(
-            pos2(main.left(), main.top() + l.label_h + MAIN_GAP),
-            vec2(l.main_w, 0.0),
-        );
-        text::paint(&painter, status, &chip.status, &chip_status_style(v));
-    }
+    let status = Rect::from_min_size(
+        pos2(main.left(), main.top() + l.label_h + MAIN_GAP),
+        vec2(l.main_w, 0.0),
+    );
+    text::paint(&painter, status, &chip.status, &chip_status_style(v));
     // `.toggle`: `--bg-elevated` or the accent, the knob sliding 16 px.
     let switch = Rect::from_min_size(
         pos2(
@@ -827,5 +801,5 @@ fn platform_chip(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, chip: &Chip) -> bool 
     focus_ring(ui, boxed, 10.0, 1.0, v, c.focus, focused);
     let keyed =
         focused && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter));
-    active && (response.clicked() || keyed)
+    response.clicked() || keyed
 }
