@@ -25,10 +25,17 @@ use egui::{
 use resvg::{tiny_skia, usvg};
 
 use crate::theme::Rgba;
+use crate::ui::paint::{self, Corners, Transform};
 use crate::ui::snap;
 
-/// SVG, device size in 1/64 px, sub-pixel offset in 1/16 px.
+/// SVG, device size in 1/64 px, sub-pixel offset in 1/16 px. For a picture:
+/// PNG, side in device px, 1 for greys, 0.
 type Key = (usize, u32, u8, u8);
+
+/// The corner radius of a picture, for a side of 1: an app icon's.
+const PICTURE_RADIUS: f32 = 0.225;
+/// The opacity of a picture in greys, next to the muted marks.
+const GREY_ALPHA: f32 = 0.7;
 
 #[derive(Clone, Default)]
 struct Cache(Arc<std::sync::Mutex<HashMap<Key, TextureHandle>>>);
@@ -38,6 +45,21 @@ fn cache(ctx: &Context) -> Cache {
         d.get_temp_mut_or_default::<Cache>(Id::unique("accshift::icon-cache"))
             .clone()
     })
+}
+
+/// The texture of `key`, made by `make` the first time.
+fn texture(ctx: &Context, key: Key, make: impl FnOnce() -> ColorImage) -> TextureHandle {
+    let cache = cache(ctx);
+    let mut map = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(key)
+        .or_insert_with(|| {
+            // LINEAR on the exact device grid samples texel centres, so it
+            // reads every texel once. The vendored software renderer's
+            // NEAREST takes `floor(u * w - 0.5)`, which skips or repeats a
+            // texel there on float noise.
+            ctx.load_texture(format!("icon-{key:?}"), make(), TextureOptions::LINEAR)
+        })
+        .clone()
 }
 
 /// Where Chromium paints an SVG root whose layout box starts at `min`
@@ -121,23 +143,9 @@ fn paint_device(
     let fx = (q.x - base.x * 16.0) as u8;
     let fy = (q.y - base.y * 16.0) as u8;
     let key: Key = (svg.as_ptr() as usize, (size * 64.0).round() as u32, fx, fy);
-    let texture = {
-        let cache = cache(ctx);
-        let mut map = cache.0.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(key)
-            .or_insert_with(|| {
-                // LINEAR on the exact device grid samples texel centres, so
-                // it reads every texel once. The vendored software
-                // renderer's NEAREST takes `floor(u * w - 0.5)`, which
-                // skips or repeats a texel there on float noise.
-                ctx.load_texture(
-                    format!("icon-{key:?}"),
-                    raster(svg, size, vec2(f32::from(fx), f32::from(fy)) / 16.0),
-                    TextureOptions::LINEAR,
-                )
-            })
-            .clone()
-    };
+    let texture = texture(ctx, key, || {
+        raster(svg, size, vec2(f32::from(fx), f32::from(fy)) / 16.0)
+    });
     let [w, h] = texture.size();
     let dest = Rect::from_min_size(base / ppp, vec2(w as f32 / ppp, h as f32 / ppp));
     let dest = t.map_or(dest, |t| t.inverse().mul_rect(dest));
@@ -175,9 +183,90 @@ fn raster(svg: &[u8], size: f32, offset: Vec2) -> ColorImage {
     ColorImage::new([w as usize, h as usize], pixels)
 }
 
+/// The square PNG `png` in the square `rect` (points), its corners rounded
+/// like an app icon's: in greys at `lit` 0, in its own colours at 1. The box
+/// is snapped, then moved by `shift` exactly, like the boxes around it.
+pub fn paint_picture(painter: &Painter, png: &'static [u8], rect: Rect, lit: f32, shift: Vec2) {
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point();
+    let (rect, side) = picture_box(rect, ppp);
+    let layer = |grey: bool, alpha: f32| {
+        let key: Key = (png.as_ptr() as usize, side, u8::from(grey), 0);
+        let texture = texture(ctx, key, || picture(png, side, grey));
+        paint::paint_image_transformed(
+            painter,
+            texture.id(),
+            rect,
+            Transform::translate(shift),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Corners::all(rect.width() * PICTURE_RADIUS),
+            Rgba::hex(0xffffff, alpha).to_color32(),
+        );
+    };
+    if lit < 1.0 {
+        layer(true, GREY_ALPHA);
+    }
+    if lit > 0.0 {
+        layer(false, lit.min(1.0));
+    }
+}
+
+/// Where a picture goes, in points, and its side in device pixels. One side
+/// for both axes: edges rounded one by one can make a box a pixel taller than
+/// wide, which would squash the texture.
+fn picture_box(rect: Rect, ppp: f32) -> (Rect, u32) {
+    let side = snap::round_device(rect.width() * ppp).max(1.0);
+    let min = snap::point(rect.min, ppp);
+    (
+        Rect::from_min_size(min, Vec2::splat(side / ppp)),
+        side as u32,
+    )
+}
+
+/// `png` scaled to `side` device pixels, in greys or in its own colours.
+fn picture(png: &[u8], side: u32, grey: bool) -> ColorImage {
+    use image::{imageops, ImageFormat};
+    let Ok(decoded) = image::load_from_memory_with_format(png, ImageFormat::Png) else {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
+    };
+    let decoded = if grey { decoded.grayscale() } else { decoded };
+    let filter = imageops::FilterType::Lanczos3;
+    let scaled = imageops::resize(&decoded.to_rgba8(), side, side, filter);
+    ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &scaled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_stays_square_on_the_device_grid() {
+        // A one-account persona cover at 100 %: its edges round to 65x64.
+        let laid = Rect::from_min_size(pos2(250.47, 104.14), Vec2::splat(64.05));
+        assert_eq!(snap::rect(laid, 1.0).size(), vec2(65.0, 64.0));
+        let (rect, side) = picture_box(laid, 1.0);
+        assert_eq!((rect.min, side), (pos2(250.0, 104.0), 64));
+        assert_eq!(rect.size(), vec2(64.0, 64.0));
+    }
+
+    #[test]
+    fn a_picture_fills_its_square_and_greys_out() {
+        use crate::ui::components::platform_icons::{Logo, PLATFORMS};
+        let mut seen = 0;
+        for (id, logo) in PLATFORMS {
+            let Logo::Picture(png) = logo else { continue };
+            seen += 1;
+            let decoded = image::load_from_memory(png).unwrap();
+            assert_eq!(decoded.width(), decoded.height(), "{id}");
+            let colour = picture(png, 44, false);
+            assert_eq!(colour.size, [44, 44]);
+            assert!(colour.pixels.iter().all(|p| p.a() == 255), "{id}");
+            let is_grey = |p: &Color32| p.r() == p.g() && p.g() == p.b();
+            assert!(!colour.pixels.iter().all(is_grey), "{id}");
+            assert!(picture(png, 44, true).pixels.iter().all(is_grey), "{id}");
+        }
+        assert_eq!(seen, 4);
+    }
 
     #[test]
     fn svg_roots_snap_to_the_device_grid() {

@@ -2,7 +2,7 @@
 //! name, and the whole tile turns the platform on or off.
 
 use egui::accesskit::{Role, Toggled};
-use egui::{pos2, vec2, Id, Key, Rect, Sense, Ui, WidgetInfo};
+use egui::{pos2, vec2, Id, Key, Rect, Sense, Ui, Vec2, WidgetInfo};
 
 use super::shortcuts_tab::tip;
 use super::Ctx;
@@ -10,7 +10,7 @@ use crate::app::settings_panel::SettingsAction;
 use crate::theme::Rgba;
 use crate::ui::anim;
 use crate::ui::components::controls::{focus_ring, take_focus, T120, WHITE};
-use crate::ui::components::{icon, platform_icons};
+use crate::ui::components::platform_icons::{self, Logo};
 use crate::ui::paint::{Border, BoxStyle, Corners};
 use crate::ui::snap;
 use crate::ui::text::{self, LineHeight, TextAlign, TextStyle};
@@ -187,26 +187,35 @@ fn tile_button(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, tile: &Tile) -> bool {
         ),
         vec2(BADGE, BADGE),
     );
-    BoxStyle {
-        background: badge,
-        radius: Corners::all(BADGE_RADIUS),
-        ..BoxStyle::default()
+    let art = platform_icons::platform(&tile.key);
+    // A picture is a badge of its own.
+    if !matches!(art, Some(Logo::Picture(_))) {
+        BoxStyle {
+            background: badge,
+            radius: Corners::all(BADGE_RADIUS),
+            ..BoxStyle::default()
+        }
+        .paint(&painter, snap::rect(square, ppp));
     }
-    .paint(&painter, snap::rect(square, ppp));
     let centred = |h: f32| {
         Rect::from_min_size(
             pos2(square.left(), square.top() + snap::centre(BADGE, h, ppp)),
             vec2(BADGE, h),
         )
     };
-    match platform_icons::platform(&tile.key) {
-        Some(svg) => {
+    match art {
+        Some(picture @ Logo::Picture(_)) => {
+            let lit = if tile.enabled { 1.0f32 } else { 0.0 };
+            let lit = anim::transition(&ctx, id.with("lit"), lit, &T120);
+            picture.paint(&painter, square, logo, lit, Vec2::ZERO);
+        }
+        Some(mark) => {
             let r = centred(LOGO);
             let left = r.left() + snap::centre(BADGE, LOGO, ppp);
             let r = Rect::from_min_size(pos2(left, r.top()), vec2(LOGO, LOGO));
-            icon::paint(&painter, svg, r, logo, 1.0);
+            mark.paint(&painter, r, logo, 1.0, Vec2::ZERO);
         }
-        // A descriptor has no logo: its first two letters, as in the title bar.
+        // A user's descriptor has no logo: its first two letters, as in the title bar.
         None => {
             let short: String = tile.name.chars().take(2).collect();
             let style = TextStyle::new(16.0, 600)

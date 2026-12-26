@@ -1,8 +1,8 @@
 // The key image: the account's avatar when the CLI names a local file,
-// else the platform logo on a dark tile.
+// else the platform logo: a game's icon, or a mark on a brand coloured tile.
 
 import path from "node:path";
-import { PLATFORM_ICON_PATHS } from "./platform-icons.js";
+import { PLATFORM_ICON_PATHS, PLATFORM_PICTURES } from "./platform-icons.js";
 
 /** Brand colours of the tiles; any other platform gets the accshift purple. */
 const TILE_COLORS = {
@@ -19,10 +19,7 @@ const TILE_COLORS = {
   rockstar: "#b57a00",
   claude: "#c6613f",
   antigravity: "#1a73e8",
-  genshin: "#12877c",
-  starrail: "#c23d88",
-  zenless: "#c4660a",
-  petitplanet: "#3f8a2a",
+  chatgpt: "#0d0d0d",
 };
 const DEFAULT_TILE = "#a855f7";
 
@@ -44,11 +41,13 @@ const IMAGE_TYPES = {
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 /**
- * The 144x144 SVG tile of a platform, as a data URL Stream Deck accepts.
+ * A platform's logo as a data URL Stream Deck accepts: a game's PNG icon, else
+ * a 144x144 SVG tile.
  * @param {string} platformId
  */
 export function platformKeyImage(platformId) {
   const id = String(platformId ?? "").toLowerCase();
+  if (PLATFORM_PICTURES[id]) return PLATFORM_PICTURES[id];
   const d = PLATFORM_ICON_PATHS[id] ?? FALLBACK_PATH;
   const fill = TILE_COLORS[id] ?? DEFAULT_TILE;
   const svg =

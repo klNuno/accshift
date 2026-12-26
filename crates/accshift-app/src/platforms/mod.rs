@@ -6,7 +6,7 @@
 //! - [`adapter::PlatformAdapter`] holds account shapes, switch, add flow, labels,
 //!   context menu entries, warnings and toast wording for one platform.
 //! - [`steam`], [`riot`], [`roblox`] and [`generic`] hold the per-platform pieces.
-//! - [`warnings`], [`card`], [`path_error`] and [`icons`] hold shared models.
+//! - [`warnings`], [`card`] and [`path_error`] hold shared models.
 //!
 //! Every user-facing string is a [`crate::text::Text`] (an i18n key plus
 //! parameters) resolved at draw time. Every backend call goes through
@@ -18,7 +18,6 @@ pub mod api;
 pub mod card;
 pub mod descriptors;
 pub mod generic;
-pub mod icons;
 pub mod path_error;
 pub mod registry;
 pub mod riot;

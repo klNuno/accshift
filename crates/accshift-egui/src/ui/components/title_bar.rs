@@ -21,7 +21,7 @@ use egui::accesskit::Role;
 use egui::emath::TSTransform;
 use egui::{
     pos2, vec2, Color32, FontId, Id, LayerId, Order, PointerButton, Rect, Response, Sense, Ui,
-    WidgetInfo,
+    Vec2, WidgetInfo,
 };
 
 use accshift_app::actions::keyboard::{shortcut_label, KeyCommand};
@@ -29,7 +29,7 @@ use accshift_app::i18n::{translate, Locale};
 
 use super::icon;
 use super::onboarding;
-use super::platform_icons;
+use super::platform_icons::{self, Logo};
 use crate::app::platforms::{PlatformDef, RuntimeOs};
 use crate::app::vars::Vars;
 use crate::app::Action;
@@ -440,7 +440,7 @@ fn tabs(ui: &mut Ui, bar: Rect, content_h: f32, props: &TitleBarProps, actions: 
     struct Tab<'a> {
         key: &'a str,
         name: String,
-        svg: Option<&'static [u8]>,
+        logo: Option<Logo>,
         accent: Rgba,
         active: bool,
         unavailable: bool,
@@ -450,7 +450,7 @@ fn tabs(ui: &mut Ui, bar: Rect, content_h: f32, props: &TitleBarProps, actions: 
         list.push(Tab {
             key: "__personas__",
             name: translate(props.locale, "titlebar.personas"),
-            svg: Some(platform_icons::PERSONAS),
+            logo: Some(Logo::Mark(platform_icons::PERSONAS)),
             accent: Rgba::hex(platform_icons::PERSONAS_ACCENT, 1.0),
             active: props.personas_active,
             unavailable: false,
@@ -460,7 +460,7 @@ fn tabs(ui: &mut Ui, bar: Rect, content_h: f32, props: &TitleBarProps, actions: 
         list.push(Tab {
             key: &platform.id,
             name: platform.name.clone(),
-            svg: platform_icons::platform(&platform.id),
+            logo: platform_icons::platform(&platform.id),
             accent: platform.accent,
             active: !props.show_settings
                 && !props.personas_active
@@ -535,8 +535,11 @@ fn tabs(ui: &mut Ui, bar: Rect, content_h: f32, props: &TitleBarProps, actions: 
             ..BoxStyle::default()
         }
         .paint(&painter, rect);
-        match tab.svg {
-            Some(svg) => icon::paint(&painter, svg, centred(rect, 16.0, ui), fg, 1.0),
+        // In plain greys, two game icons look the same at this size.
+        let lit = if tab.active { 1.0f32 } else { 0.5 };
+        let lit = anim::transition(&ctx, id.with("lit"), lit, &T120);
+        match tab.logo {
+            Some(logo) => logo.paint(&painter, centred(rect, 16.0, ui), fg, lit, Vec2::ZERO),
             None => {
                 // `.tab-text`: the first two characters, 11px 600.
                 let short: String = tab.name.chars().take(2).collect();

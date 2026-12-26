@@ -4,9 +4,9 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { avatarKeyImage, keyImage, MAX_AVATAR_BYTES, platformKeyImage } from "../src/key-image.js";
-import { PLATFORM_ICON_PATHS } from "../src/platform-icons.js";
+import { PLATFORM_ICON_PATHS, PLATFORM_PICTURES } from "../src/platform-icons.js";
 import { icnsPng } from "../scripts/icns.mjs";
-import { readRustIcons } from "../scripts/sync-icons.mjs";
+import { readRustIcons, readRustPictures } from "../scripts/sync-icons.mjs";
 
 const svgOf = (dataUrl) => {
   assert.match(dataUrl, /^data:image\/svg\+xml;base64,/);
@@ -27,14 +27,23 @@ const files = (map) => ({
 describe("key images", () => {
   test("platform icons match the GUI", () => {
     const rust = readRustIcons();
-    assert.equal(Object.keys(rust).length, 17);
+    assert.equal(Object.keys(rust).length, 14);
     assert.deepEqual({ ...PLATFORM_ICON_PATHS }, rust);
+    const pictures = readRustPictures();
+    assert.equal(Object.keys(pictures).length, 4);
+    assert.deepEqual({ ...PLATFORM_PICTURES }, pictures);
   });
 
   test("a platform tile carries that platform's logo", () => {
     const svg = svgOf(platformKeyImage("Steam"));
     assert.match(svg, /width="144" height="144"/);
     assert.ok(svg.includes(PLATFORM_ICON_PATHS.steam));
+  });
+
+  test("a game shows its own icon", () => {
+    const [type, data] = platformKeyImage("genshin").split(",");
+    assert.equal(type, "data:image/png;base64");
+    assert.equal(Buffer.from(data, "base64").readUInt32BE(0), 0x89504e47);
   });
 
   test("a platform without a logo gets the generic tile", () => {

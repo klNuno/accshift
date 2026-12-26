@@ -40,7 +40,8 @@ use crate::ui::a11y;
 use crate::ui::anim::{self, Timing, Transition};
 use crate::ui::backdrop_filter::Mark;
 use crate::ui::components::controls::{button, scroll, FocusCtx};
-use crate::ui::components::{context_click_pos, icon, platform_icons};
+use crate::ui::components::platform_icons::{self, Logo};
+use crate::ui::components::{context_click_pos, icon};
 use crate::ui::paint::{self, Border, BoxStyle, Corners, Transform};
 use crate::ui::text::{self, LineHeight, TextStyle};
 use crate::ui::{dashed_border, snap};
@@ -675,8 +676,8 @@ pub(super) fn paint_cover(
                 }
             }
             None => {
-                let svg = platform_icons::platform(&assignment.platform_id)
-                    .unwrap_or(platform_icons::PERSONAS);
+                let logo = platform_icons::platform(&assignment.platform_id)
+                    .unwrap_or(Logo::Mark(platform_icons::PERSONAS));
                 // `width="45%" height="45%"`: the box, then the square
                 // drawing centred in it (`xMidYMid meet`).
                 let (bw, bh) = (tile.width() * 0.45, tile.height() * 0.45);
@@ -687,13 +688,17 @@ pub(super) fn paint_cover(
                         snap::centre(tile.height(), bh, ppp),
                     );
                 let inner = vec2((bw - s) / 2.0, (bh - s) / 2.0);
-                icon::paint_shifted(
+                // A picture stays on the device grid at rest.
+                let (at, shift) = match logo {
+                    Logo::Mark(_) => (at, inner + shift),
+                    Logo::Picture(_) => (at + inner, shift),
+                };
+                logo.paint(
                     painter,
-                    svg,
                     Rect::from_min_size(at, vec2(s, s)),
                     accent.mix(0.75, v.fg_muted),
                     1.0,
-                    inner + shift,
+                    shift,
                 );
             }
         }
