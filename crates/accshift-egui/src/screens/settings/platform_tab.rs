@@ -16,7 +16,7 @@
 use accshift_app::i18n::{translate, Locale};
 use egui::{pos2, vec2, Context, Id, Rect, Ui};
 
-use super::{CardSpec, Ctx, Item as CardItem, View};
+use super::{CardSpec, Ctx, Item as CardItem, Span, View};
 use crate::app::platforms::{PlatformDef, RuntimeOs};
 use crate::app::settings_panel::{SettingsAction, SettingsPanel};
 use crate::app::vars::Vars;
@@ -299,7 +299,7 @@ pub(super) fn cards(
         }
         return vec![
             CardSpec {
-                wide: false,
+                span: Span::One,
                 items: vec![
                     CardItem::Title(t("settings.accountDisplay")),
                     last_login(panel, l, platform, "settings.showRobloxLastLogin", true),
@@ -315,7 +315,7 @@ pub(super) fn cards(
                 ],
             },
             CardSpec {
-                wide: false,
+                span: Span::One,
                 items: cookie,
             },
         ];
@@ -325,7 +325,7 @@ pub(super) fn cards(
     };
     vec![
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Title(t("settings.accountDisplay")),
                 last_login(
@@ -338,7 +338,7 @@ pub(super) fn cards(
             ],
         },
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 CardItem::Title(t(tab.title_key)),
                 CardItem::Platform(Item::Path {

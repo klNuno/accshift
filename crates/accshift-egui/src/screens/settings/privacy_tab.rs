@@ -4,7 +4,7 @@
 use accshift_app::i18n::Locale;
 use accshift_app::settings::StreamerMode;
 
-use super::{tr, CardSpec, Control, InputField, Item};
+use super::{tr, CardSpec, Control, InputField, Item, Span};
 use crate::app::settings_panel::{NumericField, SettingFlag, SettingsAction, SettingsPanel};
 use crate::ui::components::controls::text_input::InputKind;
 
@@ -13,7 +13,7 @@ pub(super) fn cards(panel: &SettingsPanel, l: Locale) -> Vec<CardSpec> {
     let t = |k: &str| tr(l, k);
     let mut cards = vec![
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: vec![
                 Item::Title(t("settings.privacy")),
                 Item::Field {
@@ -46,7 +46,7 @@ pub(super) fn cards(panel: &SettingsPanel, l: Locale) -> Vec<CardSpec> {
             ],
         },
         CardSpec {
-            wide: false,
+            span: Span::One,
             items: security(panel, l),
         },
         backup(panel, l),
@@ -158,7 +158,10 @@ fn backup(panel: &SettingsPanel, l: Locale) -> CardSpec {
             action: SettingsAction::CheckRestoredAccounts,
         });
     }
-    CardSpec { wide: false, items }
+    CardSpec {
+        span: Span::One,
+        items,
+    }
 }
 
 /// The telemetry card, two columns wide: its modes once loaded, a retry
@@ -167,7 +170,7 @@ fn telemetry(panel: &SettingsPanel, l: Locale) -> Option<CardSpec> {
     let t = |k: &str| tr(l, k);
     let Some(tel) = &panel.telemetry else {
         return panel.telemetry_error.then(|| CardSpec {
-            wide: true,
+            span: Span::TwoIfRoomy,
             items: vec![
                 Item::Title(t("settings.telemetry")),
                 Item::Hint(t("settings.telemetryLoadFailed"), false),
@@ -215,5 +218,8 @@ fn telemetry(panel: &SettingsPanel, l: Locale) -> Option<CardSpec> {
             action: SettingsAction::ExportTelemetry,
         });
     }
-    Some(CardSpec { wide: true, items })
+    Some(CardSpec {
+        span: Span::TwoIfRoomy,
+        items,
+    })
 }

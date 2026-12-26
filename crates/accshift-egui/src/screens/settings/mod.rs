@@ -30,6 +30,7 @@ mod nav;
 #[cfg(test)]
 pub(crate) use nav::rail_offset;
 mod platform_tab;
+mod platform_tiles;
 mod platforms_tab;
 mod privacy_tab;
 mod rows;
@@ -130,8 +131,7 @@ enum Item {
     /// A hint closing the field before it: the field's 8 px gap after the
     /// control instead of the card's 12.
     FieldHint(String, bool),
-    /// Children with a gap of their own (the platform chips, the descriptor
-    /// head and list).
+    /// Children with a gap of their own (the descriptor head and list).
     Stack(f32, Vec<Item>),
     /// One of the Platforms tab's own items.
     Platforms(platforms_tab::Item),
@@ -226,8 +226,17 @@ impl InputField {
 
 struct CardSpec {
     items: Vec<Item>,
-    /// Spans two columns on a viewport wider than 980 px.
-    wide: bool,
+    span: Span,
+}
+
+/// The columns a card takes in the grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Span {
+    One,
+    /// Two on a viewport wider than 980 px.
+    TwoIfRoomy,
+    /// Two whenever the grid has them.
+    Two,
 }
 
 fn field_label_style(v: &Vars) -> TextStyle {

@@ -5,7 +5,7 @@ use accshift_app::i18n::{Locale, LANGUAGE_OPTIONS};
 use accshift_app::lifecycle::updater::APP_VERSION;
 use accshift_app::settings::AnimationsMode;
 
-use super::{tr, CardSpec, Control, Item, View};
+use super::{tr, CardSpec, Control, Item, Span, View};
 use crate::app::platforms::RuntimeOs;
 use crate::app::settings_panel::{
     update_row, version_line, NumericField, SettingFlag, SettingsAction, SettingsPanel,
@@ -189,7 +189,10 @@ pub(super) fn cards(panel: &SettingsPanel, view: &View, l: Locale) -> Vec<CardSp
     cards.push(about(panel, l));
     cards
         .into_iter()
-        .map(|items| CardSpec { items, wide: false })
+        .map(|items| CardSpec {
+            items,
+            span: Span::One,
+        })
         .collect()
 }
 

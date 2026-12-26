@@ -5,7 +5,7 @@ use egui::{pos2, vec2, Context, Pos2, Rect};
 
 use super::{
     hint_style, platform_tab, platforms_tab, shortcuts_tab, steam_tab, theme_grid, CardSpec,
-    Control, Ctx, Item,
+    Control, Ctx, Item, Span,
 };
 use crate::ui::components::controls::card;
 use crate::ui::components::controls::{button, scroll, slider, text_input, toggle};
@@ -106,14 +106,14 @@ impl CardItems {
 }
 
 /// Grid placement: the `(column, row, span)` of each card.
-fn place(cards: &[CardSpec], cols: usize, wide_spans: bool) -> Vec<(usize, usize, usize)> {
+fn place(cards: &[CardSpec], cols: usize, roomy: bool) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let (mut col, mut row) = (0, 0);
     for spec in cards {
-        let span = if spec.wide && wide_spans {
-            cols.min(2)
-        } else {
-            1
+        let span = match spec.span {
+            Span::Two => cols.min(2),
+            Span::TwoIfRoomy if roomy => cols.min(2),
+            _ => 1,
         };
         if col + span > cols {
             col = 0;

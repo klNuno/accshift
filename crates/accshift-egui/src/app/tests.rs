@@ -18,6 +18,7 @@ mod held;
 mod keyboard;
 mod native_regressions;
 mod palette;
+mod platform_tiles;
 mod pump;
 mod real_unreadable;
 mod rest;
