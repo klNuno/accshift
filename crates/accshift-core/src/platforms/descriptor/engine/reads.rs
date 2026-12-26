@@ -75,6 +75,18 @@ impl DescriptorService {
         Ok(self.accounts_in(&self.read_view(app)?))
     }
 
+    /// The label an account is shown with: its own, else what the launcher calls
+    /// it. That is stored with the next capture, not by a read.
+    fn shown_label(&self, view: &ReadView<'_>, id: &str, label: &str) -> String {
+        if self.is_named(id, label) {
+            return label.to_string();
+        }
+        let live = view.runtime.profile.identity.current == CurrentSource::Identity
+            && view.current.as_deref() == Some(id);
+        self.launcher_name(&view.runtime, view.snapshots.as_deref(), id, live)
+            .unwrap_or_else(|| label.to_string())
+    }
+
     pub(super) fn accounts_in(&self, view: &ReadView<'_>) -> Vec<DescriptorAccount> {
         let runtime = &view.runtime;
         let blocked = self.blocked_ids(&view.cfg);
@@ -110,8 +122,8 @@ impl DescriptorService {
             accounts.push(DescriptorAccount {
                 snapshot_saved: self.has_snapshot_in(view.snapshots.as_deref(), &id),
                 previous_session: self.has_previous_in(view.snapshots.as_deref(), &id),
+                label: self.shown_label(view, &id, &account.label),
                 account_id: id,
-                label: account.label.clone(),
                 last_used_at: account.last_used_at,
             });
         }
@@ -124,7 +136,7 @@ impl DescriptorService {
             }
             accounts.push(DescriptorAccount {
                 account_id: id.clone(),
-                label: String::new(),
+                label: self.shown_label(view, id, ""),
                 last_used_at: None,
                 snapshot_saved: self.has_snapshot_in(view.snapshots.as_deref(), id),
                 previous_session: self.has_previous_in(view.snapshots.as_deref(), id),

@@ -135,6 +135,8 @@ pub struct AddFlowContext<'a> {
 pub enum AddFlowEvent {
     /// Show a toast.
     Toast(Toast),
+    /// Show one that stays until the user takes it down.
+    StickyToast(Toast),
     /// Reload the accounts of the active tab.
     LoadAccounts(LoadOptions),
     /// An account was added: the app opens the rename prompt.
@@ -361,6 +363,9 @@ impl PlatformAddFlow {
             return;
         };
         let reconnect = flow.reconnect_id.is_some();
+        if status.already_listed && !reconnect {
+            return self.handle_already_listed(ctx, platform_id, status);
+        }
         if !reconnect {
             track(ctx.jobs, platform_id, |backend, id| {
                 backend.telemetry_track_account_added(id)
@@ -383,12 +388,7 @@ impl PlatformAddFlow {
                 (id, fetched.writes)
             }));
         }
-        if ctx.view.active_tab == platform_id {
-            self.events.push(AddFlowEvent::LoadAccounts(LoadOptions {
-                silent: true,
-                ..LoadOptions::default()
-            }));
-        }
+        self.reload_shown(ctx, platform_id);
         let text = match status.account_display_name.as_deref() {
             _ if reconnect => Text::key("session.reconnected"),
             Some(profile) if !profile.is_empty() => {
@@ -407,6 +407,33 @@ impl PlatformAddFlow {
                     display_name: status.account_display_name.clone(),
                 });
             }
+        }
+    }
+
+    /// The setup ended on an account of the list: nothing was added and nothing
+    /// is renamed. The toast stays until it is read, for a user still in the
+    /// browser that signed in to that account by itself.
+    fn handle_already_listed(
+        &mut self,
+        ctx: &AddFlowContext<'_>,
+        platform_id: &str,
+        status: &AddFlowStatus,
+    ) {
+        self.reload_shown(ctx, platform_id);
+        let name = status.account_display_name.as_deref();
+        let name = name.or(status.account_id.as_deref()).unwrap_or_default();
+        let text = Text::with("platform.setupAlreadyListed", [("profile", name)]);
+        self.events
+            .push(AddFlowEvent::StickyToast(Toast::new(text, ToastKind::Info)));
+        self.stop();
+    }
+
+    fn reload_shown(&mut self, ctx: &AddFlowContext<'_>, platform_id: &str) {
+        if ctx.view.active_tab == platform_id {
+            self.events.push(AddFlowEvent::LoadAccounts(LoadOptions {
+                silent: true,
+                ..LoadOptions::default()
+            }));
         }
     }
 

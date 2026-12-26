@@ -357,6 +357,7 @@ impl PlatformService for RiotService {
             account_id: status.account_id,
             account_display_name: status.account_display_name,
             error_message: status.error_message,
+            already_listed: false,
         })
     }
 
@@ -368,6 +369,7 @@ impl PlatformService for RiotService {
             account_id: status.account_id,
             account_display_name: status.account_display_name,
             error_message: status.error_message,
+            already_listed: false,
         })
     }
 

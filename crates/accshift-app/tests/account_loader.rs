@@ -92,6 +92,7 @@ fn coalesces_duplicate_add_requests_while_setup_is_starting() {
                 account_id: None,
                 account_display_name: None,
                 error_message: None,
+                already_listed: false,
             }),
         }),
         "Steam",
@@ -240,6 +241,7 @@ fn late_add_results_leave_the_new_tab_alone_and_returning_reloads_the_added_acco
             account_id: None,
             account_display_name: None,
             error_message: None,
+            already_listed: false,
         }),
     };
     for result in [

@@ -25,7 +25,9 @@ impl DescriptorService {
                 .map(|root| root.display().to_string()),
         );
 
-        if self.require_snapshot(app, &runtime, &account_id).is_err() {
+        let no_copy = self.require_snapshot(app, &runtime, &account_id).is_err();
+        let first_copy = no_copy && self.is_signed_in(app, &runtime, &account_id);
+        if no_copy && !first_copy {
             plan.warn(format!(
                 "No snapshot stored for account {account_id}: the switch would fail here."
             ));
@@ -75,7 +77,7 @@ impl DescriptorService {
             plan.simple_step(PlanAction::Close, PlanTargetKind::Process, name, only);
         }
 
-        self.plan_restore(&runtime, &mut plan, &cache_dir);
+        self.plan_restore(&runtime, &mut plan, &cache_dir, first_copy);
 
         match self.resolve_executable(app) {
             Ok(exe) => {
@@ -174,10 +176,12 @@ impl DescriptorService {
         runtime: &Runtime<'_>,
         plan: &mut DryRunPlan,
         cache_dir: &Path,
+        first_copy: bool,
     ) {
         // Mirrors [`Self::stage_restore`]: an item missing from the snapshot
         // is removed live when the capture would have dropped it. With no
-        // snapshot at all the switch stops before this point.
+        // snapshot at all the switch stops before this point, unless the one it
+        // starts by taking is this account's: `first_copy`.
         const ABSENT: &str = "not in this account's snapshot";
         let held = cache_dir.exists();
         for item in StateItem::all(&runtime.profile.state) {
@@ -191,6 +195,13 @@ impl DescriptorService {
             };
             if snapshot.exists() {
                 plan.push(restore_step(item, target, &snapshot, ""));
+            } else if first_copy && matches!(capture_target(runtime, item), Ok((_, ""))) {
+                plan.push(restore_step(
+                    item,
+                    target,
+                    &snapshot,
+                    "from the capture above",
+                ));
             } else if held && item.clear_snapshot_when_source_missing() {
                 plan.simple_step(PlanAction::Delete, item.plan_kind(), target, ABSENT);
             } else {

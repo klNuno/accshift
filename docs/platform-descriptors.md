@@ -162,7 +162,7 @@ unfiltered.
 | `logTail`    | `path`, `lineContains`, `prefix`, `nearWord`, `tailBytes`. Read most recent line first, with shared access.         |
 | `jsonFile`   | `path`, `key`: member names joined by dots, `user.id`. The value is a text or a whole number.                       |
 | `iniFile`    | `path`, `section`, `key`. Without `section`, the lines above the first one. Names match in any case.                |
-| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord`, `epic`, `ea` and `rockstar`. |
+| `nativeHook` | `name` picks a compiled hook, `paths` gives it the locations it may work on. Allowed only for `riot`, `discord`, `epic`, `ea`, `rockstar` and `claude`. |
 
 `jsonFile` and `iniFile` read a UTF-8 file captured with the session: `path` is the
 `live` location of one of the `state.files`, written the same way. For `jsonFile` it
@@ -189,6 +189,28 @@ A value that does not fit `format` names nobody.
 `minLength`, `lowercase` and an optional `invalidMessage`. Account ids are joined
 into snapshot paths, so the charset is a path-traversal guard first and a sanity
 check second.
+
+`name`, optional, lists where the launcher keeps a name to show for the account, a
+user name or an email address. The first one that answers wins:
+
+| `kind`       | What it reads                                                                                                        |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `jsonFile`   | `path`, the `live` location of one of the `state.files`, and `key`. When the value is a signed token (a JWT), `claim` says which of its claims is the name. |
+| `credential` | `target`, one of the `state.credentials`, whose entry holds JSON, and `key`.                                         |
+| `nativeHook` | `name` and `paths`, for the same platforms as in `source`. It is asked about one account by its id.                  |
+
+```json
+"name": [
+  { "kind": "jsonFile", "path": "${LOCALAPPDATA}/Acme/session.json", "key": "tokens.id", "claim": "email" }
+]
+```
+
+`jsonFile` and `credential` are read in the account's own capture, or in the live
+session for the account that is signed in. A hook is only asked about that one: the
+name it gives is stored with the capture. A name is only shown: one the user typed
+always wins, two accounts may have the same one, and no account is ever told from
+another by it. Once captured it is kept in plain config: `key` must name something to
+show, never a token or a password.
 
 `current` is `identity` (read live every time) or `config` (remembered by us,
 for launchers that keep no readable marker). `discovery` widens the account list
@@ -263,7 +285,9 @@ bytes, except that a plain text (`REG_SZ`) loses the blanks around it. One that 
 nothing counts as missing. The flags that matter:
 
 - `snapshotMarker`: an account can be switched to only when at least one of its
-  markers holds something. An empty file or folder does not count.
+  markers holds something. An empty file or folder does not count. With `current` set
+  to `identity` and an id read in the session itself or by a hook, the account that is
+  signed in needs no capture: the switch takes it.
 - `clearOnSetup`: deleted when a setup flow clears the live session. When one of
   the items cannot be, the others are put back and nothing is added.
 - `removeLiveBeforeRestore`: for hidden or system files, which cannot be
@@ -413,6 +437,11 @@ opens again and the wait starts over.
 `adoptSignedIn` takes the session already on the machine as the new account,
 instead of wiping it and asking the user to sign in again. With `synthetic`, an add
 does it without being asked.
+
+When `clearOnSetup` deletes what the id is read from, or a hook reads it, an add also
+ends on an account that is already listed: a browser often signs in to the last one by
+itself. The session is captured again under that account, and the user is told that
+nothing was added.
 
 ### `successor`: a launcher that was replaced
 

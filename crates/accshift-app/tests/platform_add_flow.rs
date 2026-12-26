@@ -33,6 +33,7 @@ fn status(setup_id: &str, state: &str) -> AddFlowStatus {
         account_id: None,
         account_display_name: None,
         error_message: None,
+        already_listed: false,
     }
 }
 
@@ -426,6 +427,36 @@ fn descriptor_platform_from_start_to_success_asks_for_a_label() {
     );
     // GOG does not prime a profile.
     assert!(rig.backend.calls("steam_get_profile_info").is_empty());
+}
+
+/// The browser signed back in to an account of the list: the add ends, says
+/// so, and names nothing.
+#[test]
+fn an_add_that_ends_on_a_listed_account_says_so() {
+    let mut rig = Rig::new("claude");
+    rig.begin(
+        "claude",
+        setup_json("claude-1", "waiting_for_login", "", "", ""),
+    );
+    let mut ended = setup_json("claude-1", "ready", "id-1", "ada@example.com", "");
+    ended["alreadyListed"] = true.into();
+    rig.backend.push("platform_get_setup_status", Ok(ended));
+    let text = Text::with(
+        "platform.setupAlreadyListed",
+        [("profile", "ada@example.com")],
+    );
+    assert_eq!(
+        rig.tick(1500),
+        vec![
+            silent_load(),
+            AddFlowEvent::StickyToast(Toast::new(text, ToastKind::Info)),
+        ]
+    );
+    assert!(!rig.flow.is_active());
+    assert!(rig
+        .backend
+        .calls("telemetry_track_account_added")
+        .is_empty());
 }
 
 /// Every text the setup `s1` shows in `locale`.

@@ -202,6 +202,7 @@ pub(crate) fn make_setup_status(
         account_id: account_id.into(),
         account_display_name: display_name.into(),
         error_message: error.into(),
+        already_listed: false,
     }
 }
 
@@ -214,6 +215,10 @@ pub struct SetupStatus {
     pub account_id: String,
     pub account_display_name: String,
     pub error_message: String,
+    /// The setup ended on an account that was in the list already: the user, or
+    /// the browser for them, signed in to that one again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_listed: bool,
 }
 
 /// Riot's setup status when the signed-in session is not kept. The app

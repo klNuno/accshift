@@ -595,29 +595,34 @@ fn a_path_set_before_the_migration_does_not_start_the_old_launcher() {
 
 #[test]
 fn an_add_never_files_one_account_under_another() {
-    let pc = machine("epic-add-mixed");
-    put(&pc.new_launcher(), "binary");
-    pc.capture_new(ONE, Session::InFile);
-    let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
-    let poll = || {
-        let status = pc
-            .service
-            .get_setup_status(pc.ctx.clone(), &started.setup_id)
-            .unwrap();
-        (status.state, status.account_id)
-    };
-
     // A sign-in to one account went no further than its folder, then the
     // account already listed signed in.
-    let cache = pc.root.join("local/com.epicgames.eglv2/cache/prod/account");
-    fs::create_dir_all(cache.join(TWO)).unwrap();
-    pc.sign_in_new(ONE, Session::InFile);
-    assert_eq!(poll(), ("waiting_for_client".to_string(), String::new()));
+    let halfway = |tag: &str| {
+        let pc = machine(tag);
+        put(&pc.new_launcher(), "binary");
+        pc.capture_new(ONE, Session::InFile);
+        let started = pc.service.begin_setup(pc.ctx.clone(), Value::Null).unwrap();
+        let cache = pc.root.join("local/com.epicgames.eglv2/cache/prod/account");
+        fs::create_dir_all(cache.join(TWO)).unwrap();
+        pc.sign_in_new(ONE, Session::InFile);
+        (pc, started.setup_id)
+    };
+    let poll = |pc: &Machine, setup_id: &str| {
+        let status = pc.service.get_setup_status(pc.ctx.clone(), setup_id);
+        let status = status.unwrap();
+        (status.state, status.account_id, status.already_listed)
+    };
+    let (pc, setup_id) = halfway("epic-add-mixed");
+    let ended = ("ready".to_string(), ONE.to_string(), true);
+    assert_eq!(poll(&pc, &setup_id), ended);
     assert!(!pc.snapshot(TWO).exists());
+    drop(pc);
 
     // The folder names a session only when the session does not.
+    let (pc, setup_id) = halfway("epic-add-unread");
     put(&pc.auth("access-token-prod.dpapi"), "another format");
-    assert_eq!(poll(), ("ready".to_string(), TWO.to_string()));
+    let ended = ("ready".to_string(), TWO.to_string(), false);
+    assert_eq!(poll(&pc, &setup_id), ended);
 }
 
 /// What the player asks for while the launcher is replaced.

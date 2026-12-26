@@ -3,19 +3,21 @@
 //! Some launchers keep the signed-in account somewhere no template can point
 //! at: Discord buries it in raw leveldb bytes, Riot answers a local HTTPS API,
 //! Epic seals it with its token, the EA app has one file per account, Rockstar
-//! writes it as a number. Everything else about them is still data, so
-//! rather than keep more hand-written platforms, a descriptor names one of the
-//! hooks below and the engine calls it where its own steps cannot reach.
+//! writes it as a number, and Claude's page keeps the address of an account in
+//! a compressed database. Everything else about them is still data, so rather
+//! than keep more hand-written platforms, a descriptor names one of the hooks
+//! below and the engine calls it where its own steps cannot reach.
 //!
 //! A hook is deliberately narrow. It receives the paths its descriptor
 //! declared for it, already resolved and checked against the sandbox, and
 //! nothing else: no descriptor, no config, no way to reach the filesystem
-//! outside the roots. Adding one means adding it to [`HOOKS`], which is what
-//! keeps the allowlist in the schema honest.
+//! outside the roots. Adding one means adding it to [`HOOKS`] or
+//! [`NAME_HOOKS`], which is what keeps the allowlist in the schema honest.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(super) mod claude;
 pub(super) mod discord;
 pub(super) mod ea;
 pub(super) mod epic;
@@ -105,6 +107,19 @@ pub trait NativeHook: Sync {
     }
 }
 
+/// A step that only finds what to call an account the engine already knows.
+pub trait NameHook: Sync {
+    /// The name a descriptor writes to reach this hook.
+    fn name(&self) -> &'static str;
+
+    /// As for [`NativeHook::required_paths`].
+    fn required_paths(&self) -> &'static [&'static str];
+
+    /// What the launcher calls the account `id`, signed in or not. `None` when
+    /// it does not say, or only names somebody else.
+    fn account_name(&self, ctx: &HookContext, id: &str) -> Option<String>;
+}
+
 /// Every hook a descriptor may name. The schema validates against this list,
 /// so a typo is a load error naming the field, not a step that silently does
 /// nothing at run time.
@@ -124,6 +139,17 @@ pub fn names() -> Vec<&'static str> {
     HOOKS.iter().map(|hook| hook.name()).collect()
 }
 
+/// The same for [`NameHook`].
+static NAME_HOOKS: &[&(dyn NameHook + 'static)] = &[&claude::WEB_CACHE];
+
+pub fn name_hook(name: &str) -> Option<&'static dyn NameHook> {
+    NAME_HOOKS.iter().copied().find(|hook| hook.name() == name)
+}
+
+pub fn name_hook_names() -> Vec<&'static str> {
+    NAME_HOOKS.iter().map(|hook| hook.name()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +158,9 @@ mod tests {
     fn hooks_are_reachable_by_the_name_they_declare() {
         for name in names() {
             assert_eq!(hook(name).map(|h| h.name()), Some(name));
+        }
+        for name in name_hook_names() {
+            assert_eq!(name_hook(name).map(|h| h.name()), Some(name));
         }
     }
 
@@ -142,7 +171,7 @@ mod tests {
 
     #[test]
     fn hook_names_are_unique() {
-        let mut seen = names();
+        let mut seen = [names(), name_hook_names()].concat();
         seen.sort_unstable();
         let count = seen.len();
         seen.dedup();

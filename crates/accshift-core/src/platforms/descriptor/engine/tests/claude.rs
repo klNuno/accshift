@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 use super::*;
+use crate::platforms::descriptor::hooks::claude::fake as fake_page;
 use crate::platforms::descriptor::load_embedded;
 use crate::platforms::descriptor::packages::fake;
 use crate::platforms::descriptor::schema::Setup;
@@ -557,5 +558,151 @@ fn accounts_of_a_user_descriptor_with_this_id_stay() {
             claude.switch(id).unwrap();
             claude.assert_signed_in(Some(id));
         }
+    }
+}
+
+impl Machine {
+    /// Has the page of the app store what it was told about these accounts.
+    fn tell(&self, accounts: &[(&str, &str)]) {
+        let page = self.data("IndexedDB/https_claude.ai_0.indexeddb.leveldb");
+        fs::create_dir_all(&page).unwrap();
+        fs::write(page.join("000003.log"), fake_page::log(accounts)).unwrap();
+    }
+
+    fn label(&self, id: &str) -> String {
+        let accounts = self.service.read_accounts(&*self.ctx).unwrap();
+        let found = accounts.into_iter().find(|a| a.account_id == id);
+        found.unwrap().label
+    }
+}
+
+// Regression: the app names its account by itself, so the list had it before
+// any copy of it, and picking it only said that there was none.
+#[test]
+fn the_account_that_is_signed_in_can_be_picked_before_it_is_added() {
+    for install in INSTALLS {
+        let claude = machine(install, "pick");
+        claude.sign_in(ONE);
+        assert_eq!(claude.listed(), [(ONE.into(), false)]);
+        let plan = claude.service.plan_switch(&*claude.ctx, ONE).unwrap();
+        let failing = |warning: &String| warning.contains("No snapshot");
+        assert!(!plan.warnings.iter().any(failing), "{:?}", plan.warnings);
+
+        claude.switch(ONE).unwrap();
+        claude.assert_signed_in(Some(ONE));
+        assert_eq!(claude.listed(), [(ONE.into(), true)]);
+        claude.with_two_accounts_after(TWO).switch(ONE).unwrap();
+    }
+}
+
+impl Machine {
+    /// Adds `id`, one more account.
+    fn with_two_accounts_after(self, id: &str) -> Self {
+        let setup = self.begin().unwrap();
+        assert_eq!(setup.state, "waiting_for_client");
+        self.sign_in(id);
+        assert_eq!(self.poll(&setup), ("ready".into(), id.into()));
+        self
+    }
+}
+
+// Regression: Google signs back in to the account the browser knows, without a
+// question, and the add waited for another one for ever.
+#[test]
+fn an_add_ends_when_the_browser_signs_in_to_a_listed_account() {
+    for install in INSTALLS {
+        for again in [ONE, TWO] {
+            let claude = machine(install, "same").with_two_accounts();
+            config_bridge::set_label(&*claude.ctx, "claude", again, "Work").unwrap();
+            let setup = claude.begin().unwrap();
+            assert_eq!(claude.poll(&setup).0, "waiting_for_client");
+            claude.sign_in(again);
+            claude.edit(&[("oauth:tokenCacheV2", "newer token".into())]);
+            let status = claude
+                .service
+                .get_setup_status(claude.ctx.clone(), &setup.setup_id)
+                .unwrap();
+            assert_eq!(status.state, "ready");
+            assert!(status.already_listed);
+            assert_eq!(status.account_id, again);
+            assert_eq!(status.account_display_name, "Work");
+            assert_eq!(claude.listed(), [(ONE.into(), true), (TWO.into(), true)]);
+
+            let other = if again == ONE { TWO } else { ONE };
+            claude.switch(other).unwrap();
+            claude.assert_signed_in(Some(other));
+            claude.switch(again).unwrap();
+            assert_eq!(claude.config()["oauth:tokenCacheV2"], "newer token");
+        }
+    }
+}
+
+/// The CLI may switch while an add waits in the window.
+#[test]
+fn a_switch_made_during_an_add_is_not_a_sign_in() {
+    for install in INSTALLS {
+        let claude = machine(install, "switch-while").with_two_accounts();
+        let setup = claude.begin().unwrap();
+        wait_a_moment();
+        claude.switch(ONE).unwrap();
+        for _ in 0..2 {
+            assert_eq!(claude.poll(&setup).0, "waiting_for_client");
+        }
+        claude.assert_signed_in(Some(ONE));
+    }
+}
+
+/// Past the millisecond the flow began in.
+fn wait_a_moment() {
+    std::thread::sleep(Duration::from_millis(5));
+}
+
+#[test]
+fn an_account_goes_by_the_address_the_page_knows() {
+    for install in INSTALLS {
+        let claude = machine(install, "address");
+        claude.sign_in(ONE);
+        assert_eq!(claude.label(ONE), "");
+        claude.tell(&[(TWO, "two@example.com")]);
+        assert_eq!(claude.label(ONE), "", "the address of somebody else");
+        claude.tell(&[(TWO, "two@example.com"), (ONE, "one@example.com")]);
+        assert_eq!(claude.label(ONE), "one@example.com");
+
+        let adopted = claude.begin().unwrap();
+        assert_eq!(adopted.account_display_name, "one@example.com");
+        let setup = claude.begin().unwrap();
+        claude.sign_in(TWO);
+        let status = claude
+            .service
+            .get_setup_status(claude.ctx.clone(), &setup.setup_id)
+            .unwrap();
+        assert_eq!(status.account_display_name, "two@example.com");
+
+        // Stored by now: the page forgets the account that left.
+        claude.tell(&[]);
+        assert_eq!(claude.label(ONE), "one@example.com");
+        assert_eq!(claude.label(TWO), "two@example.com");
+    }
+}
+
+/// Added before accshift could tell the address, an account is stored with its
+/// id for a name.
+#[test]
+fn an_address_takes_the_place_of_an_id_and_never_of_a_name() {
+    for install in INSTALLS {
+        let claude = machine(install, "renamed").with_two_accounts();
+        config_bridge::set_label(&*claude.ctx, "claude", ONE, &ONE.to_uppercase()).unwrap();
+        config_bridge::set_label(&*claude.ctx, "claude", TWO, "Work").unwrap();
+        claude.tell(&[(ONE, "one@example.com"), (TWO, "two@example.com")]);
+        assert_eq!(claude.label(TWO), "Work");
+        claude.switch(ONE).unwrap();
+        assert_eq!(claude.label(ONE), "one@example.com");
+
+        for id in [ONE, TWO, ONE] {
+            claude.switch(id).unwrap();
+        }
+        claude.tell(&[]);
+        assert_eq!(claude.label(ONE), "one@example.com");
+        assert_eq!(claude.label(TWO), "Work");
     }
 }

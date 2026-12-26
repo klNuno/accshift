@@ -150,6 +150,64 @@ fn restoring_the_account_signed_in_restarts_on_its_previous_session() {
     let _ = fs::remove_dir_all(&ctx.root);
 }
 
+// Regression: the name read in a session stayed on the row once it held the one
+// of somebody else, and picking it opened that one.
+#[test]
+fn a_name_read_in_a_session_leaves_with_it() {
+    let _config = config_guard();
+    let (mut service, ctx, live) = setup("previous-name");
+    for profile in service.descriptor.os.values_mut() {
+        let mut files = profile.state.files.iter();
+        let settings = files.find(|item| item.snapshot == SETTINGS).unwrap();
+        profile.identity.name = vec![NameSource::JsonFile {
+            path: settings.live.clone(),
+            key: "mail".into(),
+            claim: String::new(),
+        }];
+    }
+    let sign_in = |who: &str| {
+        seed_live_session(&live, who.as_bytes());
+        let mail = format!(r#"{{ "mail": "{who}@example.com" }}"#);
+        fs::write(live.join(SETTINGS), mail).unwrap();
+    };
+    let label = || service.read_accounts(&ctx).unwrap()[0].label.clone();
+    sign_in("anna");
+    config_bridge::touch_account(&ctx, "gog", ANNA, 1).unwrap();
+    config_bridge::set_current_account(&ctx, "gog", ANNA).unwrap();
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(label(), "anna@example.com");
+
+    sign_in("boris");
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(label(), "boris@example.com");
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(label(), "anna@example.com");
+    config_bridge::set_current_account(&ctx, "gog", CARLA).unwrap();
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(label(), "boris@example.com", "only stored");
+
+    // A session that names nobody may be of anybody.
+    config_bridge::set_current_account(&ctx, "gog", ANNA).unwrap();
+    for settings in ["{}", "not json"] {
+        sign_in("boris");
+        service.capture_current_account(&ctx).unwrap();
+        assert_eq!(label(), "boris@example.com");
+        seed_live_session(&live, b"carla");
+        fs::write(live.join(SETTINGS), settings).unwrap();
+        service.capture_current_account(&ctx).unwrap();
+        assert_eq!(label(), "", "{settings}");
+    }
+    sign_in("carla");
+    service.capture_current_account(&ctx).unwrap();
+    assert_eq!(label(), "carla@example.com");
+
+    // Typed by the user: it says what they want, whoever is there.
+    config_bridge::set_label(&ctx, "gog", ANNA, "Work").unwrap();
+    service.restore_previous(&ctx, ANNA).unwrap();
+    assert_eq!(label(), "Work");
+    let _ = fs::remove_dir_all(&ctx.root);
+}
+
 #[test]
 fn restoring_another_account_only_swaps_what_is_stored() {
     let _config = config_guard();

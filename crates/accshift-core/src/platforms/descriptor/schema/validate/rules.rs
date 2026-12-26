@@ -38,7 +38,37 @@ pub(super) fn validate_hook_name(
     })
 }
 
-pub(super) fn describe_keys(paths: &BTreeMap<String, PathTemplate>) -> String {
+/// The hook only ever sees paths the descriptor declared here, so they are held
+/// to the sandbox like any other.
+pub(super) fn validate_hook_paths(
+    source: &str,
+    field: &str,
+    name: &str,
+    required: &[&str],
+    paths: &BTreeMap<String, PathTemplate>,
+    roots: &Roots,
+) -> Result<(), DescriptorError> {
+    for (key, path) in paths {
+        let at = format!("{field}.paths.{key}");
+        path.validate(source, &at)?;
+        validate_in_file_roots(source, &at, path, roots)?;
+    }
+    for required in required {
+        if !paths.contains_key(*required) {
+            return Err(DescriptorError::new(
+                source,
+                format!("{field}.paths"),
+                format!(
+                    "expected a `{required}` path for hook `{name}`, found {}",
+                    describe_keys(paths)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn describe_keys(paths: &BTreeMap<String, PathTemplate>) -> String {
     if paths.is_empty() {
         "none".to_string()
     } else {

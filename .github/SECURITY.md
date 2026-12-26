@@ -63,7 +63,9 @@ Antigravity, Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and Petit Plan
 and the optional CS2 bridge token) is encrypted at rest with OS-backed protection:
 DPAPI on Windows, Secret Service via the `keyring` crate on Linux, Keychain on
 macOS.
-Snapshots are decrypted only while staging or restoring the selected session.
+Snapshots are decrypted only while staging or restoring the selected session, and to
+read the name or email address an account is shown with when it has none of its own.
+That name is then kept in plain config, like one typed by hand.
 Secrets are bound to your OS user session, so copying the config to another
 machine or user does not yield decryptable secrets. Battle.net does not use the
 snapshot mechanism, and the CS2 bridge URL itself is stored in plain config, so a

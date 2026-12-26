@@ -367,6 +367,7 @@
   "platform.setupConnected": "Conectado",
   "platform.setupReady": "Cuenta de {platform} añadida",
   "platform.setupReadyWithProfile": "{profile} añadido",
+  "platform.setupAlreadyListed": "{profile} ya está en la lista. Para añadir otra cuenta, vuelve a empezar y elígela al iniciar sesión.",
   "platform.setupFailed": "Falló la configuración de {platform}",
   "platform.setupFailedMessage": "Accshift no pudo terminar de añadir esta cuenta de {platform}.",
   "platform.renameNewAccount": "Ponle nombre a esta cuenta",
