@@ -75,11 +75,11 @@ fn columns(width: f32) -> usize {
 }
 
 /// The top of a tip `height` tall for a tile whose visible part is `seen`:
-/// under it, or over it when the window ends first.
+/// under it, or over it when the window ends first, never above the window.
 fn tip_top(seen: Rect, height: f32, bounds: Rect) -> f32 {
     let below = seen.bottom() + TIP_GAP;
     if below + height > bounds.bottom() - GAP {
-        seen.top() - TIP_GAP - height
+        (seen.top() - TIP_GAP - height).max(bounds.top() + GAP)
     } else {
         below
     }
@@ -119,10 +119,11 @@ fn tile_button(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, tile: &Tile) -> bool {
     let ppp = ctx.pixels_per_point();
     let v = &c.view.vars;
     let active = !tile.locked;
+    // A locked tile still takes the keyboard's focus: its tip says why.
     let sense = if active {
         Sense::click()
     } else {
-        Sense::hover()
+        Sense::focusable_noninteractive()
     };
     let response = ui.interact(rect, id, sense);
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, active, tile.enabled, &tile.name));
@@ -137,7 +138,7 @@ fn tile_button(ui: &mut Ui, rect: Rect, id: Id, c: &Ctx, tile: &Tile) -> bool {
             node.set_description(tile.note.as_str());
         }
     });
-    let focused = active && take_focus(ui, &response);
+    let focused = take_focus(ui, &response);
     let hovered = active && response.hovered();
 
     let row = v.bg_card.mix(if hovered { 0.84 } else { 0.88 }, WHITE);
@@ -290,6 +291,8 @@ mod tests {
         assert_eq!(tip_top(row(160.0, 256.0), 28.0, bounds), 260.0);
         // Cut by the end of the scrolled area: over the tile.
         assert_eq!(tip_top(row(369.0, 424.0), 28.0, bounds), 337.0);
+        // Taller than the room on either side.
+        assert_eq!(tip_top(row(160.0, 256.0), 200.0, bounds), 8.0);
     }
 
     /// Every shipped platform has a logo, and it reads on its accent.

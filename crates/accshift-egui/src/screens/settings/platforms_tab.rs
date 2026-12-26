@@ -561,42 +561,36 @@ pub(super) fn paint(ui: &mut Ui, r: Rect, id: Id, c: &Ctx, item: &Item) -> Vec<S
             id: descriptor_id,
             busy,
         } => {
-            let name_style = TextStyle::new(12.0, 400)
-                .line_height(LineHeight::Number(1.5))
-                .nowrap(false)
-                .color(v.fg.to_color32());
-            let code_style = TextStyle::new(11.0, 400)
-                .family("monospace")
-                .line_height(LineHeight::Number(1.5))
-                .nowrap(false)
-                .color(v.fg_subtle.to_color32());
-            let name_w = text::measure(&ctx, name, &name_style).unwrap_or(0.0);
-            text::paint(
-                ui.painter(),
-                Rect::from_min_size(
-                    pos2(r.left(), r.top() + snap::centre(r.height(), 18.0, ppp)),
-                    vec2(name_w + 1.0, 18.0),
-                ),
-                name,
-                &name_style,
-            );
-            let code_w = text::measure(&ctx, descriptor_id, &code_style).unwrap_or(0.0);
-            text::paint(
-                ui.painter(),
-                Rect::from_min_size(
-                    pos2(
-                        r.left() + name_w + ROW_GAP,
-                        r.top() + snap::centre(r.height(), 16.5, ppp),
-                    ),
-                    vec2(code_w + 1.0, 16.5),
-                ),
-                descriptor_id,
-                &code_style,
-            );
             let label = translate(c.locale, "descriptor.remove");
             let style = row_button_style(v, false);
             let size = button::size(&ctx, &label, &style);
             let rect = Rect::from_min_size(pos2(r.right() - size.x, r.top()), size);
+            let name_style = TextStyle::new(12.0, 400)
+                .line_height(LineHeight::Number(1.5))
+                .nowrap(true)
+                .color(v.fg.to_color32());
+            let code_style = TextStyle::new(11.0, 400)
+                .family("monospace")
+                .line_height(LineHeight::Number(1.5))
+                .nowrap(true)
+                .color(v.fg_subtle.to_color32());
+            // The name, then the id in what it leaves before the button.
+            let end = rect.left() - ROW_GAP;
+            let mut x = r.left();
+            for (s, style, line) in [
+                (name, &name_style, 18.0),
+                (descriptor_id, &code_style, 16.5),
+            ] {
+                let w = text::measure(&ctx, s, style).unwrap_or(0.0) + 1.0;
+                let w = w.min(end - x);
+                if w <= 0.0 {
+                    break;
+                }
+                let at = pos2(x, r.top() + snap::centre(r.height(), line, ppp));
+                let line = Rect::from_min_size(at, vec2(w, line));
+                text::paint(ui.painter(), line, s, style);
+                x += w - 1.0 + ROW_GAP;
+            }
             let props = ButtonProps {
                 label: &label,
                 aria_label: None,

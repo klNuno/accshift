@@ -2,8 +2,8 @@
 
 use super::palette::{fixture, frame, frame_with, settle};
 use super::*;
-use egui::accesskit::{Node, Role, Toggled};
-use egui::{Event, Modifiers, PointerButton, Pos2};
+use egui::accesskit::{Node, Role, Toggled, TreeUpdate};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 
 /// Settings on the Platforms tab, in an app running on `os`.
 fn opened(ctx: &Context, os: RuntimeOs) -> AppModel {
@@ -18,16 +18,22 @@ fn opened(ctx: &Context, os: RuntimeOs) -> AppModel {
     app
 }
 
-/// The tile of the platform named `name`, as a screen reader gets it.
-fn tile(app: &mut AppModel, ctx: &Context, name: &str) -> Node {
+/// What a screen reader gets from one frame.
+fn tree(app: &mut AppModel, ctx: &Context, events: Vec<Event>) -> TreeUpdate {
     let input = egui::RawInput {
+        events,
+        focused: true,
         screen_rect: Some(ctx.content_rect()),
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| app.frame(ui));
     output.textures_delta.clear();
-    let update = output.platform_output.accesskit_update.unwrap();
-    update
+    output.platform_output.accesskit_update.unwrap()
+}
+
+/// The tile of the platform named `name`.
+fn tile(app: &mut AppModel, ctx: &Context, name: &str) -> Node {
+    tree(app, ctx, vec![])
         .nodes
         .into_iter()
         .map(|(_, node)| node)
@@ -77,5 +83,24 @@ fn a_tile_the_system_cannot_run_stays_off_and_says_why() {
     assert!(node.is_disabled());
     assert_eq!(node.description(), Some("Unsupported OS"));
     click(&mut app, &ctx, &node);
+    assert!(!enabled(&app, "riot"));
+
+    // The keyboard reaches it, for its tip, and cannot turn it on either.
+    let key = |key, pressed| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let reached = (0..60).any(|_| {
+        tree(&mut app, &ctx, vec![key(Key::Tab, true)]);
+        let update = tree(&mut app, &ctx, vec![key(Key::Tab, false)]);
+        let focus = update.nodes.iter().find(|(id, _)| *id == update.focus);
+        focus.is_some_and(|(_, node)| node.label() == Some("Riot Games"))
+    });
+    assert!(reached, "Tab skips the locked tile");
+    tree(&mut app, &ctx, vec![key(Key::Space, true)]);
+    tree(&mut app, &ctx, vec![key(Key::Space, false)]);
     assert!(!enabled(&app, "riot"));
 }
