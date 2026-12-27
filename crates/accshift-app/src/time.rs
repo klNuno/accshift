@@ -205,23 +205,22 @@ mod tz_impl {
     }
 
     /// The machine's time zone, DST rules included. UTC when the system zone
-    /// cannot be read. Reads `TZ` first when it is set.
+    /// cannot be read. Reads `TZ` first when it is set: a zone name, or empty
+    /// for UTC. Any other value (a POSIX rule, a file path) means Windows' own
+    /// zone.
     pub fn system_zone() -> TimeZone {
-        system_zone_from_tz(std::env::var_os("TZ").as_deref())
+        zone_from_tz(std::env::var_os("TZ").as_deref()).unwrap_or_else(windows_zone)
     }
 
-    fn system_zone_from_tz(tz_env: Option<&OsStr>) -> TimeZone {
-        if let Some(raw) = tz_env {
-            if raw.is_empty() {
-                return TimeZone::UTC;
-            }
-            let Some(text) = raw.to_str() else {
-                return TimeZone::UTC;
-            };
-            let trimmed = text.strip_prefix(':').unwrap_or(text);
-            return named_zone(trimmed).unwrap_or(TimeZone::UTC);
+    fn zone_from_tz(tz: Option<&OsStr>) -> Option<TimeZone> {
+        let name = tz?.to_str()?;
+        if name.is_empty() {
+            return Some(TimeZone::UTC);
         }
+        named_zone(name.strip_prefix(':').unwrap_or(name))
+    }
 
+    fn windows_zone() -> TimeZone {
         let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
         // SAFETY: `info` is a writable out-struct of the expected layout.
         let id = unsafe { GetDynamicTimeZoneInformation(&mut info) };
@@ -441,22 +440,18 @@ mod tz_impl {
         }
 
         #[test]
-        fn tz_env_takes_precedence_like_jiff() {
-            assert_eq!(system_zone_from_tz(Some(OsStr::new(""))), TimeZone::UTC);
-            assert_eq!(
-                system_zone_from_tz(Some(OsStr::new("invalid/zone"))),
-                TimeZone::UTC
-            );
-            let paris = named_zone("Europe/Paris").expect("Europe/Paris");
-            assert_eq!(system_zone_from_tz(Some(OsStr::new("Europe/Paris"))), paris);
-            assert_eq!(
-                system_zone_from_tz(Some(OsStr::new(":Europe/Paris"))),
-                paris
-            );
-            assert_eq!(
-                system_zone_from_tz(Some(OsStr::new("Romance Standard Time"))),
-                paris
-            );
+        fn tz_names_a_zone_before_windows_does() {
+            let from = |tz: &str| zone_from_tz(Some(OsStr::new(tz)));
+            let paris = named_zone("Europe/Paris");
+            assert!(paris.is_some());
+            assert_eq!(from("Europe/Paris"), paris);
+            assert_eq!(from(":Europe/Paris"), paris);
+            assert_eq!(from("Romance Standard Time"), paris);
+            assert_eq!(from(""), Some(TimeZone::UTC));
+            // Windows' own zone answers for these.
+            assert_eq!(zone_from_tz(None), None);
+            assert_eq!(from("invalid/zone"), None);
+            assert_eq!(from("CET-1CEST,M3.5.0,M10.5.0/3"), None);
         }
     }
 }
