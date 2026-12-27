@@ -5,8 +5,6 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{pos2, vec2, Align, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2, Rect};
 
 use super::book::{find_missing, need_cjk, resolve, resolve_fallback};
-#[cfg(windows)]
-use super::dwrite;
 use super::fallback::{fallback_kinds, is_han, needs_cjk_faces, Fallback};
 use super::style::{LineBox, TextAlign, TextStyle};
 
@@ -430,10 +428,7 @@ pub fn ready(ctx: &Context, style: &TextStyle) -> bool {
 
 /// Whether faces carry a glyph rasterizer (DirectWrite on Windows).
 fn glyph_rasterizer() -> bool {
-    #[cfg(windows)]
-    return dwrite::enabled();
-    #[cfg(not(windows))]
-    false
+    cfg!(windows)
 }
 
 /// The fallback family of each kind `text` needs, by slot; `None` (and a

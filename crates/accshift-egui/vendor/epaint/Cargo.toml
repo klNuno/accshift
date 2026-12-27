@@ -6,7 +6,9 @@
 #   instead of skrifa plus vello_cpu, so ui::text can rasterize with
 #   DirectWrite like WebView2. Shaping, layout and the atlas stay upstream's.
 #   Upstream's GlyphRasterizer works per cluster with its own advance, so
-#   without harfrust shaping: it cannot replace this.
+#   without harfrust shaping: it cannot replace this. On Windows every face
+#   carries DirectWrite, so vello_cpu, skrifa::outline and autohint_shaping
+#   are cfg(not(windows)); elsewhere vello_cpu links only u8_pipeline.
 # - src/text/text_layout_types.rs, src/text/text_layout.rs and
 #   src/text/galley_cache.rs: a LayoutJob carries OpenType features
 #   (font_features) that reach harfrust, so ui::text can map
@@ -161,10 +163,7 @@ optional = true
 
 [dependencies.skrifa]
 version = "0.44.0"
-features = [
-    "std",
-    "autohint_shaping",
-]
+features = ["std"]
 default-features = false
 
 [dependencies.smallvec]
@@ -181,12 +180,16 @@ default-features = false
 [dependencies.unicode-segmentation]
 version = "1.13"
 
-[dependencies.vello_cpu]
+[target.'cfg(not(windows))'.dependencies.skrifa]
+version = "0.44.0"
+features = ["autohint_shaping"]
+default-features = false
+
+[target.'cfg(not(windows))'.dependencies.vello_cpu]
 version = "0.2.0"
 features = [
     "std",
     "u8_pipeline",
-    "f32_pipeline",
 ]
 default-features = false
 

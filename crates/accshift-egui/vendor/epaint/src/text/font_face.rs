@@ -1,17 +1,23 @@
 #![expect(clippy::mem_forget)]
 
-#[cfg(feature = "color_fonts")]
+#[cfg(all(not(windows), feature = "color_fonts"))]
 use alloc::sync::Arc;
 
 use ahash::HashMap;
+#[cfg(not(windows))]
 use ecolor::Color32;
-use emath::{GuiRounding as _, OrderedFloat, vec2};
+#[cfg(not(windows))]
+use emath::vec2;
+use emath::{GuiRounding as _, OrderedFloat};
 use self_cell::self_cell;
 use skrifa::{GlyphId, MetadataProvider as _};
+#[cfg(not(windows))]
 use vello_cpu::{color, kurbo};
 
+#[cfg(not(windows))]
+use crate::ColorImage;
 use crate::{
-    ColorImage, TextOptions,
+    TextOptions,
     text::{
         FaceGlyphRequest, FaceRasterizerRef, FontTweak, GlyphBitmap, VariationCoords,
         font_data::Blob,
@@ -61,16 +67,19 @@ struct DependentFontData<'a> {
     skrifa: skrifa::FontRef<'a>,
 
     /// Index of this face in the font file (a font collection, e.g. `.ttc`, holds several).
-    #[cfg(feature = "color_fonts")]
+    #[cfg(all(not(windows), feature = "color_fonts"))]
     index: u32,
 
     /// Does the font have a `COLR`, `sbix`, `CBDT`, or `EBDT` table?
-    #[cfg(feature = "color_fonts")]
+    #[cfg(all(not(windows), feature = "color_fonts"))]
     has_color_glyphs: bool,
 
     charmap: skrifa::charmap::Charmap<'a>,
+    // accshift patch: on Windows every face rasterizes through DirectWrite.
+    #[cfg(not(windows))]
     outline_glyphs: skrifa::outline::OutlineGlyphCollection<'a>,
     metrics: skrifa::metrics::Metrics,
+    #[cfg(not(windows))]
     hinting_instance: Option<skrifa::outline::HintingInstance>,
 }
 
@@ -93,6 +102,7 @@ impl FontCell {
     /// Render a glyph to a bitmap: a color glyph if the font has one, else the outline as coverage.
     ///
     /// Returns `None` if the glyph has neither (e.g. a space).
+    #[cfg(not(windows))]
     fn rasterize_glyph(
         &mut self,
         metrics: &StyledMetrics,
@@ -175,7 +185,7 @@ impl FontCell {
     }
 
     /// Does this glyph have a color bitmap (`sbix`, `CBDT`) or a `COLR` paint graph?
-    #[cfg(feature = "color_fonts")]
+    #[cfg(all(not(windows), feature = "color_fonts"))]
     fn has_color_glyph(&self, glyph_id: GlyphId, size: skrifa::instance::Size) -> bool {
         let font_data = self.borrow_dependent();
         font_data.has_color_glyphs
@@ -193,7 +203,7 @@ impl FontCell {
     ///
     /// Never sub-pixel positioned: [`crate::text::glyph_atlas::GlyphAtlas::allocate_outline`]
     /// bins color glyphs to whole pixels.
-    #[cfg(feature = "color_fonts")]
+    #[cfg(all(not(windows), feature = "color_fonts"))]
     fn rasterize_color_glyph(
         &self,
         metrics: &StyledMetrics,
@@ -287,11 +297,13 @@ impl FontCell {
 }
 
 /// Collects a `skrifa` glyph outline into a `kurbo` path, flipping Y to point down.
+#[cfg(not(windows))]
 struct VelloPen<'a> {
     path: &'a mut kurbo::BezPath,
     x_offset: f64,
 }
 
+#[cfg(not(windows))]
 impl skrifa::outline::OutlinePen for VelloPen<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         self.path.move_to((x as f64 + self.x_offset, -y as f64));
@@ -362,6 +374,7 @@ impl FontFace {
                 skrifa::FontRef::from_index(AsRef::<[u8]>::as_ref(font_data.as_ref()), index)?;
 
             let charmap = skrifa_font.charmap();
+            #[cfg(not(windows))]
             let glyphs = skrifa_font.outline_glyphs();
 
             // Note: We use default location here during initialization because
@@ -373,22 +386,25 @@ impl FontFace {
                 skrifa::instance::LocationRef::default(),
             );
 
-            let hinting_enabled = tweak.hinting.unwrap_or(options.font_hinting);
-            let hinting_instance = hinting_enabled
-                .then(|| {
-                    // It doesn't really matter what we put here for options. Since the size is `unscaled()`, we will
-                    // always reconfigure this hinting instance with the real options when rendering for the first time.
-                    skrifa::outline::HintingInstance::new(
-                        &glyphs,
-                        skrifa::instance::Size::unscaled(),
-                        skrifa::instance::LocationRef::default(),
-                        skrifa::outline::Target::default(),
-                    )
-                    .ok()
-                })
-                .flatten();
+            #[cfg(not(windows))]
+            let hinting_instance = {
+                let hinting_enabled = tweak.hinting.unwrap_or(options.font_hinting);
+                hinting_enabled
+                    .then(|| {
+                        // It doesn't really matter what we put here for options. Since the size is `unscaled()`, we will
+                        // always reconfigure this hinting instance with the real options when rendering for the first time.
+                        skrifa::outline::HintingInstance::new(
+                            &glyphs,
+                            skrifa::instance::Size::unscaled(),
+                            skrifa::instance::LocationRef::default(),
+                            skrifa::outline::Target::default(),
+                        )
+                        .ok()
+                    })
+                    .flatten()
+            };
 
-            #[cfg(feature = "color_fonts")]
+            #[cfg(all(not(windows), feature = "color_fonts"))]
             let has_color_glyphs = {
                 use skrifa::raw::TableProvider as _;
                 skrifa_font.colr().is_ok()
@@ -399,13 +415,15 @@ impl FontFace {
 
             Ok::<DependentFontData<'_>, Box<dyn core::error::Error>>(DependentFontData {
                 skrifa: skrifa_font,
-                #[cfg(feature = "color_fonts")]
+                #[cfg(all(not(windows), feature = "color_fonts"))]
                 index,
-                #[cfg(feature = "color_fonts")]
+                #[cfg(all(not(windows), feature = "color_fonts"))]
                 has_color_glyphs,
                 charmap,
+                #[cfg(not(windows))]
                 outline_glyphs: glyphs,
                 metrics,
+                #[cfg(not(windows))]
                 hinting_instance,
             })
         })?;
@@ -461,26 +479,30 @@ impl FontFace {
     /// Anything cached about glyph ids and advances stays valid, since neither affects them.
     pub(crate) fn set_options(&mut self, options: TextOptions) {
         let Self {
+            #[cfg(not(windows))]
             font,
             tweak,
             subpixel_binning,
             ..
         } = self;
         *subpixel_binning = tweak.subpixel_binning.unwrap_or(options.subpixel_binning);
-        let hinting_enabled = tweak.hinting.unwrap_or(options.font_hinting);
-        font.with_dependent_mut(|_, font_data| {
-            font_data.hinting_instance = hinting_enabled
-                .then(|| {
-                    skrifa::outline::HintingInstance::new(
-                        &font_data.outline_glyphs,
-                        skrifa::instance::Size::unscaled(),
-                        skrifa::instance::LocationRef::default(),
-                        skrifa::outline::Target::default(),
-                    )
-                    .ok()
-                })
-                .flatten();
-        });
+        #[cfg(not(windows))]
+        {
+            let hinting_enabled = tweak.hinting.unwrap_or(options.font_hinting);
+            font.with_dependent_mut(|_, font_data| {
+                font_data.hinting_instance = hinting_enabled
+                    .then(|| {
+                        skrifa::outline::HintingInstance::new(
+                            &font_data.outline_glyphs,
+                            skrifa::instance::Size::unscaled(),
+                            skrifa::instance::LocationRef::default(),
+                            skrifa::outline::Target::default(),
+                        )
+                        .ok()
+                    })
+                    .flatten();
+            });
+        }
     }
 
     /// Code points that will always be replaced by the `.notdef` glyph ("tofu").
@@ -682,7 +704,7 @@ impl FontFace {
     /// Will this glyph be rendered as a color bitmap or `COLR` glyph, e.g. a color emoji?
     pub(crate) fn is_color_glyph(&self, metrics: &StyledMetrics, glyph_id: GlyphId) -> bool {
         core::cfg_select! {
-            feature = "color_fonts" => {
+            all(not(windows), feature = "color_fonts") => {
                 self.font
                     .has_color_glyph(glyph_id, skrifa::instance::Size::new(metrics.scale))
             }
@@ -696,6 +718,7 @@ impl FontFace {
     /// Render a glyph to a bitmap: a color glyph if the font has one, else the outline as coverage.
     ///
     /// Not cached: see [`crate::text::glyph_atlas::GlyphAtlas::allocate_outline`].
+    #[cfg_attr(windows, expect(clippy::needless_pass_by_ref_mut))]
     pub(crate) fn rasterize_glyph(
         &mut self,
         metrics: &StyledMetrics,
@@ -714,9 +737,18 @@ impl FontFace {
             return image.to_bitmap();
         }
 
-        let hinting_target = self.tweak.hinting_target.into();
-        self.font
-            .rasterize_glyph(metrics, glyph_id, bin, hinting_target)
+        // accshift patch: on Windows every face rasterizes through DirectWrite,
+        // so vello_cpu and skrifa's outline rasterizer are not linked there.
+        #[cfg(not(windows))]
+        {
+            let hinting_target = self.tweak.hinting_target.into();
+            self.font
+                .rasterize_glyph(metrics, glyph_id, bin, hinting_target)
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
     }
 }
 

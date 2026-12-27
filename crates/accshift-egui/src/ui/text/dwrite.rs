@@ -522,30 +522,9 @@ impl FaceRasterizer for Glyphs {
     }
 }
 
-/// Whether faces get a DirectWrite rasterizer (epaint's own instead when
-/// [`epaint_requested`]).
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !epaint_requested(
-            cfg!(debug_assertions),
-            std::env::var_os("ACCSHIFT_GLYPHS_EPAINT").is_some(),
-        )
-    })
-}
-
-/// `ACCSHIFT_GLYPHS_EPAINT` swaps in epaint's rasterizer for comparisons,
-/// in debug builds only: a stray variable must not change a release's text.
-fn epaint_requested(debug_build: bool, variable_set: bool) -> bool {
-    debug_build && variable_set
-}
-
-/// The DirectWrite rasterizer of a face, or `None` when the face cannot be
-/// read. The DirectWrite face itself is opened on the first glyph.
+/// The DirectWrite rasterizer of a face. The DirectWrite face itself is opened
+/// on the first glyph.
 pub fn rasterizer(choice: &Choice, data: &[u8]) -> Option<FaceRasterizerRef> {
-    if !enabled() {
-        return None;
-    }
     let index = choice.entry.index;
     let wght_bits = choice.wght.map(f32::to_bits);
     let id = match &choice.entry.source {
@@ -567,10 +546,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn epaint_switch_is_debug_only() {
-        assert!(epaint_requested(true, true));
-        assert!(!epaint_requested(false, true), "release builds ignore it");
-        assert!(!epaint_requested(true, false));
+    fn rasterizes_bundled_vt323() {
+        let data = super::super::faces::VT323;
+        let choice = Choice {
+            entry: super::super::faces::Entry {
+                source: Source::Bundled("VT323-Regular.ttf", data),
+                index: 0,
+                weight: 400,
+            },
+            wght: None,
+        };
+        let r = rasterizer(&choice, data).expect("rasterizer");
+        let font = skrifa::FontRef::new(data).unwrap();
+        use skrifa::MetadataProvider as _;
+        let gid = font.charmap().map('A').unwrap().to_u32() as u16;
+        let image =
+            r.0.rasterize(&FaceGlyphRequest {
+                glyph_id: gid,
+                ppem: 24.0,
+                x_offset: 0.0,
+            })
+            .expect("bundled coverage");
+        assert!(image.width >= 6 && image.height >= 10, "{image:?}");
+        assert!(image.coverage.iter().any(|&c| c > 0));
     }
 
     fn segoe_ui() -> Tables {
