@@ -1,12 +1,16 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
-use egui::epaint::text::{Glyph, PlacedRow, Row};
+use egui::epaint::text::{Glyph, PlacedRow, Row, TextOptions};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{pos2, vec2, Align, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2, Rect};
+use egui::{
+    pos2, vec2, Align, Color32, Context, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect,
+};
 
 use super::book::{find_missing, need_cjk, resolve, resolve_fallback};
-use super::fallback::{fallback_kinds, is_han, needs_cjk_faces, Fallback};
-use super::style::{LineBox, TextAlign, TextStyle};
+use super::fallback::{for_each_fallback, is_han, needs_cjk_faces, Fallback};
+use super::style::{ui_stack_arc, LineBox, LineHeight, TextAlign, TextStyle, TextTransform};
 
 /// Laid out text, ready to paint.
 #[derive(Clone, Debug)]
@@ -33,8 +37,8 @@ impl TextLayout {
     }
 }
 
-fn transform_id() -> egui::Id {
-    egui::Id::unique("text-transform")
+fn transform_id() -> Id {
+    Id::unique("text-transform")
 }
 
 /// The CSS transform text is painted under, set by
@@ -49,6 +53,380 @@ pub(crate) fn set_transform(ctx: &Context, t: Option<egui::emath::TSTransform>) 
     ctx.data_mut(|d| d.insert_temp(transform_id(), t));
 }
 
+// ---------------------------------------------------------------- cache
+
+/// Fast non-cryptographic 64-bit word hasher for cache keys (collisions are
+/// always checked against full key equality before a hit is returned).
+#[derive(Default)]
+struct FastHash(u64);
+
+impl FastHash {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn new() -> Self {
+        Self(0)
+    }
+
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FastHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.mix(u64::from_ne_bytes(chunk.try_into().unwrap()));
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (i * 8);
+            }
+            self.mix(tail);
+        }
+        self.mix(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.mix(u64::from(i));
+    }
+
+    fn write_u16(&mut self, i: u16) {
+        self.mix(u64::from(i));
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+/// Passes pre-hashed `u64` keys straight through to `HashMap`.
+#[derive(Default)]
+struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+type FastMap<V> = HashMap<u64, V, BuildHasherDefault<IdentityHasher>>;
+
+fn f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0
+    } else {
+        v.to_bits()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StyleSig {
+    size_bits: u32,
+    weight: u16,
+    lh_tag: u8,
+    lh_bits: u32,
+    spacing_bits: u32,
+    transform: u8,
+    flags: u8,
+    align: u8,
+    color: [u8; 4],
+}
+
+impl StyleSig {
+    fn of(s: &TextStyle) -> Self {
+        let (lh_tag, lh_bits) = match s.line_height {
+            LineHeight::Normal => (0, 0),
+            LineHeight::Number(n) => (1, f32_bits(n)),
+            LineHeight::Px(px) => (2, f32_bits(px)),
+        };
+        let transform = match s.transform {
+            TextTransform::None => 0,
+            TextTransform::Uppercase => 1,
+            TextTransform::Lowercase => 2,
+            TextTransform::Capitalize => 3,
+        };
+        let flags = u8::from(s.nowrap)
+            | (u8::from(s.ellipsis) << 1)
+            | (u8::from(s.overflow_anywhere) << 2)
+            | (u8::from(s.tabular_nums) << 3)
+            | (u8::from(s.mid_item) << 4);
+        let align = match s.align {
+            TextAlign::Left => 0,
+            TextAlign::Center => 1,
+            TextAlign::Right => 2,
+        };
+        Self {
+            size_bits: f32_bits(s.size),
+            weight: s.weight,
+            lh_tag,
+            lh_bits,
+            spacing_bits: f32_bits(s.letter_spacing),
+            transform,
+            flags,
+            align,
+            color: s.color.to_array(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct MeasureSig {
+    size_bits: u32,
+    weight: u16,
+    lh_tag: u8,
+    lh_bits: u32,
+    spacing_bits: u32,
+    transform: u8,
+    tabular_nums: bool,
+}
+
+impl MeasureSig {
+    fn of(s: &TextStyle) -> Self {
+        let sig = StyleSig::of(s);
+        Self {
+            size_bits: sig.size_bits,
+            weight: sig.weight,
+            lh_tag: sig.lh_tag,
+            lh_bits: sig.lh_bits,
+            spacing_bits: sig.spacing_bits,
+            transform: sig.transform,
+            tabular_nums: s.tabular_nums,
+        }
+    }
+}
+
+struct LayoutEntry {
+    text: String,
+    family: Arc<str>,
+    sig: StyleSig,
+    ppp_bits: u32,
+    avail_bits: u32,
+    left_bits: u32,
+    /// Relative top LayoutUnit offset when `ppp` is a power of two (so vertical
+    /// scrolling hits the cache), or raw `rect.top().to_bits()` otherwise.
+    top_key: u32,
+    layout: TextLayout,
+    last_frame: u64,
+}
+
+struct MeasureEntry {
+    text: String,
+    family: Arc<str>,
+    sig: MeasureSig,
+    ppp_bits: u32,
+    width: f32,
+    last_frame: u64,
+}
+
+struct FontSnapshot {
+    defs_hash: u64,
+    options: TextOptions,
+    atlas_height: usize,
+}
+
+struct TextCache {
+    checked_frame: u64,
+    snapshot: Option<FontSnapshot>,
+    layouts: FastMap<LayoutEntry>,
+    measures: FastMap<MeasureEntry>,
+}
+
+impl Default for TextCache {
+    fn default() -> Self {
+        Self {
+            checked_frame: u64::MAX,
+            snapshot: None,
+            layouts: FastMap::default(),
+            measures: FastMap::default(),
+        }
+    }
+}
+
+type SharedTextCache = Arc<Mutex<TextCache>>;
+
+const MAX_CACHE_ENTRIES: usize = 2048;
+
+fn cache_id() -> Id {
+    Id::unique("accshift.ui.text.layout_cache")
+}
+
+fn cache_and_transform(ctx: &Context) -> (SharedTextCache, Option<egui::emath::TSTransform>) {
+    if let Some(hit) = ctx.data(|d| {
+        d.get_temp::<SharedTextCache>(cache_id()).map(|c| {
+            let t = d
+                .get_temp::<Option<egui::emath::TSTransform>>(transform_id())
+                .flatten();
+            (c, t)
+        })
+    }) {
+        return hit;
+    }
+    ctx.data_mut(|d| {
+        let c = d
+            .get_temp_mut_or_insert_with(cache_id(), || Arc::new(Mutex::new(TextCache::default())))
+            .clone();
+        let t = d
+            .get_temp::<Option<egui::emath::TSTransform>>(transform_id())
+            .flatten();
+        (c, t)
+    })
+}
+
+fn shared_cache(ctx: &Context) -> SharedTextCache {
+    if let Some(c) = ctx.data(|d| d.get_temp::<SharedTextCache>(cache_id())) {
+        return c;
+    }
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(cache_id(), || Arc::new(Mutex::new(TextCache::default())))
+            .clone()
+    })
+}
+
+fn font_snapshot(ctx: &Context) -> FontSnapshot {
+    ctx.fonts(|f| {
+        let defs = f.definitions();
+        let mut h = FastHash::new();
+        defs.font_data.len().hash(&mut h);
+        for (name, data) in &defs.font_data {
+            name.hash(&mut h);
+            Arc::as_ptr(data).hash(&mut h);
+        }
+        defs.families.len().hash(&mut h);
+        for (fam, list) in &defs.families {
+            fam.hash(&mut h);
+            list.hash(&mut h);
+        }
+        FontSnapshot {
+            defs_hash: h.finish(),
+            options: *f.options(),
+            atlas_height: f.font_image_size()[1],
+        }
+    })
+}
+
+impl TextCache {
+    fn sync_frame(&mut self, ctx: &Context, frame: u64) {
+        if self.checked_frame == frame {
+            return;
+        }
+        let snap = font_snapshot(ctx);
+        let invalidated = match &self.snapshot {
+            None => true,
+            Some(prev) => {
+                prev.defs_hash != snap.defs_hash
+                    || prev.options != snap.options
+                    || snap.atlas_height < prev.atlas_height
+            }
+        };
+        if invalidated {
+            self.layouts.clear();
+            self.measures.clear();
+        } else {
+            if self.layouts.len() > MAX_CACHE_ENTRIES {
+                self.layouts
+                    .retain(|_, e| e.last_frame.saturating_add(120) >= frame);
+                if self.layouts.len() > MAX_CACHE_ENTRIES {
+                    self.layouts.clear();
+                }
+            }
+            if self.measures.len() > MAX_CACHE_ENTRIES {
+                self.measures
+                    .retain(|_, e| e.last_frame.saturating_add(120) >= frame);
+                if self.measures.len() > MAX_CACHE_ENTRIES {
+                    self.measures.clear();
+                }
+            }
+        }
+        self.snapshot = Some(snap);
+        self.checked_frame = frame;
+    }
+
+    fn note_atlas_growth(&mut self, ctx: &Context) {
+        if let Some(snap) = &mut self.snapshot {
+            let h = ctx.fonts(|f| f.font_image_size()[1]);
+            snap.atlas_height = snap.atlas_height.max(h);
+        }
+    }
+}
+
+fn exact_y_scale(ppp: f32) -> bool {
+    ppp == 1.0 || ppp == 2.0
+}
+
+fn family_hash(family: &Arc<str>) -> u64 {
+    static UI_HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let ui = ui_stack_arc();
+    if Arc::ptr_eq(family, ui) {
+        return *UI_HASH.get_or_init(|| {
+            let mut h = FastHash::new();
+            ui.as_ref().hash(&mut h);
+            h.finish()
+        });
+    }
+    let mut h = FastHash::new();
+    family.as_ref().hash(&mut h);
+    h.finish()
+}
+
+fn family_eq(a: &Arc<str>, b: &Arc<str>) -> bool {
+    Arc::ptr_eq(a, b) || a.as_ref() == b.as_ref()
+}
+
+fn layout_key_hash(
+    text: &str,
+    family: &Arc<str>,
+    sig: &StyleSig,
+    ppp_bits: u32,
+    avail_bits: u32,
+    left_bits: u32,
+    top_key: u32,
+) -> u64 {
+    let mut h = FastHash::new();
+    text.hash(&mut h);
+    h.write_u64(family_hash(family));
+    sig.hash(&mut h);
+    ppp_bits.hash(&mut h);
+    avail_bits.hash(&mut h);
+    left_bits.hash(&mut h);
+    top_key.hash(&mut h);
+    h.finish()
+}
+
+fn measure_key_hash(text: &str, family: &Arc<str>, sig: &MeasureSig, ppp_bits: u32) -> u64 {
+    let mut h = FastHash::new();
+    text.hash(&mut h);
+    h.write_u64(family_hash(family));
+    sig.hash(&mut h);
+    ppp_bits.hash(&mut h);
+    h.finish()
+}
+
 /// Lays `text` out in `rect`: its top is the top of the first line box, its
 /// left and width the containing block (for wrapping, alignment and the
 /// ellipsis). `None` while the style's faces are not loaded yet (the first
@@ -60,11 +438,12 @@ pub(crate) fn set_transform(ctx: &Context, t: Option<egui::emath::TSTransform>) 
 /// stretched atlas glyph blurs), on baselines mapped from the layout's and
 /// rounded.
 pub fn layout(ctx: &Context, text: &str, style: &TextStyle, rect: Rect) -> Option<TextLayout> {
-    let mut laid = layout_at(ctx, text, style, rect, None)?;
-    let Some(t) = transform(ctx).filter(|t| *t != egui::emath::TSTransform::IDENTITY) else {
+    let ppp = ctx.pixels_per_point();
+    let (cache, active_transform) = cache_and_transform(ctx);
+    let mut laid = layout_at_cached(ctx, &cache, text, style, rect, ppp)?;
+    let Some(t) = active_transform.filter(|t| *t != egui::emath::TSTransform::IDENTITY) else {
         return Some(laid);
     };
-    let ppp = ctx.pixels_per_point();
     let baselines: Vec<f32> = (0..laid.lines)
         .map(|i| {
             // Blink rounds the text box's top where it is laid out ("to
@@ -96,9 +475,86 @@ pub fn layout(ctx: &Context, text: &str, style: &TextStyle, rect: Rect) -> Optio
         &drawn_style,
         t.mul_rect(rect),
         Some(&baselines),
+        ppp,
     )?;
     laid.galley = drawn.galley;
     laid.pos = drawn.pos;
+    Some(laid)
+}
+
+fn layout_at_cached(
+    ctx: &Context,
+    cache: &SharedTextCache,
+    text: &str,
+    style: &TextStyle,
+    rect: Rect,
+    ppp: f32,
+) -> Option<TextLayout> {
+    let avail = if rect.width().is_finite() && rect.width() > 0.0 {
+        rect.width()
+    } else {
+        f32::INFINITY
+    };
+    let sig = StyleSig::of(style);
+    let ppp_bits = f32_bits(ppp);
+    let avail_bits = f32_bits(avail);
+    let left_bits = f32_bits(rect.left());
+    let rel_y = exact_y_scale(ppp);
+    let top_px = rect.top() * ppp;
+    let top_floor = top_px.floor();
+    let top_key = if rel_y {
+        f32_bits(layout_unit(top_px) - top_floor)
+    } else {
+        f32_bits(rect.top())
+    };
+    let hash = layout_key_hash(
+        text,
+        &style.family,
+        &sig,
+        ppp_bits,
+        avail_bits,
+        left_bits,
+        top_key,
+    );
+    let frame = ctx.cumulative_frame_nr();
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sync_frame(ctx, frame);
+        if let Some(entry) = guard.layouts.get_mut(&hash) {
+            if entry.sig == sig
+                && entry.ppp_bits == ppp_bits
+                && entry.avail_bits == avail_bits
+                && entry.left_bits == left_bits
+                && entry.top_key == top_key
+                && entry.text == text
+                && family_eq(&entry.family, &style.family)
+            {
+                entry.last_frame = frame;
+                let mut laid = entry.layout.clone();
+                if rel_y {
+                    laid.pos.y = top_floor / ppp;
+                }
+                return Some(laid);
+            }
+        }
+    }
+    let laid = layout_at(ctx, text, style, rect, None, ppp)?;
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.note_atlas_growth(ctx);
+    guard.layouts.insert(
+        hash,
+        LayoutEntry {
+            text: text.to_owned(),
+            family: Arc::clone(&style.family),
+            sig,
+            ppp_bits,
+            avail_bits,
+            left_bits,
+            top_key,
+            layout: laid.clone(),
+            last_frame: frame,
+        },
+    );
     Some(laid)
 }
 
@@ -110,35 +566,35 @@ fn layout_at(
     style: &TextStyle,
     rect: Rect,
     baselines: Option<&[f32]>,
+    ppp: f32,
 ) -> Option<TextLayout> {
     let _span = crate::bench::span("text");
-    let resolved = resolve(
-        ctx,
-        &style.family,
-        style.weight,
-        style.size * ctx.pixels_per_point(),
-    )?;
+    let resolved = resolve(ctx, &style.family, style.weight, style.size * ppp)?;
     let bound = ctx.fonts(|f| f.definitions().families.contains_key(&resolved.family));
     if !bound {
         ctx.request_repaint();
         return None;
     }
     let text = style.transformed(text);
+    let ascii = text.is_ascii();
     // The CJK faces join every family: this frame's families do not have
     // them yet, so draw nothing rather than tofu (like any face not bound).
-    if text.chars().any(needs_cjk_faces) && need_cjk(ctx) {
+    if !ascii && text.chars().any(needs_cjk_faces) && need_cjk(ctx) {
         ctx.request_repaint();
         return None;
     }
     // Symbols no face of the stack has go to Chromium's per-block fallback
     // faces: one family per kind, the stack's faces first.
-    let fallback_families = bound_fallback_families(ctx, style, &text)?;
+    let (fallback_families, has_fallback) = if ascii {
+        (Default::default(), false)
+    } else {
+        bound_fallback_families(ctx, style, &text, ppp)?
+    };
     let family_of = |kind: Fallback| {
         kind.slot()
             .and_then(|slot| fallback_families[slot].clone())
             .unwrap_or_else(|| resolved.family.clone())
     };
-    let ppp = ctx.pixels_per_point();
     let line_box = LineBox::new(&resolved.metrics, style.size, style.line_height, ppp);
     let avail = if rect.width().is_finite() && rect.width() > 0.0 {
         rect.width()
@@ -155,18 +611,29 @@ fn layout_at(
             valign: Align::TOP,
             ..Default::default()
         };
-        // One section per run of a fallback kind.
-        let mut start = 0;
-        let mut lead = lead;
-        let kinds = fallback_kinds(text);
-        let mut kind = kinds.first().copied().unwrap_or(Fallback::None);
-        for ((i, _), &k) in text.char_indices().zip(&kinds) {
-            if k != kind {
-                job.append(&text[start..i], lead, format(kind));
-                (start, lead, kind) = (i, 0.0, k);
-            }
+        if !has_fallback {
+            job.append(text, lead, format(Fallback::None));
+        } else {
+            // One section per run of a fallback kind.
+            let mut start = 0;
+            let mut cur_lead = lead;
+            let mut cur_kind: Option<Fallback> = None;
+            for_each_fallback(text, |i, k| match cur_kind {
+                None => cur_kind = Some(k),
+                Some(prev) if prev != k => {
+                    job.append(&text[start..i], cur_lead, format(prev));
+                    start = i;
+                    cur_lead = 0.0;
+                    cur_kind = Some(k);
+                }
+                _ => {}
+            });
+            job.append(
+                &text[start..],
+                cur_lead,
+                format(cur_kind.unwrap_or(Fallback::None)),
+            );
         }
-        job.append(&text[start..], lead, format(kind));
         if style.tabular_nums {
             job.font_features.push((*b"tnum", 1));
         }
@@ -337,18 +804,124 @@ fn lead_points(frac: f32, ppp: f32) -> f32 {
 
 /// Width of `text` in CSS px, as an inline box of this style.
 pub fn measure(ctx: &Context, text: &str, style: &TextStyle) -> Option<f32> {
-    let mut style = style.clone();
-    style.nowrap = true;
-    style.ellipsis = false;
-    style.align = TextAlign::Left;
-    layout_at(
-        ctx,
-        text,
-        &style,
-        Rect::from_min_size(Pos2::ZERO, vec2(f32::INFINITY, 0.0)),
-        None,
-    )
-    .map(|l| l.width)
+    let ppp = ctx.pixels_per_point();
+    let cache = shared_cache(ctx);
+    let sig = MeasureSig::of(style);
+    let ppp_bits = f32_bits(ppp);
+    let hash = measure_key_hash(text, &style.family, &sig, ppp_bits);
+    let frame = ctx.cumulative_frame_nr();
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sync_frame(ctx, frame);
+        if let Some(entry) = guard.measures.get_mut(&hash) {
+            if entry.sig == sig
+                && entry.ppp_bits == ppp_bits
+                && entry.text == text
+                && family_eq(&entry.family, &style.family)
+            {
+                entry.last_frame = frame;
+                return Some(entry.width);
+            }
+        }
+    }
+    let width = measure_uncached(ctx, text, style, ppp)?;
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.note_atlas_growth(ctx);
+    guard.measures.insert(
+        hash,
+        MeasureEntry {
+            text: text.to_owned(),
+            family: Arc::clone(&style.family),
+            sig,
+            ppp_bits,
+            width,
+            last_frame: frame,
+        },
+    );
+    Some(width)
+}
+
+fn measure_uncached(ctx: &Context, text: &str, style: &TextStyle, ppp: f32) -> Option<f32> {
+    if text.contains('\n') {
+        let mut s = style.clone();
+        s.nowrap = true;
+        s.ellipsis = false;
+        s.align = TextAlign::Left;
+        return layout_at(
+            ctx,
+            text,
+            &s,
+            Rect::from_min_size(Pos2::ZERO, vec2(f32::INFINITY, 0.0)),
+            None,
+            ppp,
+        )
+        .map(|l| l.width);
+    }
+    let _span = crate::bench::span("text");
+    let resolved = resolve(ctx, &style.family, style.weight, style.size * ppp)?;
+    let bound = ctx.fonts(|f| f.definitions().families.contains_key(&resolved.family));
+    if !bound {
+        ctx.request_repaint();
+        return None;
+    }
+    let text = style.transformed(text);
+    let ascii = text.is_ascii();
+    if !ascii && text.chars().any(needs_cjk_faces) && need_cjk(ctx) {
+        ctx.request_repaint();
+        return None;
+    }
+    let (fallback_families, has_fallback) = if ascii {
+        (Default::default(), false)
+    } else {
+        bound_fallback_families(ctx, style, &text, ppp)?
+    };
+    let family_of = |kind: Fallback| {
+        kind.slot()
+            .and_then(|slot| fallback_families[slot].clone())
+            .unwrap_or_else(|| resolved.family.clone())
+    };
+    let line_box = LineBox::new(&resolved.metrics, style.size, style.line_height, ppp);
+    let mut job = LayoutJob::default();
+    let format = |kind: Fallback| TextFormat {
+        font_id: FontId::new(style.size, family_of(kind)),
+        extra_letter_spacing: style.letter_spacing,
+        line_height: Some(line_box.height),
+        color: Color32::WHITE,
+        valign: Align::TOP,
+        ..Default::default()
+    };
+    if !has_fallback {
+        job.append(&text, 0.0, format(Fallback::None));
+    } else {
+        let mut start = 0;
+        let mut cur_kind: Option<Fallback> = None;
+        for_each_fallback(&text, |i, k| match cur_kind {
+            None => cur_kind = Some(k),
+            Some(prev) if prev != k => {
+                job.append(&text[start..i], 0.0, format(prev));
+                start = i;
+                cur_kind = Some(k);
+            }
+            _ => {}
+        });
+        job.append(
+            &text[start..],
+            0.0,
+            format(cur_kind.unwrap_or(Fallback::None)),
+        );
+    }
+    if style.tabular_nums {
+        job.font_features.push((*b"tnum", 1));
+    }
+    job.round_output_to_gui = false;
+    job.wrap = TextWrapping::no_max_width();
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    find_missing(ctx);
+    let width = galley
+        .rows
+        .first()
+        .map_or(0.0, |r| row_width(&r.row.glyphs, style.letter_spacing));
+    Some(width)
 }
 
 /// The x of every character boundary of `text` as an inline box of this
@@ -359,12 +932,15 @@ pub fn offsets(ctx: &Context, text: &str, style: &TextStyle) -> Option<Vec<f32>>
     style.nowrap = true;
     style.ellipsis = false;
     style.align = TextAlign::Left;
-    let laid = layout_at(
+    let ppp = ctx.pixels_per_point();
+    let cache = shared_cache(ctx);
+    let laid = layout_at_cached(
         ctx,
+        &cache,
         text,
         &style,
         Rect::from_min_size(Pos2::ZERO, vec2(f32::INFINITY, 0.0)),
-        None,
+        ppp,
     )?;
     let glyphs: Vec<&egui::epaint::text::Glyph> = laid
         .galley
@@ -426,35 +1002,39 @@ pub fn ready(ctx: &Context, style: &TextStyle) -> bool {
     .is_some_and(|r| ctx.fonts(|f| f.definitions().families.contains_key(&r.family)))
 }
 
-/// The fallback family of each kind `text` needs, by slot; `None` (and a
-/// repaint) while one is not bound to the fonts yet.
+/// The fallback family of each kind `text` needs, by slot, and whether any
+/// slot was needed; `None` (and a repaint) while one is not bound to the fonts
+/// yet.
 fn bound_fallback_families(
     ctx: &Context,
     style: &TextStyle,
     text: &str,
-) -> Option<[Option<FontFamily>; Fallback::SLOTS]> {
+    ppp: f32,
+) -> Option<([Option<FontFamily>; Fallback::SLOTS], bool)> {
+    let mut needed = [None; Fallback::SLOTS];
+    let mut any = false;
+    for_each_fallback(text, |_, kind| {
+        if let Some(slot) = kind.slot() {
+            needed[slot] = Some(kind);
+            any = true;
+        }
+    });
+    if !any {
+        return Some((Default::default(), false));
+    }
     let mut families: [Option<FontFamily>; Fallback::SLOTS] = Default::default();
-    for kind in fallback_kinds(text) {
-        let Some(slot) = kind.slot() else {
+    for (slot, kind) in needed.into_iter().enumerate() {
+        let Some(kind) = kind else {
             continue;
         };
-        if families[slot].is_some() {
-            continue;
-        }
-        let family = resolve_fallback(
-            ctx,
-            &style.family,
-            style.weight,
-            style.size * ctx.pixels_per_point(),
-            kind,
-        )?;
+        let family = resolve_fallback(ctx, &style.family, style.weight, style.size * ppp, kind)?;
         if !ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
             ctx.request_repaint();
             return None;
         }
         families[slot] = Some(family);
     }
-    Some(families)
+    Some((families, true))
 }
 
 /// Whether the rows' glyphs read as `text`, character after character, so
@@ -502,7 +1082,7 @@ fn place_glyphs(row: &mut Row, target: f32, lead: f32, spacing: f32, ppp: f32) {
         }
         let exact = pen;
         pen += glyph.advance_width * ppp;
-        let dx = if bin_han && is_han(glyph.chr) {
+        let dx = if bin_han && glyph.chr >= '\u{2E80}' && is_han(glyph.chr) {
             ((exact * 4.0).round() / 4.0 - glyph.pos.x * ppp) / ppp
         } else {
             0.0

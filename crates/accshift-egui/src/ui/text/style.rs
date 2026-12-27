@@ -1,12 +1,32 @@
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, Context};
 
 use super::book::resolve;
 use super::faces::FaceMetrics;
 use super::layout::measure;
-use super::UI_STACK;
+use super::{MONO_STACK, PIXEL_STACK, UI_STACK};
 use crate::ui::css;
+
+pub(super) fn ui_stack_arc() -> &'static Arc<str> {
+    static UI: OnceLock<Arc<str>> = OnceLock::new();
+    UI.get_or_init(|| Arc::from(UI_STACK))
+}
+
+fn intern_stack(stack: &str) -> Arc<str> {
+    static MONO: OnceLock<Arc<str>> = OnceLock::new();
+    static PIXEL: OnceLock<Arc<str>> = OnceLock::new();
+    if stack == UI_STACK {
+        Arc::clone(ui_stack_arc())
+    } else if stack == MONO_STACK {
+        Arc::clone(MONO.get_or_init(|| Arc::from(MONO_STACK)))
+    } else if stack == PIXEL_STACK {
+        Arc::clone(PIXEL.get_or_init(|| Arc::from(PIXEL_STACK)))
+    } else {
+        Arc::from(stack)
+    }
+}
 
 /// CSS `line-height`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +107,7 @@ impl Default for TextStyle {
     /// 1.5 (`--line-height`), no letter spacing, at the browser's 16 px.
     fn default() -> Self {
         Self {
-            family: Arc::from(UI_STACK),
+            family: intern_stack(UI_STACK),
             size: 16.0,
             weight: 400,
             line_height: LineHeight::Number(1.5),
@@ -128,7 +148,7 @@ impl TextStyle {
     }
 
     pub fn family(mut self, stack: &str) -> Self {
-        self.family = Arc::from(stack);
+        self.family = intern_stack(stack);
         self
     }
 
@@ -293,11 +313,11 @@ impl TextStyle {
         Some(text_field_device(x, zero, max_char) / ppp)
     }
 
-    pub(super) fn transformed(&self, text: &str) -> String {
+    pub(super) fn transformed<'a>(&self, text: &'a str) -> Cow<'a, str> {
         match self.transform {
-            TextTransform::None => text.to_string(),
-            TextTransform::Uppercase => text.to_uppercase(),
-            TextTransform::Lowercase => text.to_lowercase(),
+            TextTransform::None => Cow::Borrowed(text),
+            TextTransform::Uppercase => Cow::Owned(text.to_uppercase()),
+            TextTransform::Lowercase => Cow::Owned(text.to_lowercase()),
             TextTransform::Capitalize => {
                 let mut out = String::with_capacity(text.len());
                 let mut start = true;
@@ -312,7 +332,7 @@ impl TextStyle {
                         out.push(c);
                     }
                 }
-                out
+                Cow::Owned(out)
             }
         }
     }

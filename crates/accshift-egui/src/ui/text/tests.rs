@@ -682,3 +682,47 @@ fn css_styles() {
     assert_eq!(s.color, Color32::from_rgb(0x7c, 0x7c, 0x88));
     assert_eq!(s.transformed("Startup"), "STARTUP");
 }
+
+#[test]
+fn layout_cache_invalidates_on_font_and_style_changes() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400).color(Color32::WHITE);
+    let r0 = Rect::from_min_size(pos2(10.0, 20.25), vec2(200.0, 20.0));
+    let first = frames(&ctx, 2, |ctx| layout(ctx, "AccShift", &style, r0)).expect("laid out");
+    let second = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, r0)).expect("cached");
+    assert!(
+        std::sync::Arc::ptr_eq(&first.galley, &second.galley),
+        "unchanged layout should hit the cache"
+    );
+
+    // Shifting y by an integer at ppp = 1.0 reuses the galley with updated pos.y.
+    let scrolled_pos = Rect::from_min_size(pos2(10.0, 84.25), vec2(200.0, 20.0));
+    let scrolled_neg = Rect::from_min_size(pos2(10.0, -43.75), vec2(200.0, 20.0));
+    let a = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, scrolled_pos)).unwrap();
+    let b = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, scrolled_neg)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first.galley, &a.galley));
+    assert!(std::sync::Arc::ptr_eq(&first.galley, &b.galley));
+    assert_eq!(a.pos.y, 84.0);
+    assert_eq!(b.pos.y, -44.0);
+
+    // Changing colour or size must miss and return updated output.
+    let red = style.clone().color(Color32::from_rgb(200, 40, 40));
+    let laid_red = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &red, r0)).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&first.galley, &laid_red.galley));
+    assert_eq!(
+        laid_red.galley.rows[0].row.visuals.mesh.vertices[0].color,
+        Color32::from_rgb(200, 40, 40)
+    );
+
+    // Changing FontDefinitions must invalidate cached layouts.
+    let mut defs = ctx.fonts(|f| f.definitions().clone());
+    defs.families
+        .insert(egui::FontFamily::Name("cache-test-sentinel".into()), vec![]);
+    ctx.set_fonts(defs);
+    let after_fonts = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, r0)).unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&first.galley, &after_fonts.galley),
+        "font definition change must invalidate cached galleys"
+    );
+}
