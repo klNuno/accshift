@@ -198,6 +198,7 @@ dependencies = [
  "accshift-app",
  "accshift-cli",
  "accshift-core",
+ "accshift-paint",
  "accshift-theme",
  "base64 0.23.1",
  "egui",
@@ -238,6 +239,13 @@ dependencies = [
  "serde_json",
  "tauri-winres",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "accshift-paint"
+version = "2.0.3"
+dependencies = [
+ "egui",
 ]
 
 [[package]]

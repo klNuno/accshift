@@ -6,7 +6,7 @@
 //! and deleting return what the caller must write.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -309,6 +309,18 @@ pub struct PendingSave {
     kept_refused_css: bool,
 }
 
+fn built_in_themes_shared() -> &'static Arc<[AppTheme]> {
+    static THEMES: OnceLock<Arc<[AppTheme]>> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        let empty = ThemeRegistry::new();
+        built_in_documents()
+            .iter()
+            .map(|document| empty.theme_from_document(document))
+            .collect::<Vec<_>>()
+            .into()
+    })
+}
+
 /// The documents the app knows: the built-ins plus the custom themes loaded
 /// from disk, in load order.
 #[derive(Clone, Debug, Default)]
@@ -316,6 +328,8 @@ pub struct ThemeRegistry {
     custom: Vec<ThemeDocument>,
     /// CSS a theme file carries but the safety filter refused, by theme id.
     refused_css: HashMap<String, String>,
+    /// Cached resolved themes (built-ins then custom) whenever `custom` is non-empty.
+    all_cache: Option<Arc<[AppTheme]>>,
 }
 
 impl ThemeRegistry {
@@ -363,26 +377,30 @@ impl ThemeRegistry {
             .expect("the default theme is built in")
     }
 
+    /// Number of themes in the registry (built-ins plus custom).
+    pub fn theme_count(&self) -> usize {
+        built_in_documents().len() + self.custom.len()
+    }
+
     /// `BUILT_IN_THEMES`.
     pub fn built_in_themes(&self) -> Vec<AppTheme> {
-        built_in_documents()
-            .iter()
-            .map(|document| self.theme_from_document(document))
-            .collect()
+        built_in_themes_shared().to_vec()
+    }
+
+    /// Every theme, shared across frames without re-resolving token trees.
+    pub fn all_themes_shared(&self) -> Arc<[AppTheme]> {
+        self.all_cache
+            .as_ref()
+            .map(Arc::clone)
+            .unwrap_or_else(|| Arc::clone(built_in_themes_shared()))
     }
 
     /// Every theme: built-ins, then custom themes in load order.
     pub fn all_themes(&self) -> Vec<AppTheme> {
-        let mut themes = self.built_in_themes();
-        themes.extend(
-            self.custom
-                .iter()
-                .map(|document| self.theme_from_document(document)),
-        );
-        themes
+        self.all_themes_shared().to_vec()
     }
 
-    fn set_custom(&mut self, document: ThemeDocument) {
+    fn upsert_custom(&mut self, document: ThemeDocument) {
         match self
             .custom
             .iter_mut()
@@ -391,6 +409,22 @@ impl ThemeRegistry {
             Some(existing) => *existing = document,
             None => self.custom.push(document),
         }
+    }
+
+    fn rebuild_cache(&mut self) {
+        if self.custom.is_empty() {
+            self.all_cache = None;
+            return;
+        }
+        let builtins = built_in_themes_shared();
+        let mut themes = Vec::with_capacity(builtins.len() + self.custom.len());
+        themes.extend(builtins.iter().cloned());
+        themes.extend(
+            self.custom
+                .iter()
+                .map(|document| self.theme_from_document(document)),
+        );
+        self.all_cache = Some(themes.into());
     }
 
     /// Replaces every custom theme with the files read from disk. A file that
@@ -412,8 +446,9 @@ impl ThemeRegistry {
                     self.refused_css.insert(document.id.clone(), css.clone());
                 }
             }
-            self.set_custom(document);
+            self.upsert_custom(document);
         }
+        self.rebuild_cache();
     }
 
     /// The CSS the filter refused for this theme, kept for the next save.
@@ -466,12 +501,14 @@ impl ThemeRegistry {
         if !pending.kept_refused_css {
             self.refused_css.remove(&pending.document.id);
         }
-        self.set_custom(pending.document);
+        self.upsert_custom(pending.document);
+        self.rebuild_cache();
     }
 
     /// Forgets a custom theme, once its file is gone.
     pub fn delete_custom_theme(&mut self, id: &str) {
         self.custom.retain(|document| document.id != id);
+        self.rebuild_cache();
     }
 
     /// An id derived from a name, unique in this registry.
@@ -798,5 +835,71 @@ pub fn theme_application(
         vars,
         css: theme.css.clone().filter(|css| !js::trim(css).is_empty()),
         surfaces,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_cache_invalidates_across_custom_theme_mutations() {
+        let mut reg = ThemeRegistry::new();
+        let builtin_count = built_in_documents().len();
+        assert_eq!(reg.theme_count(), builtin_count);
+        assert_eq!(reg.all_themes_shared().len(), builtin_count);
+
+        let mut tokens = BTreeMap::new();
+        tokens.insert(TokenKey::Accent, "#112233".to_owned());
+        let doc = ThemeDocument {
+            schema_version: THEME_CONTRACT_VERSION,
+            id: "my-custom".to_owned(),
+            name: "My Custom".to_owned(),
+            author: None,
+            version: None,
+            color_scheme: ColorScheme::Dark,
+            extends: Some("dark".to_owned()),
+            glass: None,
+            tokens,
+            css: None,
+        };
+        let pending = reg.prepare_save(&doc, false).expect("custom id allowed");
+        let payload = pending.payload.clone();
+        reg.finish_save(pending);
+
+        assert_eq!(reg.theme_count(), builtin_count + 1);
+        let after_save = reg.all_themes_shared();
+        assert_eq!(after_save.len(), builtin_count + 1);
+        let saved = after_save
+            .iter()
+            .find(|t| t.id == "my-custom")
+            .expect("saved custom theme present");
+        assert_eq!(saved.display_name, "My Custom");
+        assert_eq!(saved.tokens.get(TokenKey::Accent), "#112233");
+
+        let mut edited = doc.clone();
+        edited.name = "Renamed Custom".to_owned();
+        edited.tokens.insert(TokenKey::Accent, "#445566".to_owned());
+        let pending_edit = reg.prepare_save(&edited, false).expect("edit allowed");
+        reg.finish_save(pending_edit);
+        let after_edit = reg.all_themes_shared();
+        let updated = after_edit
+            .iter()
+            .find(|t| t.id == "my-custom")
+            .expect("edited custom theme present");
+        assert_eq!(updated.display_name, "Renamed Custom");
+        assert_eq!(updated.tokens.get(TokenKey::Accent), "#445566");
+
+        reg.delete_custom_theme("my-custom");
+        assert_eq!(reg.theme_count(), builtin_count);
+        assert_eq!(reg.all_themes_shared().len(), builtin_count);
+
+        reg.apply_custom_theme_payloads(&[payload]);
+        assert_eq!(reg.theme_count(), builtin_count + 1);
+        assert!(reg.all_themes_shared().iter().any(|t| t.id == "my-custom"));
+
+        reg.apply_custom_theme_payloads(&[]);
+        assert_eq!(reg.theme_count(), builtin_count);
+        assert_eq!(reg.all_themes_shared().len(), builtin_count);
     }
 }

@@ -1,0 +1,9 @@
+[package]
+name = "accshift-paint"
+description = "CSS boxes, gradients, shadows and liquid glass painted into egui meshes and textures"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+egui = { version = "0.37", default-features = false }

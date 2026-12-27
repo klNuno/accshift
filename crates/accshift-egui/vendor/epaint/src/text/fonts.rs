@@ -85,6 +85,16 @@ pub struct Fonts {
     // root/child passes would then continuously evict one another's working sets.
     // Keep only the layout caches separate; font data and the glyph atlas stay shared.
     galley_caches: BTreeMap<ViewportKey, ViewportGalleyCache>,
+
+    /// accshift patch: see [`FontsView::galley_generation`].
+    galley_generation: u64,
+}
+
+/// accshift patch: a value no [`Fonts`] had before.
+fn next_galley_generation() -> u64 {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Fonts {
@@ -95,7 +105,14 @@ impl Fonts {
         Self {
             fonts: FontsImpl::new(options, definitions),
             galley_caches: Default::default(),
+            galley_generation: next_galley_generation(),
         }
+    }
+
+    /// accshift patch: every galley laid out so far is out of date.
+    fn drop_galleys(&mut self) {
+        self.galley_caches.clear();
+        self.galley_generation = next_galley_generation();
     }
 
     /// Also use this glyph rasterizer, e.g. the browser on web, or for custom glyphs.
@@ -118,7 +135,7 @@ impl Fonts {
     pub fn add_glyph_rasterizer(&mut self, glyph_rasterizer: GlyphRasterizer) -> bool {
         let changed = self.fonts.add_glyph_rasterizer(glyph_rasterizer);
         if changed {
-            self.galley_caches.clear();
+            self.drop_galleys();
         }
         changed
     }
@@ -128,7 +145,7 @@ impl Fonts {
     /// Pass an empty list to only use the installed fonts.
     pub fn set_glyph_rasterizers(&mut self, glyph_rasterizers: Vec<GlyphRasterizer>) {
         self.fonts.set_glyph_rasterizers(glyph_rasterizers);
-        self.galley_caches.clear();
+        self.drop_galleys();
     }
 
     /// Ask these for fonts, after the [`FontDefinitions`].
@@ -158,7 +175,7 @@ impl Fonts {
     pub fn set_missing_glyph_policy(&mut self, policy: MissingGlyphPolicy) {
         if self.fonts.missing_glyph_policy != policy {
             self.fonts.missing_glyph_policy = policy;
-            self.galley_caches.clear(); // Cached galleys may contain tofu.
+            self.drop_galleys(); // Cached galleys may contain tofu.
         }
     }
 
@@ -177,11 +194,11 @@ impl Fonts {
     pub fn begin_pass(&mut self, options: TextOptions, viewport_key: ViewportKey) {
         if self.fonts.options() != &options {
             self.fonts.set_options(options);
-            self.galley_caches.clear(); // Galleys point into the old atlas.
+            self.drop_galleys(); // Galleys point into the old atlas.
         } else if 0.8 < self.fonts.glyphs.fill_ratio() {
             // The parsed faces are still fine; only the bitmaps need to go.
             self.fonts.glyphs.clear();
-            self.galley_caches.clear(); // Galleys point into the old atlas.
+            self.drop_galleys(); // Galleys point into the old atlas.
         }
 
         let viewport_cache = self.galley_caches.entry(viewport_key).or_default();
@@ -312,6 +329,7 @@ impl Fonts {
             galley_cache: &mut viewport_cache.cache,
             pixels_per_point,
             used_since_begin_pass: &mut viewport_cache.used_since_begin_pass,
+            galley_generation: self.galley_generation,
         }
     }
 }
@@ -324,6 +342,7 @@ pub struct FontsView<'a> {
     galley_cache: &'a mut GalleyCache,
     pixels_per_point: f32,
     used_since_begin_pass: &'a mut bool,
+    galley_generation: u64,
 }
 
 impl FontsView<'_> {
@@ -341,6 +360,23 @@ impl FontsView<'_> {
     #[inline]
     pub fn image(&self) -> crate::ColorImage {
         self.fonts.glyphs.atlas().image().clone()
+    }
+
+    /// accshift patch: changes whenever galleys laid out earlier no longer
+    /// match the fonts or the atlas (new fonts or options, atlas cleared).
+    /// A galley kept outside of the galley cache is valid only while this
+    /// stays the same.
+    #[inline]
+    pub fn galley_generation(&self) -> u64 {
+        self.galley_generation
+    }
+
+    /// accshift patch: a galley kept outside of the galley cache is drawn in
+    /// this pass, so the fonts must stay until its end, as they do after
+    /// [`Self::layout_job`].
+    #[inline]
+    pub fn mark_used(&mut self) {
+        *self.used_since_begin_pass = true;
     }
 
     /// accshift patch: the font atlas pixels, without the copy [`Self::image`] makes.

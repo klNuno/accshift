@@ -13,8 +13,9 @@ use egui::Context;
 use std::time::Instant;
 
 use super::platforms::RuntimeOs;
-use super::vars::Vars;
+use super::vars::{self, Vars};
 use super::AppModel;
+use crate::theme::Rgba;
 use crate::ui::anim::{self, Motion};
 
 /// The inputs a theme application depends on.
@@ -36,6 +37,8 @@ pub struct ThemeState {
     pub application: ThemeApplication,
     pub resolved: ResolvedTheme,
     pub vars: Vars,
+    /// The theme's `--accent-fg`, evaluated once when the theme changes.
+    pub accent_fg: Rgba,
     /// What the window shell must put behind a transparent window.
     pub backdrop: WindowBackdrop,
     pub motion: Motion,
@@ -61,7 +64,7 @@ pub(super) fn theme_key(
         opacity: settings.background_opacity,
         os,
         animations: settings.animations,
-        custom_themes: registry.all_themes().len(),
+        custom_themes: registry.theme_count(),
         wallpaper,
     }
 }
@@ -104,6 +107,10 @@ pub(super) fn theme_state(key: ThemeKey, theme: AppTheme, os_reduced_motion: boo
         dark: application.color_scheme == ColorScheme::Dark,
         ..Vars::new(&resolved)
     };
+    let accent_fg = resolved
+        .eval_color("var(--accent-fg)")
+        .map(vars::rgba)
+        .unwrap_or(vars.fg);
     let backdrop = window_backdrop(theme.glass, &theme.id, theme.liquid);
     let motion = match accshift_theme::motion_attribute(
         animations_mode(key.animations),
@@ -118,6 +125,7 @@ pub(super) fn theme_state(key: ThemeKey, theme: AppTheme, os_reduced_motion: boo
         application,
         resolved,
         vars,
+        accent_fg,
         backdrop,
         motion,
     }

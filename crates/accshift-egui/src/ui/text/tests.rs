@@ -8,7 +8,7 @@ use super::book::{resolve, resolve_fallback};
 use super::faces::FaceMetrics;
 use super::fallback::{fallback_kinds, needs_cjk_faces, Fallback};
 use super::fontconfig;
-use super::layout::char_offsets;
+use super::layout::{char_offsets, trim, MAX_CACHE_ENTRIES};
 use super::style::text_field_device;
 use super::*;
 
@@ -681,4 +681,113 @@ fn css_styles() {
     assert_eq!(s.transform, TextTransform::Uppercase);
     assert_eq!(s.color, Color32::from_rgb(0x7c, 0x7c, 0x88));
     assert_eq!(s.transformed("Startup"), "STARTUP");
+}
+
+#[test]
+fn layout_cache_invalidates_on_font_and_style_changes() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400).color(Color32::WHITE);
+    let r0 = Rect::from_min_size(pos2(10.0, 20.25), vec2(200.0, 20.0));
+    let first = frames(&ctx, 2, |ctx| layout(ctx, "AccShift", &style, r0)).expect("laid out");
+    let second = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, r0)).expect("cached");
+    assert!(
+        std::sync::Arc::ptr_eq(&first.galley, &second.galley),
+        "unchanged layout should hit the cache"
+    );
+
+    // Shifting y by an integer at ppp = 1.0 reuses the galley with updated pos.y.
+    let scrolled_pos = Rect::from_min_size(pos2(10.0, 84.25), vec2(200.0, 20.0));
+    let scrolled_neg = Rect::from_min_size(pos2(10.0, -43.75), vec2(200.0, 20.0));
+    let a = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, scrolled_pos)).unwrap();
+    let b = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, scrolled_neg)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first.galley, &a.galley));
+    assert!(std::sync::Arc::ptr_eq(&first.galley, &b.galley));
+    assert_eq!(a.pos.y, 84.0);
+    assert_eq!(b.pos.y, -44.0);
+
+    // Changing colour or size must miss and return updated output.
+    let red = style.clone().color(Color32::from_rgb(200, 40, 40));
+    let laid_red = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &red, r0)).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&first.galley, &laid_red.galley));
+    assert_eq!(
+        laid_red.galley.rows[0].row.visuals.mesh.vertices[0].color,
+        Color32::from_rgb(200, 40, 40)
+    );
+
+    // Changing FontDefinitions must invalidate cached layouts.
+    let mut defs = ctx.fonts(|f| f.definitions().clone());
+    defs.families
+        .insert(egui::FontFamily::Name("cache-test-sentinel".into()), vec![]);
+    ctx.set_fonts(defs);
+    let after_fonts = frames(&ctx, 1, |ctx| layout(ctx, "AccShift", &style, r0)).unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&first.galley, &after_fonts.galley),
+        "font definition change must invalidate cached galleys"
+    );
+}
+
+#[test]
+fn a_cached_text_holds_the_fonts_until_the_end_of_its_pass() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400).color(Color32::WHITE);
+    let new_family = egui::FontFamily::Name("cache-test-sentinel".into());
+    let bound = |ctx: &Context| ctx.fonts(|f| f.definitions().families.contains_key(&new_family));
+    let mut defs = frames(&ctx, 2, |ctx| {
+        layout(ctx, "AccShift", &style, at(0.0)).expect("laid out");
+        ctx.fonts(|f| f.definitions().clone())
+    });
+    defs.families.insert(new_family.clone(), vec![]);
+    let (before, during) = frames(&ctx, 1, |ctx| {
+        layout(ctx, "AccShift", &style, at(0.0)).expect("cached");
+        let before = ctx.fonts(|f| f.galley_generation());
+        ctx.set_fonts(defs.clone());
+        assert!(!bound(ctx), "the text drawn above would lose its glyphs");
+        (before, ctx.fonts(|f| f.galley_generation()))
+    });
+    assert_eq!(before, during);
+    assert!(
+        frames(&ctx, 1, bound),
+        "the new fonts apply in the next pass"
+    );
+}
+
+#[test]
+fn a_full_atlas_drops_the_cached_texts() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400).color(Color32::WHITE);
+    let laid = |ctx: &Context| layout(ctx, "AccShift", &style, at(0.0)).expect("laid out");
+    let first = frames(&ctx, 2, laid);
+    // Text laid out by egui itself fills the atlas, unseen by the cache.
+    frames(&ctx, 1, |ctx| {
+        laid(ctx);
+        ctx.fonts_mut(|f| {
+            let mut size = 100.0;
+            while f.font_atlas_fill_ratio() <= 0.8 {
+                let font = egui::FontId::proportional(size);
+                f.layout_no_wrap("ABCDEFGHKMNOPQRSUVWXYZ".into(), font, Color32::WHITE);
+                size += 1.0;
+                assert!(size < 1000.0, "the atlas never fills");
+            }
+        });
+    });
+    let after = frames(&ctx, 1, laid);
+    assert!(
+        !std::sync::Arc::ptr_eq(&first.galley, &after.galley),
+        "a cleared atlas must drop the cached galleys"
+    );
+}
+
+#[test]
+fn a_full_cache_keeps_the_texts_of_the_pass_before() {
+    // A list scrolled at 150 %: each pass lays its rows out at new positions.
+    let mut entries = std::collections::HashMap::new();
+    let old = MAX_CACHE_ENTRIES as u64;
+    entries.extend((0..old).map(|key| (key, 9)));
+    entries.extend((old..old + 50).map(|key| (key, 10)));
+    trim(&mut entries, 11, |last_pass| *last_pass);
+    assert_eq!(entries.len(), 50);
+    assert!(entries.values().all(|last_pass| *last_pass == 10));
 }

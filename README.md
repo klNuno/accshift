@@ -145,6 +145,7 @@ crates/
   accshift-launcher/ # thin installed `accshift` launcher that runs the CLI in accshift-gui
   accshift-app/      # UI-free app logic: backend, stores, i18n, updater
   accshift-theme/    # theme engine: tokens, CSS variables
+  accshift-paint/    # CSS boxes and glass, drawn pixel by pixel
   accshift-egui/     # the GUI (accshift-gui) and its installer config
 integrations/
   streamdeck/       # the Stream Deck plugin

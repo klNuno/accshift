@@ -4,7 +4,6 @@ use super::geometry::{round_u8, wrap, BoxGeometry, RRect};
 use super::gradient::{render_gradient, resolve_stops};
 use super::shadow::render_shadow_mask;
 use super::*;
-use crate::theme::Rgba;
 
 #[test]
 fn overlapping_radii_scale_together() {

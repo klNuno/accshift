@@ -6,12 +6,10 @@ pub mod a11y;
 pub mod anim;
 pub mod backdrop_filter;
 pub mod components;
-pub mod css;
 pub mod dashed_border;
-pub mod liquid;
-pub mod paint;
-pub mod resample;
 pub mod smooth_scroll;
-pub mod snap;
 pub mod text;
 pub mod text_shadow;
+
+pub use accshift_paint as paint;
+pub use accshift_paint::{css, liquid, resample, snap};

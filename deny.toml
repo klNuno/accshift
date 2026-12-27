@@ -60,6 +60,11 @@ expression = "MIT"
 license-files = []
 
 [[licenses.clarify]]
+crate = "accshift-paint"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
 crate = "accshift-app"
 expression = "MIT"
 license-files = []

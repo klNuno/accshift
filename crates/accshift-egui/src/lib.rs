@@ -12,7 +12,11 @@ pub mod overlay_output;
 pub mod screens;
 #[cfg(feature = "software")]
 pub mod soft;
-pub mod theme;
+/// The colour the painters work in. The theme values come from
+/// `accshift-theme`.
+pub mod theme {
+    pub use accshift_paint::Rgba;
+}
 pub mod ui;
 pub mod vblank;
 pub mod window;

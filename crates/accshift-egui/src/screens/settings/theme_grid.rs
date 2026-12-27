@@ -178,20 +178,74 @@ struct Swatch {
     border: Rgba,
 }
 
+struct CachedSwatch {
+    id: String,
+    glass: bool,
+    bg_rgb: String,
+    bg_card: String,
+    fg: String,
+    border: String,
+    swatch: std::sync::Arc<Swatch>,
+}
+
+const SWATCH_CACHE_LIMIT: usize = 64;
+
+fn swatch_cache() -> &'static std::sync::Mutex<Vec<CachedSwatch>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<CachedSwatch>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
 fn token_color(theme: &AppTheme, key: TokenKey) -> Rgba {
     css::color(theme.tokens.get(key)).unwrap_or(Rgba::TRANSPARENT)
 }
 
 impl Swatch {
-    fn of(theme: &AppTheme) -> Swatch {
-        let rgb: Vec<f32> = theme
+    /// Cached swatch for `theme`; keyed by the four tokens it reads so custom
+    /// theme edits invalidate automatically.
+    fn of(theme: &AppTheme) -> std::sync::Arc<Swatch> {
+        let bg_rgb_tok = theme.tokens.get(TokenKey::BgRgb);
+        let bg_card_tok = theme.tokens.get(TokenKey::BgCard);
+        let fg_tok = theme.tokens.get(TokenKey::Fg);
+        let border_tok = theme.tokens.get(TokenKey::Border);
+        if let Ok(cache) = swatch_cache().lock() {
+            if let Some(hit) = cache.iter().find(|entry| {
+                entry.glass == theme.glass
+                    && entry.id == theme.id
+                    && entry.bg_rgb == bg_rgb_tok
+                    && entry.bg_card == bg_card_tok
+                    && entry.fg == fg_tok
+                    && entry.border == border_tok
+            }) {
+                return std::sync::Arc::clone(&hit.swatch);
+            }
+        }
+        let swatch = std::sync::Arc::new(Self::build(theme));
+        if let Ok(mut cache) = swatch_cache().lock() {
+            if cache.len() >= SWATCH_CACHE_LIMIT {
+                cache.remove(0);
+            }
+            cache.push(CachedSwatch {
+                id: theme.id.clone(),
+                glass: theme.glass,
+                bg_rgb: bg_rgb_tok.to_owned(),
+                bg_card: bg_card_tok.to_owned(),
+                fg: fg_tok.to_owned(),
+                border: border_tok.to_owned(),
+                swatch: std::sync::Arc::clone(&swatch),
+            });
+        }
+        swatch
+    }
+
+    fn build(theme: &AppTheme) -> Swatch {
+        let mut parts = theme
             .tokens
             .get(TokenKey::BgRgb)
             .split_whitespace()
-            .filter_map(|n| n.parse().ok())
-            .collect();
-        let bg_rgb = match rgb.as_slice() {
-            [r, g, b] => Rgba::new(*r, *g, *b, 1.0),
+            .filter_map(|n| n.parse::<f32>().ok());
+        let bg_rgb = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(r), Some(g), Some(b), None) => Rgba::new(r, g, b, 1.0),
             _ => Rgba::new(0.0, 0.0, 0.0, 1.0),
         };
         let card = token_color(theme, TokenKey::BgCard);

@@ -79,16 +79,24 @@ fn joins_previous(c: char) -> bool {
     matches!(c as u32, 0x200D | 0xFE00..=0xFE0F | 0xE0020..=0xE007F)
 }
 
-/// [`fallback_of`] for every character of `text`.
-pub(super) fn fallback_kinds(text: &str) -> Vec<Fallback> {
-    let mut out: Vec<Fallback> = Vec::with_capacity(text.len());
-    for c in text.chars() {
-        let kind = match out.last() {
-            Some(&prev) if joins_previous(c) => prev,
+/// Calls `f(byte_index, kind)` for each character of `text` without allocating.
+pub(super) fn for_each_fallback(text: &str, mut f: impl FnMut(usize, Fallback)) {
+    let mut prev: Option<Fallback> = None;
+    for (i, c) in text.char_indices() {
+        let kind = match prev {
+            Some(p) if joins_previous(c) => p,
             _ => fallback_of(c),
         };
-        out.push(kind);
+        prev = Some(kind);
+        f(i, kind);
     }
+}
+
+/// [`fallback_of`] for every character of `text`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn fallback_kinds(text: &str) -> Vec<Fallback> {
+    let mut out: Vec<Fallback> = Vec::with_capacity(text.len());
+    for_each_fallback(text, |_, kind| out.push(kind));
     out
 }
 

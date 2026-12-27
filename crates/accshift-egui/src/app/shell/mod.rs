@@ -85,12 +85,7 @@ impl FrameView {
         let os = b.runtime_os;
         let nav = b.nav.clone();
         let vars = b.theme.vars.clone();
-        let accent_fg = b
-            .theme
-            .resolved
-            .eval_color("var(--accent-fg)")
-            .map(super::vars::rgba)
-            .unwrap_or(vars.fg);
+        let accent_fg = b.theme.accent_fg;
         let active_usable = b
             .platforms
             .iter()
