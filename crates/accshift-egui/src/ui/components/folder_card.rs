@@ -446,7 +446,7 @@ pub(crate) fn drag_group(ui: &Ui, rect: Rect) {
 
 /// The icon wrap and the icon centred in it, under the card's transform.
 /// `svg_size` is the icon's own size.
-pub(crate) fn icon_wrap(ui: &Ui, f: &Frame, vars: &Vars, svg: &'static [u8], svg_size: f32) {
+pub(crate) fn icon_wrap(ui: &Ui, f: &Frame, vars: &Vars, svg: crate::icons::Icon, svg_size: f32) {
     let ppp = ui.ctx().pixels_per_point();
     let pad = vars.grid_card_padding();
     let size = vars.grid_card_avatar_size();

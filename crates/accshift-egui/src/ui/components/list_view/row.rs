@@ -218,7 +218,7 @@ pub(super) fn list_row(
 
 /// The 32 px icon box of the back and folder rows: the muted background,
 /// radius 4, its 18 px icon centred.
-pub(super) fn icon_box(ui: &Ui, r: &Row, svg: &'static [u8], v: &Vars) {
+pub(super) fn icon_box(ui: &Ui, r: &Row, svg: crate::icons::Icon, v: &Vars) {
     let ppp = ui.ctx().pixels_per_point();
     BoxStyle {
         background: v.bg_muted,

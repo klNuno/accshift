@@ -7,6 +7,7 @@ use egui::{pos2, vec2, Id, Key, Rect, Response, Sense, Ui, UiBuilder, WidgetInfo
 use super::shortcuts_tab::tip;
 use super::{tr, Frame};
 use crate::app::settings_panel::{SettingsAction, TabDef};
+use crate::icons::{self, Icon};
 use crate::theme::Rgba;
 use crate::ui::anim;
 use crate::ui::components::controls::{focus_ring, scroll, take_focus, T120, WHITE};
@@ -20,36 +21,6 @@ const NAV_ITEM_H: f32 = 34.0;
 /// The "Platforms" group label: 12 above, a 13.5 px line, 4 below and the
 /// 2 px gap the label keeps from the rows.
 const GROUP_H: f32 = 12.0 + 17.5 + 2.0;
-
-macro_rules! svg14 {
-    ($body:expr) => {
-        concat!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">",
-            $body,
-            "</svg>"
-        )
-        .as_bytes()
-    };
-}
-
-const ICON_GENERAL: &[u8] = svg14!(
-    "<path d=\"M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6\"/>"
-);
-const ICON_PLATFORMS: &[u8] =
-    svg14!("<path d=\"M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z\"/>");
-const ICON_PRIVACY: &[u8] = svg14!("<path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/>");
-const ICON_SHORTCUTS: &[u8] = svg14!(
-    "<rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"2\"/><path d=\"M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 M8 12h.01 M12 12h.01 M16 12h.01 M7 16h10\"/>"
-);
-const ICON_HELP: &[u8] = svg14!(
-    "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3\"/><line x1=\"12\" y1=\"17\" x2=\"12.01\" y2=\"17\"/>"
-);
-const ICON_LOGS: &[u8] = svg14!(
-    "<path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"/>"
-);
-const ICON_CLOSE: &[u8] = svg14!(
-    "<line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\"/><line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\"/>"
-);
 
 /// The rail's width: icons only under 720 px.
 pub(super) fn rail_width(narrow: bool) -> f32 {
@@ -202,15 +173,15 @@ fn tab_id(tab: &str) -> Id {
 
 /// The Help and Logs buttons from `top_left`, side by side or stacked.
 fn footer(ui: &mut Ui, top_left: egui::Pos2, inner_w: f32, f: &Frame) -> Vec<SettingsAction> {
-    let links: [(&[u8], &str, &str, SettingsAction); 2] = [
+    let links: [(Icon, &str, &str, SettingsAction); 2] = [
         (
-            ICON_HELP,
+            icons::SETTINGS_HELP,
             "settings.helpShort",
             "settings.help",
             SettingsAction::OpenHelp,
         ),
         (
-            ICON_LOGS,
+            icons::SETTINGS_LOGS,
             "settings.logs",
             "settings.openLogs",
             SettingsAction::OpenLogs,
@@ -323,10 +294,10 @@ fn nav_item(ui: &mut Ui, rect: Rect, tab: &TabDef, f: &Frame) -> bool {
         // A core tab: its icon, dimmed unless active.
         None => {
             let svg = match tab.id.as_str() {
-                "platforms" => ICON_PLATFORMS,
-                "privacy" => ICON_PRIVACY,
-                "shortcuts" => ICON_SHORTCUTS,
-                _ => ICON_GENERAL,
+                "platforms" => icons::SETTINGS_PLATFORMS,
+                "privacy" => icons::SETTINGS_PRIVACY,
+                "shortcuts" => icons::SETTINGS_SHORTCUTS,
+                _ => icons::SETTINGS_GENERAL,
             };
             let a = if active { 1.0 } else { 0.75 };
             icon::paint(
@@ -409,14 +380,7 @@ fn paint_nav(
     fg
 }
 
-fn footer_button(
-    ui: &mut Ui,
-    rect: Rect,
-    tab: &TabDef,
-    svg: &'static [u8],
-    aria: &str,
-    f: &Frame,
-) -> bool {
+fn footer_button(ui: &mut Ui, rect: Rect, tab: &TabDef, svg: Icon, aria: &str, f: &Frame) -> bool {
     let v = f.vars;
     let id = Id::unique(("settings-footer", tab.id.as_str()));
     let response = ui.interact(rect, id, Sense::click());
@@ -467,7 +431,7 @@ fn close_button(ui: &mut Ui, rect: Rect, label: &str, f: &Frame) -> bool {
     }
     icon::paint(
         ui.painter(),
-        ICON_CLOSE,
+        icons::SETTINGS_CLOSE,
         Rect::from_min_size(
             icon::snapped_origin(rect.min + vec2(6.0, 6.0), ppp),
             vec2(14.0, 14.0),

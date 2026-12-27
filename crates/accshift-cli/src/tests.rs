@@ -214,7 +214,7 @@ fn the_toggle_off_refuses_every_subcommand_the_same_way() {
     for command in every_command() {
         let name = command.name();
         assert_eq!(
-            run(Format::Json, command, CliGate::Disabled),
+            run_gated(Format::Json, command, CliGate::Disabled),
             exit::CLI_DISABLED,
             "{name} ran with the CLI toggle off"
         );
@@ -226,7 +226,7 @@ fn unreadable_settings_refuse_every_subcommand_too() {
     for command in every_command() {
         let name = command.name();
         assert_eq!(
-            run(
+            run_gated(
                 Format::Json,
                 command,
                 CliGate::Unavailable("no home directory".into())
@@ -244,7 +244,7 @@ fn a_refused_subcommand_writes_nothing() {
     // stops before the command body.
     let tmp = TempRoot::new("refused");
 
-    let code = run(
+    let code = run_gated(
         Format::Json,
         Command::Diag {
             action: Diag::Schema {
@@ -262,7 +262,7 @@ fn a_refused_subcommand_writes_nothing() {
 fn the_toggle_on_reaches_the_command() {
     let tmp = TempRoot::new("allowed");
 
-    let code = run(
+    let code = run_gated(
         Format::Json,
         Command::Diag {
             action: Diag::Schema {

@@ -15,6 +15,13 @@ use std::sync::{Arc, OnceLock};
 const PROBE_IDENTIFIER: &str = "com.accshift.desktop-egui-probe";
 
 fn main() {
+    let mut args = std::env::args_os();
+    let _exe = args.next();
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--accshift-cli")) {
+        accshift_cli::attach_parent_console();
+        std::process::exit(i32::from(accshift_cli::run(args)));
+    }
+
     let bench_build = cfg!(feature = "startup-bench");
     // `--scene <scene.json>... --out <dir>`: replay parity scenes in a hidden
     // window, see src/harness/mod.rs. Only a `harness` build reads it.

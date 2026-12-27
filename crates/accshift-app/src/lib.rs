@@ -57,6 +57,8 @@ pub mod streamer;
 pub mod text;
 pub mod time;
 pub mod types;
+#[cfg(windows)]
+pub mod wic;
 
 pub use backend::Backend;
 pub use error::{BackendError, BackendResult};

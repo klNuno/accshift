@@ -55,10 +55,11 @@ dependencies, run it locally too.
 
 See the "Project Structure" section of the [README](../README.md#project-structure).
 
-The Cargo workspace has five members: `crates/accshift-core` (platform logic,
-config, storage, OS primitives), `crates/accshift-cli` (the CLI binary),
-`crates/accshift-app` (the UI-free app logic), `crates/accshift-theme` (the
-theme engine) and `crates/accshift-egui` (the GUI).
+The Cargo workspace has six members: `crates/accshift-core` (platform logic,
+config, storage, OS primitives), `crates/accshift-cli` (the CLI library and
+standalone binary), `crates/accshift-launcher` (the thin installed `accshift`
+launcher), `crates/accshift-app` (the UI-free app logic),
+`crates/accshift-theme` (the theme engine) and `crates/accshift-egui` (the GUI).
 
 The CLI and GUI both sit on top of `crates/accshift-core`, so a platform change
 usually touches both surfaces. When you add or modify a platform, check that the
