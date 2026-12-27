@@ -62,6 +62,7 @@ pub(super) fn resolve_stops(stops: &[ColorStop], len: f32, ppp: f32) -> Vec<(f32
         .collect()
 }
 
+#[inline]
 fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
     let first = stops[0];
     if t <= first.0 {
@@ -80,7 +81,7 @@ fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
 
 /// The gradient over a `size` texture whose tile (the padding box) starts at
 /// `tile_origin` and measures `tile` device pixels.
-fn render_gradient(
+pub(super) fn render_gradient(
     g: &Gradient,
     size: [usize; 2],
     tile_origin: Vec2,
@@ -168,11 +169,30 @@ fn render_gradient(
         let d = wrap(c - o, len);
         d < 0.5 || len - d < 0.5
     };
+    let seam_x: Vec<bool> = (0..size[0])
+        .map(|x| seam(x as f32 + 0.5, tile_origin.x, w))
+        .collect();
+    // Two stops along a line, what every initials avatar has: `at` with what
+    // a column and a row share taken out of the pixel, same operations.
+    let line = match (&eval, stops.as_slice()) {
+        (Eval::Linear { dir, len }, &[from, to]) => {
+            let columns: Vec<f32> = (0..size[0])
+                .map(|x| (wrap(x as f32 + 0.5 - tile_origin.x, w) - w / 2.0) * dir.x)
+                .collect();
+            Some((columns, dir.y, len.max(1e-6), from, to))
+        }
+        _ => None,
+    };
     let mut pixels = Vec::with_capacity(size[0] * size[1]);
     for y in 0..size[1] {
+        let seam_y = seam(y as f32 + 0.5, tile_origin.y, h);
+        let row = line.as_ref().map(|(columns, dir_y, len, from, to)| {
+            let row = (wrap(y as f32 + 0.5 - tile_origin.y, h) - h / 2.0) * dir_y;
+            (columns, row, *len, [*from, *to])
+        });
         for x in 0..size[0] {
             let c = vec2(x as f32 + 0.5, y as f32 + 0.5);
-            let color = if seam(c.x, tile_origin.x, w) || seam(c.y, tile_origin.y, h) {
+            let color = if seam_x[x] || seam_y {
                 const N: usize = 4;
                 let mut sum = [0f32; 4];
                 for j in 0..N {
@@ -185,6 +205,8 @@ fn render_gradient(
                     }
                 }
                 sum.map(|v| v / (N * N) as f32)
+            } else if let Some((columns, row, len, stops)) = &row {
+                sample_stops(stops, (columns[x] + row) / len + 0.5)
             } else {
                 at(c)
             };

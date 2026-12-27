@@ -23,11 +23,10 @@ pub(crate) fn to_color32(p: [f32; 4]) -> Color32 {
 }
 
 /// `v.round()` held in a byte. `f32::round` is a library call on x86-64,
-/// four of them per pixel of a gradient.
+/// four of them per pixel of a gradient. The float below a half is what makes
+/// the sum truncate to the same byte for every `v`.
 pub(super) fn round_u8(v: f32) -> u8 {
-    let v = v.clamp(0.0, 255.0);
-    let floor = v as u8;
-    floor + u8::from(v - f32::from(floor) >= 0.5)
+    (v.clamp(0.0, 255.0) + 0.5f32.next_down()) as u8
 }
 
 /// `v.rem_euclid(len)`, without its library call for a `v` already inside.
