@@ -20,21 +20,23 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
-    ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_INVALID_SERVER_RESPONSE,
-    ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_CERT_CN_INVALID,
-    ERROR_WINHTTP_SECURE_CERT_DATE_INVALID, ERROR_WINHTTP_SECURE_CERT_REVOKED,
-    ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE, ERROR_WINHTTP_SECURE_CHANNEL_ERROR,
-    ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_SECURE_INVALID_CA,
-    ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT, SECURITY_FLAG_IGNORE_CERT_CN_INVALID,
-    SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
-    SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
-    WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
-    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPTION_DISABLE_FEATURE,
+    WinHttpQueryAuthSchemes, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetCredentials, WinHttpSetOption,
+    WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_CONNECTION_ERROR,
+    ERROR_WINHTTP_INVALID_SERVER_RESPONSE, ERROR_WINHTTP_NAME_NOT_RESOLVED,
+    ERROR_WINHTTP_SECURE_CERT_CN_INVALID, ERROR_WINHTTP_SECURE_CERT_DATE_INVALID,
+    ERROR_WINHTTP_SECURE_CERT_REVOKED, ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE,
+    ERROR_WINHTTP_SECURE_CHANNEL_ERROR, ERROR_WINHTTP_SECURE_FAILURE,
+    ERROR_WINHTTP_SECURE_INVALID_CA, ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT,
+    SECURITY_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID,
+    SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
+    WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY,
+    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
+    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
+    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
 };
@@ -173,11 +175,24 @@ impl BackendClient {
         })
         .ok_or_else(|| map_winhttp_error(last_error(), false))?;
 
-        // Disable automatic cookies, auth challenges, and redirects so the
-        // shared facade enforces cookie/redirect invariants uniformly.
-        let disabled =
-            WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_REDIRECTS;
+        // Disable automatic cookies and redirects so the shared facade enforces
+        // cookie/redirect invariants uniformly. Keep WinHTTP authentication
+        // disabled unless HTTPS proxy credentials need to answer a proxy 407
+        // challenge via `WinHttpSetCredentials` (with auto-logon disabled so
+        // default Windows credentials are never sent).
+        let https_proxy_auth = is_https && proxy_auth.is_some();
+        let mut disabled = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS;
+        if !https_proxy_auth {
+            disabled |= WINHTTP_DISABLE_AUTHENTICATION;
+        }
         set_dword_option(&request, WINHTTP_OPTION_DISABLE_FEATURE, disabled)?;
+        if https_proxy_auth {
+            set_dword_option(
+                &request,
+                WINHTTP_OPTION_AUTOLOGON_POLICY,
+                WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+            )?;
+        }
 
         // Relax certificate validation ONLY for loopback IP literals when
         // explicitly opted in (Riot local API).
@@ -189,13 +204,11 @@ impl BackendClient {
             set_dword_option(&request, WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
         }
 
-        apply_request_timeouts(&request, timing)?;
-
         for (name, value) in headers.iter() {
             add_header(&request, name, value)?;
         }
         if !is_https {
-            if let Some((user, pass)) = proxy_auth {
+            if let Some((ref user, ref pass)) = proxy_auth {
                 if !headers.contains("proxy-authorization") {
                     let raw = format!("{user}:{pass}");
                     let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
@@ -212,34 +225,49 @@ impl BackendClient {
             body.as_ptr().cast()
         };
 
-        // SAFETY: `request` is live and `body_ptr` is valid for `body_len` bytes.
-        let sent = unsafe {
-            WinHttpSendRequest(
-                request.as_ptr(),
-                ptr::null(),
-                0,
-                body_ptr,
-                body_len,
-                body_len,
-                0,
-            )
+        let mut proxy_auth_retried = false;
+        let (status, resp_headers) = loop {
+            apply_request_timeouts(&request, timing)?;
+
+            // SAFETY: `request` is live and `body_ptr` is valid for `body_len` bytes.
+            let sent = unsafe {
+                WinHttpSendRequest(
+                    request.as_ptr(),
+                    ptr::null(),
+                    0,
+                    body_ptr,
+                    body_len,
+                    body_len,
+                    0,
+                )
+            };
+            if sent == 0 {
+                return Err(map_winhttp_error(last_error(), false));
+            }
+
+            // Clamp receive timeout again to the remaining wall-clock budget
+            // before blocking for response headers.
+            apply_receive_timeout(&request, timing, false)?;
+
+            // SAFETY: `request` is live and has completed `WinHttpSendRequest`.
+            let received = unsafe { WinHttpReceiveResponse(request.as_ptr(), ptr::null_mut()) };
+            if received == 0 {
+                return Err(map_winhttp_error(last_error(), false));
+            }
+
+            let status = query_status_code(&request)?;
+            if is_https && status.as_u16() == 407 && !proxy_auth_retried {
+                if let Some((ref user, ref pass)) = proxy_auth {
+                    if set_proxy_basic_credentials_if_challenged(&request, user, pass)? {
+                        proxy_auth_retried = true;
+                        continue;
+                    }
+                }
+            }
+
+            let resp_headers = query_response_headers(&request)?;
+            break (status, resp_headers);
         };
-        if sent == 0 {
-            return Err(map_winhttp_error(last_error(), false));
-        }
-
-        // Clamp receive timeout again to the remaining wall-clock budget before
-        // blocking for response headers.
-        apply_receive_timeout(&request, timing, false)?;
-
-        // SAFETY: `request` is live and has completed `WinHttpSendRequest`.
-        let received = unsafe { WinHttpReceiveResponse(request.as_ptr(), ptr::null_mut()) };
-        if received == 0 {
-            return Err(map_winhttp_error(last_error(), false));
-        }
-
-        let status = query_status_code(&request)?;
-        let resp_headers = query_response_headers(&request)?;
 
         let backend_body = BackendBody {
             request,
@@ -260,7 +288,7 @@ impl BackendClient {
         // the TLS tunnel to the origin server via `WinHttpAddRequestHeaders`.
         if is_https && headers.contains("proxy-authorization") {
             return Err(Error::config(
-                "authenticated HTTPS proxies are not supported on Windows",
+                "explicit Proxy-Authorization header is not supported on HTTPS requests on Windows",
             ));
         }
 
@@ -272,11 +300,6 @@ impl BackendClient {
         }
 
         if let Some(ref named) = self.explicit_proxy {
-            if is_https && named.auth.is_some() {
-                return Err(Error::config(
-                    "authenticated HTTPS proxies are not supported on Windows",
-                ));
-            }
             return Ok(RequestSession {
                 handle: Arc::clone(&self.session),
                 proxy_auth: named.auth.clone(),
@@ -303,11 +326,6 @@ impl BackendClient {
                 })
             }
             ProxyResolution::Named(named) => {
-                if is_https && named.auth.is_some() {
-                    return Err(Error::config(
-                        "authenticated HTTPS proxies are not supported on Windows",
-                    ));
-                }
                 let ua_wide = self.user_agent.as_deref().map(to_wide);
                 let ua_ptr = ua_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
                 let proxy_wide = to_wide(&named.host_port);
@@ -322,6 +340,44 @@ impl BackendClient {
             }
         }
     }
+}
+
+fn set_proxy_basic_credentials_if_challenged(
+    request: &WinHttpHandle,
+    user: &str,
+    pass: &str,
+) -> Result<bool, Error> {
+    let mut supported: u32 = 0;
+    let mut first: u32 = 0;
+    let mut target: u32 = 0;
+    // SAFETY: `request` is live and output pointers are valid `u32`s.
+    let queried = unsafe {
+        WinHttpQueryAuthSchemes(request.as_ptr(), &mut supported, &mut first, &mut target)
+    };
+    if queried == 0
+        || target != WINHTTP_AUTH_TARGET_PROXY
+        || (supported & WINHTTP_AUTH_SCHEME_BASIC) == 0
+    {
+        return Ok(false);
+    }
+
+    let user_wide = to_wide(user);
+    let pass_wide = to_wide(pass);
+    // SAFETY: `request` is live and wide strings are NUL-terminated.
+    let ok = unsafe {
+        WinHttpSetCredentials(
+            request.as_ptr(),
+            WINHTTP_AUTH_TARGET_PROXY,
+            WINHTTP_AUTH_SCHEME_BASIC,
+            user_wide.as_ptr(),
+            pass_wide.as_ptr(),
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(map_winhttp_error(last_error(), false));
+    }
+    Ok(true)
 }
 
 struct RequestSession {

@@ -702,10 +702,40 @@ fn http_proxy_with_credentials_sends_proxy_authorization() {
 
 #[cfg(windows)]
 #[test]
-fn https_proxy_with_credentials_refused_before_network_on_windows() {
+fn https_proxy_407_retries_once_with_connect_auth_only_on_windows() {
+    // 1) Proxy challenges first CONNECT with 407 Basic, verifies credentials on
+    //    the second CONNECT, opens the tunnel, and confirms only TLS handshake
+    //    bytes (no Proxy-Authorization) enter the tunnel toward the origin.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake proxy");
-    listener.set_nonblocking(true).expect("set nonblocking");
     let proxy_addr = listener.local_addr().expect("local addr");
+    let proxy_thread = thread::spawn(move || {
+        let (mut s1, _) = listener.accept().expect("accept first CONNECT");
+        let req1 = read_http_request(&mut s1);
+        let challenge = concat!(
+            "HTTP/1.1 407 Proxy Authentication Required\r\n",
+            "Proxy-Authenticate: Basic realm=\"accshift-test\"\r\n",
+            "Content-Length: 0\r\n",
+            "Connection: close\r\n",
+            "\r\n"
+        );
+        s1.write_all(challenge.as_bytes()).unwrap();
+        let _ = s1.flush();
+        drop(s1);
+
+        let (mut s2, _) = listener.accept().expect("accept second CONNECT");
+        let req2 = read_http_request(&mut s2);
+        s2.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .unwrap();
+        let _ = s2.flush();
+        s2.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("set tunnel read timeout");
+        let mut tunneled = vec![0u8; 4096];
+        let n = s2.read(&mut tunneled).unwrap_or(0);
+        tunneled.truncate(n);
+        drop(s2);
+
+        (req1, req2, tunneled)
+    });
 
     let client = client_builder()
         .proxy(format!("http://alice:s3cr3t@{proxy_addr}"))
@@ -716,27 +746,97 @@ fn https_proxy_with_credentials_refused_before_network_on_windows() {
         .get("https://example.invalid/secret?token=topsecret")
         .send()
         .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Config);
     let display = err.to_string();
     let debug = format!("{err:?}");
-    assert!(
-        display.contains("authenticated HTTPS proxies"),
-        "unexpected error: {display}"
-    );
     for secret in ["alice", "s3cr3t", "topsecret", "example.invalid"] {
         assert!(!display.contains(secret), "{display}");
         assert!(!debug.contains(secret), "{debug}");
     }
+
+    let (req1, req2, tunneled) = proxy_thread.join().unwrap();
+    assert_eq!(req1.method, "CONNECT");
+    assert_eq!(req1.header("proxy-authorization"), None);
+    assert_eq!(req2.method, "CONNECT");
     assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock,
-        "authenticated HTTPS proxy request must not open a network connection"
+        req2.header("proxy-authorization"),
+        Some("Basic YWxpY2U6czNjcjN0")
+    );
+    assert!(
+        tunneled.len() >= 2 && tunneled[0] == 0x16 && tunneled[1] == 0x03,
+        "expected TLS ClientHello record inside tunnel, got {:?}",
+        &tunneled[..tunneled.len().min(16)]
+    );
+    assert!(
+        !tunneled
+            .windows(b"Proxy-Authorization".len())
+            .any(|w| w.eq_ignore_ascii_case(b"Proxy-Authorization")),
+        "Proxy-Authorization leaked into tunnel bytes"
+    );
+    assert!(
+        !tunneled
+            .windows(b"YWxpY2U6czNjcjN0".len())
+            .any(|w| w == b"YWxpY2U6czNjcjN0"),
+        "proxy credentials leaked into tunnel bytes"
     );
 
-    // Explicit Proxy-Authorization header on an HTTPS request is also refused
-    // so it cannot be forwarded inside the TLS tunnel to the origin server.
+    // 2) Repeated 407 stops after a single retry and returns 407 cleanly.
+    let retry_listener = TcpListener::bind("127.0.0.1:0").expect("bind retry proxy");
+    let retry_addr = retry_listener.local_addr().expect("local addr");
+    let retry_thread = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let (mut s, _) = retry_listener.accept().expect("accept CONNECT");
+            seen.push(read_http_request(&mut s));
+            let challenge = concat!(
+                "HTTP/1.1 407 Proxy Authentication Required\r\n",
+                "Proxy-Authenticate: Basic realm=\"accshift-test\"\r\n",
+                "Content-Length: 0\r\n",
+                "Connection: close\r\n",
+                "\r\n"
+            );
+            s.write_all(challenge.as_bytes()).unwrap();
+            let _ = s.flush();
+        }
+        (seen, retry_listener)
+    });
+
+    let retry_client = client_builder()
+        .proxy(format!("http://alice:wrong@{retry_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let resp = retry_client
+        .get("https://example.invalid/secret")
+        .send()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 407);
+
+    let (retry_reqs, retry_listener) = retry_thread.join().unwrap();
+    assert_eq!(retry_reqs.len(), 2);
+    assert_eq!(retry_reqs[0].method, "CONNECT");
+    assert_eq!(retry_reqs[0].header("proxy-authorization"), None);
+    assert_eq!(retry_reqs[1].method, "CONNECT");
+    assert_eq!(
+        retry_reqs[1].header("proxy-authorization"),
+        Some("Basic YWxpY2U6d3Jvbmc=")
+    );
+    retry_listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        retry_listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "repeated 407 must not retry more than once"
+    );
+
+    // 3) Explicit Proxy-Authorization header on an HTTPS request is still
+    //    refused before any network I/O so it cannot be sent inside the TLS
+    //    tunnel to the origin server.
+    let no_net_listener = TcpListener::bind("127.0.0.1:0").expect("bind no-net proxy");
+    no_net_listener
+        .set_nonblocking(true)
+        .expect("set nonblocking");
+    let no_net_addr = no_net_listener.local_addr().expect("local addr");
     let unauth_proxy_client = client_builder()
-        .proxy(format!("http://{proxy_addr}"))
+        .proxy(format!("http://{no_net_addr}"))
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
@@ -747,9 +847,9 @@ fn https_proxy_with_credentials_refused_before_network_on_windows() {
         .unwrap_err();
     assert_eq!(hdr_err.kind(), ErrorKind::Config);
     assert_eq!(
-        listener.accept().unwrap_err().kind(),
+        no_net_listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
-        "HTTPS request with Proxy-Authorization header must not open a connection"
+        "HTTPS request with explicit Proxy-Authorization header must not open a connection"
     );
 }
 
