@@ -61,7 +61,7 @@ pub(super) fn theme_key(
         opacity: settings.background_opacity,
         os,
         animations: settings.animations,
-        custom_themes: registry.all_themes().len(),
+        custom_themes: registry.theme_count(),
         wallpaper,
     }
 }

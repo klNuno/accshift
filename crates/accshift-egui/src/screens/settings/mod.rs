@@ -38,6 +38,8 @@ mod shortcuts_tab;
 mod steam_tab;
 mod theme_grid;
 
+use std::sync::Arc;
+
 use accshift_app::i18n::{translate as tr, Locale};
 use accshift_theme::{AppTheme, ColorScheme};
 use egui::{pos2, vec2, Id, Key, Rect, Ui, UiBuilder};
@@ -66,7 +68,7 @@ const FIELD_GAP: f32 = 8.0;
 /// be borrowed mutably next to it.
 pub struct View {
     pub vars: Vars,
-    pub themes: Vec<AppTheme>,
+    pub themes: Arc<[AppTheme]>,
     /// The applied theme is dark (form controls follow it).
     pub dark: bool,
     pub platforms: Vec<PlatformDef>,
@@ -82,7 +84,7 @@ impl View {
     pub fn new(booted: &Booted, viewport_width: f32) -> View {
         View {
             vars: booted.theme.vars.clone(),
-            themes: booted.registry.all_themes(),
+            themes: booted.registry.all_themes_shared(),
             dark: booted.theme.theme.color_scheme == ColorScheme::Dark,
             platforms: booted.platforms.clone(),
             runtime_os: booted.runtime_os,
