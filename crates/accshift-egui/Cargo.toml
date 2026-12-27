@@ -65,7 +65,7 @@ rfd = "0.18"
 base64 = "0.23"
 # The onboarding's two looping clips, shipped as animated WebP.
 image-webp = "0.2"
-# Inflates the fonts packed by build.rs.
+# Inflates the font packed by build.rs.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [target.'cfg(not(windows))'.dependencies]

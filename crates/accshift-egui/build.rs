@@ -10,7 +10,7 @@ mod build_icons;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     build_icons::generate();
-    compress_fonts();
+    pack_font();
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if !(windows && msvc) {
@@ -133,24 +133,13 @@ const MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" man
 </assembly>
 "#;
 
-/// Deflates the bundled TTF fonts into `OUT_DIR` so they ship compressed and
-/// inflate lazily only when their font family is first used (never on the
-/// path to the first frame).
-fn compress_fonts() {
-    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
-    let out_dir = std::path::Path::new(&out_dir);
-    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    let mut fonts = vec!["VT323-Regular.ttf"];
-    if !windows {
-        fonts.push("NotoSansSC-Subset-Regular.ttf");
-        fonts.push("NotoSansSC-Subset-Bold.ttf");
-    }
-    for name in fonts {
-        let src = std::path::Path::new("assets").join("fonts").join(name);
-        println!("cargo:rerun-if-changed={}", src.display());
-        let raw = std::fs::read(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
-        let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 10);
-        let dst = out_dir.join(format!("{name}.deflate"));
-        std::fs::write(&dst, compressed).unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
-    }
+/// Deflates VT323 (110 to 32 KB); `faces.rs` inflates it on first use.
+fn pack_font() {
+    let src = "assets/fonts/VT323-Regular.ttf";
+    println!("cargo:rerun-if-changed={src}");
+    let raw = std::fs::read(src).unwrap_or_else(|e| panic!("read {src}: {e}"));
+    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let dst = std::path::Path::new(&out).join("VT323-Regular.ttf.deflate");
+    std::fs::write(&dst, miniz_oxide::deflate::compress_to_vec(&raw, 10))
+        .unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
 }

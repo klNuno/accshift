@@ -250,7 +250,6 @@ impl Catalog {
         })
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     fn add(&mut self, family: &str, entry: Entry) {
         let list = self.families.entry(family.to_lowercase()).or_default();
         if !list.contains(&entry) {
@@ -259,8 +258,7 @@ impl Catalog {
     }
 
     fn add_bundled(&mut self) {
-        // Deferred: VT323 is only used by the PIN lock screen (never on the
-        // first frame), and Noto Sans SC Subset is a CJK fallback off Windows.
+        // Inflated on first use: only the PIN lock and the streamer mode draw it.
         self.defer(&["vt323"], || {
             vec![Entry {
                 source: Source::Bundled("VT323-Regular.ttf", vt323()),
@@ -269,20 +267,19 @@ impl Catalog {
             }]
         });
         #[cfg(not(windows))]
-        self.defer(&["noto sans sc subset"], || {
-            vec![
+        for (name, bytes, weight) in [
+            ("NotoSansSC-Subset-Regular.ttf", NOTO_SC_REGULAR, 400),
+            ("NotoSansSC-Subset-Bold.ttf", NOTO_SC_BOLD, 700),
+        ] {
+            self.add(
+                "noto sans sc subset",
                 Entry {
-                    source: Source::Bundled("NotoSansSC-Subset-Regular.ttf", noto_sc_regular()),
+                    source: Source::Bundled(name, bytes),
                     index: 0,
-                    weight: 400,
+                    weight,
                 },
-                Entry {
-                    source: Source::Bundled("NotoSansSC-Subset-Bold.ttf", noto_sc_bold()),
-                    index: 0,
-                    weight: 700,
-                },
-            ]
-        });
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -412,13 +409,16 @@ impl Catalog {
         }
     }
 
+    /// A deferred family comes first: the VT323 in the app wins over one the
+    /// user installed.
     pub(super) fn entries(&self, family: &str) -> Option<&[Entry]> {
-        if let Some(list) = self.families.get(family) {
-            return Some(list);
+        if let Some(deferred) = self.lazy.get(family).and_then(|&i| self.deferred.get(i)) {
+            let list = deferred.entries.get_or_init(|| (deferred.resolve)());
+            if !list.is_empty() {
+                return Some(list);
+            }
         }
-        let deferred = self.deferred.get(*self.lazy.get(family)?)?;
-        let list = deferred.entries.get_or_init(|| (deferred.resolve)());
-        (!list.is_empty()).then_some(list.as_slice())
+        self.families.get(family).map(Vec::as_slice)
     }
 
     pub fn has(&self, family: &str) -> bool {
@@ -544,31 +544,10 @@ pub const VT323: &[u8] = include_bytes!("../../../assets/fonts/VT323-Regular.ttf
 
 /// Noto Sans SC cut to the Chinese dictionary (SIL OFL), from `public/fonts`.
 #[cfg(not(windows))]
-const NOTO_SC_REGULAR_DEFLATE: &[u8] = include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/NotoSansSC-Subset-Regular.ttf.deflate"
-));
+pub const NOTO_SC_REGULAR: &[u8] =
+    include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Regular.ttf");
 #[cfg(not(windows))]
-const NOTO_SC_BOLD_DEFLATE: &[u8] = include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/NotoSansSC-Subset-Bold.ttf.deflate"
-));
-
-#[cfg(not(windows))]
-pub fn noto_sc_regular() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| {
-        miniz_oxide::inflate::decompress_to_vec(NOTO_SC_REGULAR_DEFLATE).unwrap_or_default()
-    })
-}
-
-#[cfg(not(windows))]
-pub fn noto_sc_bold() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| {
-        miniz_oxide::inflate::decompress_to_vec(NOTO_SC_BOLD_DEFLATE).unwrap_or_default()
-    })
-}
+pub const NOTO_SC_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Bold.ttf");
 
 #[cfg(windows)]
 mod registry {
@@ -760,18 +739,23 @@ mod tests {
     }
 
     #[test]
-    fn bundled_fonts_inflate_identically() {
+    fn the_packed_font_is_the_file() {
         assert_eq!(vt323(), VT323);
-        #[cfg(not(windows))]
-        {
-            assert_eq!(
-                noto_sc_regular(),
-                include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Regular.ttf").as_slice()
-            );
-            assert_eq!(
-                noto_sc_bold(),
-                include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Bold.ttf").as_slice()
-            );
-        }
+    }
+
+    #[test]
+    fn the_bundled_font_wins_over_an_installed_one() {
+        let mut catalog = Catalog::default();
+        catalog.add_bundled();
+        catalog.add(
+            "VT323",
+            Entry {
+                source: Source::File(PathBuf::from("installed.ttf")),
+                index: 0,
+                weight: 400,
+            },
+        );
+        let first = &catalog.entries("vt323").unwrap()[0];
+        assert!(matches!(first.source, Source::Bundled(..)));
     }
 }
