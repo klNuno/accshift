@@ -4,6 +4,16 @@
 Usage:
     python scripts/pack-onboarding-clips.py <input.webm> <output.vp9>
 
+The two inputs are the clips of the Tauri app, in Git at v1.0.5:
+    git show v1.0.5:src/assets/trade-offer.webm > trade-offer.webm
+    git show v1.0.5:src/assets/no-thanks.webm > no-thanks.webm
+
+SHA-256:
+    trade-offer.webm 01f616d7efb293df98da8f93b8539002dc7148a86c39d920b3ea502ee23aabd9
+    trade-offer.vp9  068d4d92a59b991136fcc091363fd4bea7dabd57e969eb7c6efcdc529ce87ee0
+    no-thanks.webm   8495e43384efef987e12781153b93efc3722cd085b7cff13dbf4e4f672ae53e4
+    no-thanks.vp9    4218f11b02c3ae8d080b9c15ce0ec3153e054632547ecff0174ce78f48e09fd8
+
 Container layout (all integers little-endian):
     [0..4]   magic: b"VP9C"
     [4..6]   width: u16

@@ -755,11 +755,6 @@ impl Vp9Decoder {
         let mi_stride = sb_cols * 8;
         let mi_len = mi_stride * sb_rows * 8;
 
-        let mut pool = vec![YuvPlaneBuf::default(); 9];
-        for buf in &mut pool {
-            buf.resize_for(sb_cols, sb_rows);
-        }
-
         let nz_cols = sb_cols * 16;
         Ok(Self {
             width,
@@ -769,7 +764,8 @@ impl Vp9Decoder {
             sb_cols,
             mi_stride,
             has_prev: false,
-            pool,
+            // Each buffer is allocated when a frame is first decoded into it.
+            pool: vec![YuvPlaneBuf::default(); 9],
             ref_slots: [0; 8],
             curr_slot: 0,
             probs: Probs::default_new(),
@@ -831,6 +827,8 @@ impl Vp9Decoder {
             }
         }
         self.curr_slot = used.iter().position(|&u| !u).unwrap_or(0);
+        let sb_rows = self.mi_rows.div_ceil(8);
+        self.pool[self.curr_slot].resize_for(self.sb_cols, sb_rows);
 
         let mut bd = BoolDecoder::new(tile_data)?;
         self.decode_tile(&hdr, &mut bd)?;
@@ -899,8 +897,8 @@ impl Vp9Decoder {
                 return Err(DecodeError::Corrupt);
             }
             let color_space = br.read_bits(3)?;
-            if color_space == 7 {
-                // CS_RGB is unsupported (profile 0 uses 4:2:0).
+            if color_space > 1 {
+                // Neither unknown (the clips) nor BT.601, the matrix of `write_rgb`.
                 return Err(DecodeError::Unsupported);
             }
             let color_range = br.read_bit()?;

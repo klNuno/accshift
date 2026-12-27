@@ -100,7 +100,13 @@ impl Player {
                     self.end += u64::from(duration.max(1));
                 }
                 Err(_) => {
-                    if self.index.is_none() || !self.decoder.at_end() {
+                    if self.index.is_none() {
+                        return;
+                    }
+                    if !self.decoder.at_end() {
+                        // A damaged frame: the last good one stays until
+                        // the next loop.
+                        self.end = total;
                         return;
                     }
                     self.rewind();
@@ -398,6 +404,18 @@ mod tests {
         0xfad8_6bcc,
     ];
 
+    const TRADE_OFFER_COLOURS: [(usize, usize, [f32; 3]); 3] = [
+        (20, 20, [96.7, 22.7, 190.7]),
+        (60, 180, [181.1, 121.2, 121.8]),
+        (40, 100, [50.0, 30.0, 89.5]),
+    ];
+
+    const NO_THANKS_COLOURS: [(usize, usize, [f32; 3]); 3] = [
+        (160, 140, [205.5, 134.1, 107.7]),
+        (0, 300, [84.6, 101.4, 58.9]),
+        (220, 160, [125.2, 97.9, 82.8]),
+    ];
+
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xffff_ffffu32;
         for &b in bytes {
@@ -443,12 +461,58 @@ mod tests {
         ] {
             let mut dec = Vp9Clip::new(clip.bytes()).unwrap();
             let mut yuv = Vec::new();
-            for (idx, &want) in expected.iter().enumerate() {
-                dec.read_frame_yuv(&mut yuv).unwrap();
-                let got = crc32(&yuv);
-                assert_eq!(got, want, "{clip:?} frame {idx} CRC32 mismatch");
+            for pass in 0..2 {
+                for (idx, &want) in expected.iter().enumerate() {
+                    dec.read_frame_yuv(&mut yuv).unwrap();
+                    let got = crc32(&yuv);
+                    assert_eq!(got, want, "{clip:?} loop {pass} frame {idx}");
+                }
+                dec.reset();
             }
         }
+    }
+
+    #[test]
+    fn colours_match_the_original_video() {
+        // `ffmpeg -i <clip>.webm -frames:v 1 -vf scale=out_range=full:flags=bilinear
+        // -pix_fmt rgb24`, averaged over 40 px squares.
+        for (clip, points) in [
+            (Clip::TradeOffer, TRADE_OFFER_COLOURS),
+            (Clip::NoThanks, NO_THANKS_COLOURS),
+        ] {
+            let mut dec = Vp9Clip::new(clip.bytes()).unwrap();
+            let (w, h) = dec.dimensions();
+            let mut rgb = vec![0u8; w * h * 3];
+            dec.read_frame_rgb(&mut rgb).unwrap();
+            for (x, y, want) in points {
+                for (c, want) in want.into_iter().enumerate() {
+                    let sum: u32 = (0..1600)
+                        .map(|i| u32::from(rgb[((y + i / 40) * w + x + i % 40) * 3 + c]))
+                        .sum();
+                    let got = sum as f32 / 1600.0;
+                    assert!(
+                        (got - want).abs() < 1.5,
+                        "{clip:?} at {x},{y} channel {c}: {got}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_frame_keeps_the_last_good_one_until_the_loop() {
+        let raw = Clip::TradeOffer.bytes();
+        let flen = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
+        let mut bad = raw.to_vec();
+        // The second frame loses its marker.
+        bad[16 + flen + 6] = 0;
+        let mut player = Player::new(Clip::TradeOffer).unwrap();
+        player.decoder = Vp9Clip::new(Box::leak(bad.into_boxed_slice())).unwrap();
+        player.seek(500);
+        assert_eq!(player.index, Some(0));
+        assert_eq!(player.end, 2200, "nothing to draw before the next loop");
+        player.seek(2200);
+        assert_eq!((player.index, player.end), (Some(0), 100));
     }
 
     #[test]
@@ -508,6 +572,11 @@ mod tests {
         let mut f = keyframe.to_vec();
         f[0] |= 0x01;
         check_unsupported(f, "error_resilient_mode");
+
+        // color_space = 2, BT.709 (bits 5 to 7 of byte 4).
+        let mut f = keyframe.to_vec();
+        f[4] = (f[4] & 0x1f) | 0x40;
+        check_unsupported(f, "BT.709");
     }
 
     #[test]

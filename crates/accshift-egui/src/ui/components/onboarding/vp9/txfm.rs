@@ -99,7 +99,7 @@ impl Vp9Decoder {
             }
             for (r, &val) in t.iter().enumerate().take(size) {
                 let dst = (y + r) * stride + x + c;
-                buf[dst] = clip_u8(i32::from(buf[dst]) + round2(val, shift));
+                buf[dst] = clip_u8(i32::from(buf[dst]) + round2_i64(i64::from(val), shift));
             }
         }
     }
@@ -310,7 +310,7 @@ fn iadst_1d(t: &mut [i32; 32], n: u32) {
             }
         }
         for i in 0..4 {
-            t[1 + 2 * i] = -t[1 + 2 * i];
+            t[1 + 2 * i] = t[1 + 2 * i].wrapping_neg();
         }
     } else {
         for i in 0..8 {
@@ -373,7 +373,7 @@ fn iadst_1d(t: &mut [i32; 32], n: u32) {
         }
         for i in 0..2 {
             for j in 0..2 {
-                t[1 + 12 * j + 2 * i] = -t[1 + 12 * j + 2 * i];
+                t[1 + 12 * j + 2 * i] = t[1 + 12 * j + 2 * i].wrapping_neg();
             }
         }
     }
