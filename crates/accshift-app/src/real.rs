@@ -20,7 +20,6 @@ mod pin;
 mod platform;
 mod riot;
 mod roblox;
-mod runtime;
 mod steam;
 mod telemetry;
 mod utility;
@@ -31,7 +30,6 @@ pub use boot::BootState;
 pub use context::{EguiAppContext, BUNDLE_IDENTIFIER};
 pub use descriptors::{SELECT_FILTERS, SELECT_TITLE};
 pub use platform::busy_status;
-pub use runtime::CANCEL_SETUP_LOCK_TIMEOUT;
 pub use telemetry::{
     app_version, complete_mode_b_forget, note_mode_b_not_found, process_pending_forgets,
     stage_mode_b_opt_out, telemetry_install_ids, FORGET_NOT_FOUND, NO_ENDPOINT,
@@ -41,9 +39,11 @@ pub use telemetry::{
 use crate::backend::Backend;
 use crate::error::{BackendError, BackendResult};
 use crate::types::*;
+use accshift_core::error::PlatformError;
 use accshift_core::pin::PinSession;
 use accshift_core::platforms::steam::switch_params::CloseGame;
 use accshift_core::telemetry::Event;
+use accshift_core::AppCtx;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU32;
@@ -53,10 +53,40 @@ use std::time::Duration;
 /// Cross-process lock budget of every mutating command.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Budget for cancelling a setup: a detached Riot or Steam setup launch holds
+/// the lock for up to about 20 s, and a cancel waits it out.
+pub const CANCEL_SETUP_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How long the last store writes and the window geometry wait at close for
 /// a running operation, their window already hidden. Longer than the slowest switch: Riot waits
 /// 45 s for an identity it cannot confirm, on top of its close and launch.
 pub const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Takes the cross-process exclusive lock (`accshift_core::lock`, the file
+/// `<local data>/state/.accshift.lock` the CLI and older installs also
+/// take) on this thread, runs `f`, releases it. The nested config writes `f`
+/// makes see the guard on their own thread and skip re-locking, which is
+/// why the lock and `f` share the thread.
+///
+/// A second instance, an older install still running or the CLI holding the
+/// lock past `timeout` makes this fail with `LockContended`, "Another
+/// accshift instance is holding the lock".
+pub(super) fn locked_within<T>(
+    c: &AppCtx,
+    timeout: Duration,
+    f: impl FnOnce(AppCtx) -> Result<T, PlatformError>,
+) -> Result<T, PlatformError> {
+    let _lock = accshift_core::lock::acquire_exclusive(&**c, timeout)?;
+    f(c.clone())
+}
+
+/// [`locked_within`] with the 2 s budget.
+pub(super) fn locked<T>(
+    c: &AppCtx,
+    f: impl FnOnce(AppCtx) -> Result<T, PlatformError>,
+) -> Result<T, PlatformError> {
+    locked_within(c, LOCK_TIMEOUT, f)
+}
 
 /// See the module documentation. One per process: the PIN session, the boot
 /// state and the UI log cap are per instance.
@@ -64,7 +94,7 @@ pub struct RealBackend {
     ctx: accshift_core::AppCtx,
     boot: BootState,
     pin: PinSession,
-    http: OnceLock<reqwest::Client>,
+    http: OnceLock<accshift_core::http::Client>,
     ui_logs_written: AtomicU32,
     telemetry: telemetry::Telemetry,
     diagnostic: Mutex<Option<crate::backend::SupportDiagnostic>>,
@@ -134,7 +164,7 @@ impl RealBackend {
     }
 
     /// The shared HTTP client (`boot::build_http_client`).
-    pub fn http_client(&self) -> Result<&reqwest::Client, String> {
+    pub fn http_client(&self) -> Result<&accshift_core::http::Client, String> {
         if let Some(client) = self.http.get() {
             return Ok(client);
         }
@@ -625,9 +655,9 @@ mod tests {
             backend.http.get().is_none(),
             "RealBackend::new must not build the HTTP client eagerly on the launch path"
         );
-        let first: *const reqwest::Client = backend.http_client().unwrap();
+        let first: *const accshift_core::http::Client = backend.http_client().unwrap();
         assert!(backend.http.get().is_some());
-        let second: *const reqwest::Client = backend.http_client().unwrap();
+        let second: *const accshift_core::http::Client = backend.http_client().unwrap();
         assert_eq!(first, second);
     }
 }

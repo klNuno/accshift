@@ -29,6 +29,7 @@ fn main() {
         "psapi.dll",
         "ws2_32.dll",
         "bcrypt.dll",
+        "winhttp.dll",
     ] {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
     }

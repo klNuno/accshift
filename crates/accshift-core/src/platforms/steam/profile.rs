@@ -28,16 +28,16 @@ struct MiniProfileInfo {
     persona_name: String,
 }
 
-pub async fn fetch_profile_info(client: &reqwest::Client, steam_id: &str) -> Option<ProfileInfo> {
+pub fn fetch_profile_info(client: &crate::http::Client, steam_id: &str) -> Option<ProfileInfo> {
     let url = format!("https://steamcommunity.com/profiles/{}/?xml=1", steam_id);
 
-    let response = match client.get(&url).send().await {
+    let response = match client.get(&url).send() {
         Ok(response) => response,
         Err(_) => return None,
     };
 
     let status = response.status();
-    let body = match read_body_capped(response, MAX_PROFILE_BODY).await {
+    let body = match read_body_capped(response, MAX_PROFILE_BODY) {
         Ok(body) => body,
         Err(_) => return None,
     };
@@ -73,7 +73,7 @@ pub async fn fetch_profile_info(client: &reqwest::Client, steam_id: &str) -> Opt
         .unwrap_or_default();
 
     if is_blank(avatar_url.as_deref()) || is_blank(display_name.as_deref()) {
-        if let Some(mini_profile) = fetch_mini_profile(client, steam_id).await {
+        if let Some(mini_profile) = fetch_mini_profile(client, steam_id) {
             if is_blank(avatar_url.as_deref()) && !is_blank(Some(&mini_profile.avatar_url)) {
                 avatar_url = Some(mini_profile.avatar_url);
             }
@@ -133,8 +133,8 @@ fn summary_to_profile(summary: PlayerSummaryApi) -> (String, ProfileInfo) {
 /// call fails), the per-account XML fallback with bounded concurrency. Ids
 /// with no result (deleted profile, network failure) are absent from the
 /// map, like the `None` of the single-account path.
-pub async fn fetch_profile_infos(
-    client: &reqwest::Client,
+pub fn fetch_profile_infos(
+    client: &crate::http::Client,
     api_key: &str,
     steam_ids: &[String],
 ) -> HashMap<String, ProfileInfo> {
@@ -143,17 +143,17 @@ pub async fn fetch_profile_infos(
     }
 
     if !api_key.is_empty() {
-        if let Ok(profiles) = fetch_profile_infos_web_api(client, api_key, steam_ids).await {
+        if let Ok(profiles) = fetch_profile_infos_web_api(client, api_key, steam_ids) {
             return profiles;
         }
         // Invalid key or API down: the public XML still covers it.
     }
 
-    fetch_profile_infos_xml(client, steam_ids).await
+    fetch_profile_infos_xml(client, steam_ids)
 }
 
-async fn fetch_profile_infos_web_api(
-    client: &reqwest::Client,
+fn fetch_profile_infos_web_api(
+    client: &crate::http::Client,
     api_key: &str,
     steam_ids: &[String],
 ) -> Result<HashMap<String, ProfileInfo>, String> {
@@ -166,7 +166,7 @@ async fn fetch_profile_infos_web_api(
 
     for chunk in steam_ids.chunks(STEAM_SUMMARY_IDS_PER_REQUEST) {
         let ids = chunk.join(",");
-        let url = match reqwest::Url::parse_with_params(
+        let url = match crate::http::Url::parse_with_params(
             "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/",
             &[("key", api_key), ("steamids", ids.as_str())],
         ) {
@@ -177,14 +177,11 @@ async fn fetch_profile_infos_web_api(
             }
         };
 
-        // An error prints its URL, and this one holds the API key.
-        let response = match client.get(url).send().await {
+        // `crate::http::Error` never stores or prints the URL (which holds the API key).
+        let response = match client.get(url).send() {
             Ok(response) => response,
             Err(e) => {
-                last_error = Some(format!(
-                    "Failed to fetch player summaries: {}",
-                    e.without_url()
-                ));
+                last_error = Some(format!("Failed to fetch player summaries: {e}"));
                 continue;
             }
         };
@@ -197,13 +194,10 @@ async fn fetch_profile_infos_web_api(
             continue;
         }
 
-        let parsed: PlayerSummariesResponse = match response.json().await {
+        let parsed: PlayerSummariesResponse = match response.json() {
             Ok(value) => value,
             Err(e) => {
-                last_error = Some(format!(
-                    "Failed to parse player summaries: {}",
-                    e.without_url()
-                ));
+                last_error = Some(format!("Failed to parse player summaries: {e}"));
                 continue;
             }
         };
@@ -219,43 +213,38 @@ async fn fetch_profile_infos_web_api(
 }
 
 /// Fallback without an API key: the same XML requests as the single-account
-/// path, run in parallel with a sliding window of
-/// [`XML_FALLBACK_CONCURRENCY`] tasks.
-async fn fetch_profile_infos_xml(
-    client: &reqwest::Client,
+/// path, run in parallel across at most [`XML_FALLBACK_CONCURRENCY`] worker
+/// threads.
+fn fetch_profile_infos_xml(
+    client: &crate::http::Client,
     steam_ids: &[String],
 ) -> HashMap<String, ProfileInfo> {
-    let mut profiles: HashMap<String, ProfileInfo> = HashMap::new();
-    let mut pending = steam_ids.iter().cloned();
-    let mut tasks: tokio::task::JoinSet<(String, Option<ProfileInfo>)> =
-        tokio::task::JoinSet::new();
-
-    let spawn_fetch = |tasks: &mut tokio::task::JoinSet<(String, Option<ProfileInfo>)>,
-                       steam_id: String| {
-        let client = client.clone();
-        tasks.spawn(async move {
-            let profile = fetch_profile_info(&client, &steam_id).await;
-            (steam_id, profile)
-        });
-    };
-
-    for _ in 0..XML_FALLBACK_CONCURRENCY {
-        match pending.next() {
-            Some(steam_id) => spawn_fetch(&mut tasks, steam_id),
-            None => break,
-        }
+    let worker_count = steam_ids.len().min(XML_FALLBACK_CONCURRENCY);
+    if worker_count == 0 {
+        return HashMap::new();
     }
 
-    while let Some(joined) = tasks.join_next().await {
-        if let Some(steam_id) = pending.next() {
-            spawn_fetch(&mut tasks, steam_id);
-        }
-        if let Ok((steam_id, Some(profile))) = joined {
-            profiles.insert(steam_id, profile);
-        }
-    }
+    let next_index = std::sync::atomic::AtomicUsize::new(0);
+    let profiles = std::sync::Mutex::new(HashMap::with_capacity(steam_ids.len()));
 
-    profiles
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let idx = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(steam_id) = steam_ids.get(idx) else {
+                    break;
+                };
+                if let Some(profile) = fetch_profile_info(client, steam_id) {
+                    profiles
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(steam_id.clone(), profile);
+                }
+            });
+        }
+    });
+
+    profiles.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
 fn extract_cdata(body: &str, tag: &str) -> Option<String> {
@@ -276,17 +265,17 @@ fn is_blank(value: Option<&str>) -> bool {
     value.map(|v| v.trim().is_empty()).unwrap_or(true)
 }
 
-async fn fetch_mini_profile(client: &reqwest::Client, steam_id: &str) -> Option<MiniProfileInfo> {
+fn fetch_mini_profile(client: &crate::http::Client, steam_id: &str) -> Option<MiniProfileInfo> {
     let account_id = steam_id_to_account_id(steam_id)?;
     let url = format!("https://steamcommunity.com/miniprofile/{}/json", account_id);
 
-    let response = match client.get(&url).send().await {
+    let response = match client.get(&url).send() {
         Ok(response) => response,
         Err(_) => return None,
     };
 
     let status = response.status();
-    let body = match read_body_capped(response, MAX_PROFILE_BODY).await {
+    let body = match read_body_capped(response, MAX_PROFILE_BODY) {
         Ok(body) => body,
         Err(_) => return None,
     };
@@ -357,29 +346,8 @@ fn strip_cdata(body: &str) -> String {
 /// announced `Content-Length`, or the bytes received, exceed `max`. Prevents
 /// an OOM on a hostile or endless stream that would fit within the HTTP
 /// timeout.
-async fn read_body_capped(response: reqwest::Response, max: usize) -> Result<String, ()> {
-    if let Some(len) = response.content_length() {
-        if len as usize > max {
-            return Err(());
-        }
-    }
-
-    let capacity = response.content_length().unwrap_or(0).min(max as u64) as usize;
-    let mut buf: Vec<u8> = Vec::with_capacity(capacity);
-    let mut response = response;
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                if buf.len() + chunk.len() > max {
-                    return Err(());
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Err(_) => return Err(()),
-        }
-    }
-
+fn read_body_capped(response: crate::http::Response, max: usize) -> Result<String, ()> {
+    let buf = response.read_to_vec_capped(max).map_err(|_| ())?;
     String::from_utf8(buf).map_err(|_| ())
 }
 
@@ -389,11 +357,11 @@ mod tests {
 
     #[test]
     fn a_failed_request_never_names_the_api_key() {
-        let error = crate::runtime::block_on(fetch_profile_infos_web_api(
+        let error = fetch_profile_infos_web_api(
             &crate::http::unreachable_client(),
             "api-key-value",
             &["76561198000000001".to_string()],
-        ))
+        )
         .unwrap_err();
         assert!(
             error.starts_with("Failed to fetch player summaries"),

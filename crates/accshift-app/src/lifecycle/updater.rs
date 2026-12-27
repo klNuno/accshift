@@ -8,9 +8,9 @@
 //! with the same public key, the same installer launch (`ShellExecuteW` on
 //! the NSIS setup with `/P /UPDATE /R /ARGS` and the arguments, then exit).
 //!
-//! Blocking: [`Updater::check`] and [`Update::download`] use
-//! `reqwest::blocking`, so call them from a [`crate::jobs::Jobs`] thread,
-//! never from the UI thread and never inside a tokio runtime.
+//! Blocking: [`Updater::check`] and [`Update::download`] run synchronous
+//! HTTP through `accshift_core::http`, so call them from a
+//! [`crate::jobs::Jobs`] thread, never from the UI thread.
 //! [`Update::install`] reaches the OS through [`InstallerHost`]: tests pass
 //! a fake and no installer or exit ever runs.
 
@@ -403,18 +403,19 @@ impl Updater {
         &self.config
     }
 
-    fn client(&self) -> UpdaterResult<reqwest::blocking::Client> {
-        accshift_core::http::blocking_client_builder()
+    fn client(&self) -> UpdaterResult<accshift_core::http::Client> {
+        accshift_core::http::client_builder()
             .user_agent(UPDATER_USER_AGENT)
-            .timeout(self.config.timeout)
+            .idle_timeout(self.config.timeout)
             .build()
             .map_err(|e| UpdaterError::Reqwest(e.to_string()))
     }
 
     /// Fetches the manifest from each endpoint in turn. `Ok(None)`: no update
-    /// (204, or the release is not newer). rustls-platform-verifier finds
-    /// the system CA store itself: no `SSL_CERT_*` variable is set here,
-    /// which would race the `getenv` of other threads.
+    /// (204, or the release is not newer). The HTTP backend uses the system CA
+    /// store (WinHTTP on Windows, rustls-platform-verifier elsewhere): no
+    /// `SSL_CERT_*` variable is set here, which would race the `getenv` of
+    /// other threads.
     pub fn check(&self) -> UpdaterResult<Option<Update>> {
         let headers = accept_header("application/json");
         let target = updater_os().ok_or(UpdaterError::UnsupportedOs)?.to_string();
@@ -431,7 +432,7 @@ impl Updater {
             match response {
                 Ok(response) => {
                     if response.status().is_success() {
-                        if response.status() == reqwest::StatusCode::NO_CONTENT {
+                        if response.status() == accshift_core::http::StatusCode::NO_CONTENT {
                             return Ok(None);
                         }
                         // Read as text first: a body that is not JSON is a
@@ -528,11 +529,10 @@ pub fn fallback_targets(os: &str, arch: &str, installer: Option<Installer>) -> V
     targets
 }
 
-fn accept_header(accept: &'static str) -> reqwest::header::HeaderMap {
-    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
-    let mut map = HeaderMap::new();
-    map.insert(ACCEPT, HeaderValue::from_static(accept));
-    map
+fn accept_header(accept: &'static str) -> accshift_core::http::Headers {
+    let mut headers = accshift_core::http::Headers::new();
+    headers.insert("Accept", accept);
+    headers
 }
 
 /// What the install needs from the updater that found the release.
@@ -640,9 +640,9 @@ impl Update {
     /// Downloads the bytes, verified against the release signature. The
     /// config timeout holds for the headers and for each read of the body.
     pub fn download(&self) -> UpdaterResult<Vec<u8>> {
-        let client = accshift_core::http::blocking_client_builder()
+        let client = accshift_core::http::client_builder()
             .user_agent(UPDATER_USER_AGENT)
-            .timeout(self.install.timeout)
+            .idle_timeout(self.install.timeout)
             .build()
             .map_err(|e| UpdaterError::Reqwest(e.to_string()))?;
         let mut response = client

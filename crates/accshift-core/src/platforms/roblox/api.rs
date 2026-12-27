@@ -34,10 +34,10 @@ pub(super) struct ThumbnailResponse {
     pub(super) data: Vec<ThumbnailEntry>,
 }
 
-pub(super) fn blocking_client() -> Result<&'static reqwest::blocking::Client, String> {
-    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+pub(super) fn blocking_client() -> Result<&'static crate::http::Client, String> {
+    static CLIENT: OnceLock<Result<crate::http::Client, String>> = OnceLock::new();
     let result = CLIENT.get_or_init(|| {
-        crate::http::blocking_client_builder()
+        crate::http::client_builder()
             .timeout(std::time::Duration::from_secs(10))
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()
@@ -58,7 +58,7 @@ pub(super) fn post_with_csrf_and_headers(
     url: &str,
     body: &str,
     extra_headers: &[(&str, &str)],
-) -> Result<reqwest::blocking::Response, String> {
+) -> Result<crate::http::Response, String> {
     let cached_csrf = csrf_cache().lock().map(|g| g.clone()).unwrap_or_default();
 
     let mut request = blocking_client()?
@@ -77,7 +77,6 @@ pub(super) fn post_with_csrf_and_headers(
         let new_csrf = response
             .headers()
             .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
 
@@ -103,7 +102,7 @@ pub(super) fn post_with_csrf_and_headers(
     Ok(response)
 }
 
-pub(super) fn post_with_csrf(url: &str, body: &str) -> Result<reqwest::blocking::Response, String> {
+pub(super) fn post_with_csrf(url: &str, body: &str) -> Result<crate::http::Response, String> {
     post_with_csrf_and_headers(url, body, &[])
 }
 
@@ -117,7 +116,7 @@ pub(super) struct CookieCheckError {
 }
 
 impl CookieCheckError {
-    pub(super) fn from_status(status: reqwest::StatusCode) -> Self {
+    pub(super) fn from_status(status: crate::http::StatusCode) -> Self {
         Self {
             rejected: matches!(status.as_u16(), 401 | 403),
             message: format!("Cookie validation failed (HTTP {status})"),
@@ -155,11 +154,14 @@ pub(super) fn validate_cookie_blocking(
     }
 
     let bytes = response
-        .bytes()
-        .map_err(|e| format!("Could not read user response: {e}"))?;
-    if bytes.len() as u64 > ROBLOX_AUTH_RESPONSE_MAX_BYTES {
-        return Err("Roblox user response is too large".to_string().into());
-    }
+        .read_to_vec_capped(ROBLOX_AUTH_RESPONSE_MAX_BYTES as usize)
+        .map_err(|e| {
+            if e.is_body_too_large() {
+                "Roblox user response is too large".to_string()
+            } else {
+                format!("Could not read user response: {e}")
+            }
+        })?;
 
     serde_json::from_slice::<AuthenticatedUserResponse>(&bytes)
         .map_err(|e| format!("Could not parse user response: {e}").into())
@@ -232,9 +234,8 @@ pub fn dead_session_user_ids(app_handle: &dyn AppContext) -> Vec<String> {
     dead
 }
 
-pub(super) fn extract_roblosecurity_cookie(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    for value in headers.get_all("set-cookie") {
-        let Ok(s) = value.to_str() else { continue };
+pub(super) fn extract_roblosecurity_cookie(headers: &crate::http::Headers) -> Option<String> {
+    for s in headers.get_all("set-cookie") {
         if let Some(rest) = s.strip_prefix(".ROBLOSECURITY=") {
             let cookie = rest.split(';').next().unwrap_or(rest).trim();
             if !cookie.is_empty() {

@@ -118,7 +118,7 @@ fn usable_token(raw_url: &str, encrypted: &str) -> Result<String, String> {
 }
 
 fn url_protects_token(raw_url: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw_url.trim()) else {
+    let Ok(url) = crate::http::Url::parse(raw_url.trim()) else {
         return false;
     };
     if url.scheme() == "https" {
@@ -196,7 +196,7 @@ fn normalize_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let url = reqwest::Url::parse(trimmed).map_err(|_| "Invalid bridge URL".to_string())?;
+    let url = crate::http::Url::parse(trimmed).map_err(|_| "Invalid bridge URL".to_string())?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err("Bridge URL must use http or https".to_string());
     }
@@ -215,9 +215,9 @@ fn local_steam_ids(app_handle: &dyn AppContext) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub async fn fetch_accounts(
+pub fn fetch_accounts(
     app_handle: &dyn AppContext,
-    client: &reqwest::Client,
+    client: &crate::http::Client,
 ) -> Result<Vec<Cs2BridgeAccount>, String> {
     let cfg = config::load_config(app_handle).steam.cs2_bridge;
     if !cfg.enabled {
@@ -228,19 +228,19 @@ pub async fn fetch_accounts(
         // No local account to show: nothing to ask the bridge.
         return Ok(vec![]);
     }
-    fetch_from(client, &cfg.url, &cfg.token_encrypted, &steam_ids).await
+    fetch_from(client, &cfg.url, &cfg.token_encrypted, &steam_ids)
 }
 
 /// Fetch with no enabled check: the settings "test" button must work before
 /// the user turns the toggle on.
-pub async fn test_connection(
+pub fn test_connection(
     app_handle: &dyn AppContext,
-    client: &reqwest::Client,
+    client: &crate::http::Client,
 ) -> Cs2BridgeTestResult {
     let cfg = config::load_config(app_handle).steam.cs2_bridge;
     let steam_ids = local_steam_ids(app_handle);
     let started = std::time::Instant::now();
-    let outcome = fetch_from(client, &cfg.url, &cfg.token_encrypted, &steam_ids).await;
+    let outcome = fetch_from(client, &cfg.url, &cfg.token_encrypted, &steam_ids);
     let latency_ms = started.elapsed().as_millis() as u64;
     match outcome {
         Ok(accounts) => Cs2BridgeTestResult {
@@ -261,8 +261,8 @@ pub async fn test_connection(
 /// Ask for the state of the given accounts, in batches of
 /// `MAX_IDS_PER_REQUEST`. An empty list still makes a round trip: that is the
 /// connection test.
-async fn fetch_from(
-    client: &reqwest::Client,
+fn fetch_from(
+    client: &crate::http::Client,
     raw_url: &str,
     token_encrypted: &str,
     steam_ids: &[String],
@@ -281,7 +281,7 @@ async fn fetch_from(
         steam_ids.chunks(MAX_IDS_PER_REQUEST).collect()
     };
     for chunk in chunks {
-        for account in fetch_chunk(client, raw_url, &token, chunk).await? {
+        for account in fetch_chunk(client, raw_url, &token, chunk)? {
             // A server that ignored the filter would return accounts that are not
             // ours: keep only what was asked for.
             if wanted.is_empty() || wanted.contains(account.steam_id.as_str()) {
@@ -292,13 +292,13 @@ async fn fetch_from(
     Ok(accounts)
 }
 
-// The URL of the bridge can hold its key, in the path or in the query, and a
-// `reqwest::Error` prints the URL it failed on: every error below drops it.
+// The URL of the bridge can hold its key, in the path or in the query;
+// `crate::http::Error` never stores or prints the request URL.
 
 /// POST {url}/accounts with the ids; falls back to GET {url}?ids=... when
 /// the server does not know the route (older third-party servers).
-async fn fetch_chunk(
-    client: &reqwest::Client,
+fn fetch_chunk(
+    client: &crate::http::Client,
     raw_url: &str,
     token: &str,
     steam_ids: &[String],
@@ -310,33 +310,31 @@ async fn fetch_chunk(
     }
     let response = request
         .send()
-        .await
-        .map_err(|e| format!("Bridge request failed: {}", e.without_url()))?;
+        .map_err(|e| format!("Bridge request failed: {e}"))?;
 
     let status = response.status();
     if matches!(
         status,
-        reqwest::StatusCode::NOT_FOUND
-            | reqwest::StatusCode::METHOD_NOT_ALLOWED
-            | reqwest::StatusCode::NOT_IMPLEMENTED
+        crate::http::StatusCode::NOT_FOUND
+            | crate::http::StatusCode::METHOD_NOT_ALLOWED
+            | crate::http::StatusCode::NOT_IMPLEMENTED
     ) {
         if steam_ids.is_empty() {
             // Nothing to ask and no POST route: the server answers, which is all
             // the test needed to know.
             return Ok(vec![]);
         }
-        return fetch_filtered_get(client, raw_url, token, steam_ids).await;
+        return fetch_filtered_get(client, raw_url, token, steam_ids);
     }
     if !status.is_success() {
         return Err(format!("Bridge returned {}", status));
     }
-    let parsed: BridgeResponse =
-        read_limited_json(response, "Failed to parse bridge response").await?;
+    let parsed: BridgeResponse = read_limited_json(response, "Failed to parse bridge response")?;
     Ok(parsed.accounts)
 }
 
-async fn fetch_filtered_get(
-    client: &reqwest::Client,
+fn fetch_filtered_get(
+    client: &crate::http::Client,
     raw_url: &str,
     token: &str,
     steam_ids: &[String],
@@ -348,56 +346,43 @@ async fn fetch_filtered_get(
     }
     let response = request
         .send()
-        .await
-        .map_err(|e| format!("Bridge request failed: {}", e.without_url()))?;
+        .map_err(|e| format!("Bridge request failed: {e}"))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Bridge returned {}", status));
     }
-    let parsed: BridgeResponse =
-        read_limited_json(response, "Failed to parse bridge response").await?;
+    let parsed: BridgeResponse = read_limited_json(response, "Failed to parse bridge response")?;
     Ok(parsed.accounts)
 }
 
 /// Also reads chunked responses under a real cap. `content_length()` is only
 /// a fast reject: its absence never means an empty body.
-async fn read_limited_json<T: DeserializeOwned>(
-    mut response: reqwest::Response,
+fn read_limited_json<T: DeserializeOwned>(
+    response: crate::http::Response,
     parse_context: &str,
 ) -> Result<T, String> {
-    if response.content_length().unwrap_or(0) > MAX_RESPONSE_BYTES as u64 {
-        return Err("Bridge response too large".to_string());
-    }
-
-    let capacity = response
-        .content_length()
-        .unwrap_or(0)
-        .min(MAX_RESPONSE_BYTES as u64) as usize;
-    let mut body = Vec::with_capacity(capacity);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| format!("Bridge response read failed: {}", e.without_url()))?
-    {
-        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
-            return Err("Bridge response too large".to_string());
-        }
-        body.extend_from_slice(&chunk);
-    }
-
+    let body = response
+        .read_to_vec_capped(MAX_RESPONSE_BYTES)
+        .map_err(|e| {
+            if e.is_body_too_large() {
+                "Bridge response too large".to_string()
+            } else {
+                format!("Bridge response read failed: {e}")
+            }
+        })?;
     serde_json::from_slice(&body).map_err(|e| format!("{parse_context}: {e}"))
 }
 
 /// Append a path segment to the configured URL, keeping its query: the magic
 /// link carries the key in the path, so `{url}/accounts` and `{url}/check`
 /// stay under the same key.
-fn sub_endpoint(raw_url: &str, segment: &str) -> Result<reqwest::Url, String> {
+fn sub_endpoint(raw_url: &str, segment: &str) -> Result<crate::http::Url, String> {
     let normalized = normalize_url(raw_url)?;
     if normalized.is_empty() {
         return Err("Bridge URL is not configured".to_string());
     }
     let mut endpoint =
-        reqwest::Url::parse(&normalized).map_err(|_| "Invalid bridge URL".to_string())?;
+        crate::http::Url::parse(&normalized).map_err(|_| "Invalid bridge URL".to_string())?;
     {
         let mut segments = endpoint
             .path_segments_mut()
@@ -408,13 +393,13 @@ fn sub_endpoint(raw_url: &str, segment: &str) -> Result<reqwest::Url, String> {
     Ok(endpoint)
 }
 
-fn ids_endpoint(raw_url: &str, ids: &str) -> Result<reqwest::Url, String> {
+fn ids_endpoint(raw_url: &str, ids: &str) -> Result<crate::http::Url, String> {
     let normalized = normalize_url(raw_url)?;
     if normalized.is_empty() {
         return Err("Bridge URL is not configured".to_string());
     }
     let mut endpoint =
-        reqwest::Url::parse(&normalized).map_err(|_| "Invalid bridge URL".to_string())?;
+        crate::http::Url::parse(&normalized).map_err(|_| "Invalid bridge URL".to_string())?;
     let existing: Vec<(String, String)> = endpoint
         .query_pairs()
         .filter(|(key, _)| key != "ids")
@@ -430,15 +415,14 @@ fn ids_endpoint(raw_url: &str, ids: &str) -> Result<reqwest::Url, String> {
 
 /// Check fallback when the server has no /check route: read just this
 /// account again through the read command.
-async fn fetch_fallback_account(
-    client: &reqwest::Client,
+fn fetch_fallback_account(
+    client: &crate::http::Client,
     raw_url: &str,
     token: &str,
     steam_id: &str,
 ) -> Result<Cs2BridgeAccount, String> {
     let ids = [steam_id.to_string()];
     fetch_chunk(client, raw_url, token, &ids)
-        .await
         .map_err(|e| format!("Bridge fallback failed: {e}"))?
         .into_iter()
         .find(|account| account.steam_id == steam_id)
@@ -450,22 +434,20 @@ async fn fetch_fallback_account(
 /// switch: returns None when the bridge is disabled. An error when the URL is
 /// not configured or the server does not support /check (the caller swallows
 /// it; the periodic read stays the fallback).
-pub async fn check_account(
+pub fn check_account(
     app_handle: &dyn AppContext,
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     steam_id: &str,
 ) -> Result<Option<Cs2BridgeAccount>, String> {
     let cfg = config::load_config(app_handle).steam.cs2_bridge;
     if !cfg.enabled {
         return Ok(None);
     }
-    check_from(client, &cfg.url, &cfg.token_encrypted, steam_id)
-        .await
-        .map(Some)
+    check_from(client, &cfg.url, &cfg.token_encrypted, steam_id).map(Some)
 }
 
-async fn check_from(
-    client: &reqwest::Client,
+fn check_from(
+    client: &crate::http::Client,
     raw_url: &str,
     token_encrypted: &str,
     steam_id: &str,
@@ -482,24 +464,23 @@ async fn check_from(
     }
     let response = request
         .send()
-        .await
-        .map_err(|e| format!("Bridge check failed: {}", e.without_url()))?;
+        .map_err(|e| format!("Bridge check failed: {e}"))?;
 
     let status = response.status();
     if matches!(
         status,
-        reqwest::StatusCode::NOT_FOUND
-            | reqwest::StatusCode::METHOD_NOT_ALLOWED
-            | reqwest::StatusCode::NOT_IMPLEMENTED
+        crate::http::StatusCode::NOT_FOUND
+            | crate::http::StatusCode::METHOD_NOT_ALLOWED
+            | crate::http::StatusCode::NOT_IMPLEMENTED
     ) {
-        return fetch_fallback_account(client, raw_url, &token, steam_id).await;
+        return fetch_fallback_account(client, raw_url, &token, steam_id);
     }
     if !status.is_success() {
         return Err(format!("Bridge check returned {}", status));
     }
 
     let parsed: BridgeCheckResponse =
-        read_limited_json(response, "Failed to parse bridge check response").await?;
+        read_limited_json(response, "Failed to parse bridge check response")?;
     if parsed.account.steam_id != steam_id {
         return Err("Bridge check returned a different account".to_string());
     }
@@ -629,8 +610,9 @@ mod tests {
         response
     }
 
-    fn client() -> reqwest::Client {
+    fn client() -> crate::http::Client {
         crate::http::client_builder()
+            .no_proxy()
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap()
@@ -646,16 +628,12 @@ mod tests {
         let id = "76561198000000001";
         let ids = [id.to_string()];
         let client = client();
-        let errors = crate::runtime::block_on(async {
-            [
-                fetch_from(&client, &url, "", &ids).await.unwrap_err(),
-                super::fetch_filtered_get(&client, &url, "", &ids)
-                    .await
-                    .unwrap_err(),
-                check_from(&client, &url, "", id).await.unwrap_err(),
-                fetch_from(&client, &url, "", &ids).await.unwrap_err(),
-            ]
-        });
+        let errors = [
+            fetch_from(&client, &url, "", &ids).unwrap_err(),
+            super::fetch_filtered_get(&client, &url, "", &ids).unwrap_err(),
+            check_from(&client, &url, "", id).unwrap_err(),
+            fetch_from(&client, &url, "", &ids).unwrap_err(),
+        ];
         server.join().unwrap();
 
         for (error, start) in errors.iter().zip([
@@ -714,7 +692,7 @@ mod tests {
         ]);
         let url = format!("{base}/api/bridge/key?secret=value");
 
-        let account = crate::runtime::block_on(check_from(&client(), &url, "", steam_id)).unwrap();
+        let account = check_from(&client(), &url, "", steam_id).unwrap();
         assert_eq!(account.steam_id, steam_id);
 
         let check = requests.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -734,12 +712,12 @@ mod tests {
         );
         let (base, requests, server) = serve_responses(vec![response("200 OK", &body)]);
 
-        let accounts = crate::runtime::block_on(fetch_from(
+        let accounts = fetch_from(
             &client(),
             &format!("{base}/api/bridge/key"),
             "",
             std::slice::from_ref(&mine),
-        ))
+        )
         .unwrap();
 
         let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -761,8 +739,7 @@ mod tests {
             response("200 OK", r#"{"accounts":[]}"#),
         ]);
 
-        crate::runtime::block_on(fetch_from(&client(), &format!("{base}/bridge"), "", &ids))
-            .unwrap();
+        fetch_from(&client(), &format!("{base}/bridge"), "", &ids).unwrap();
 
         let first = requests.recv_timeout(Duration::from_secs(2)).unwrap();
         let second = requests.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -781,12 +758,12 @@ mod tests {
             response("200 OK", &body),
         ]);
 
-        let accounts = crate::runtime::block_on(fetch_from(
+        let accounts = fetch_from(
             &client(),
             &format!("{base}/api/bridge/key"),
             "",
             std::slice::from_ref(&steam_id),
-        ))
+        )
         .unwrap();
         assert_eq!(accounts.len(), 1);
 
@@ -801,12 +778,12 @@ mod tests {
     fn rejects_a_check_response_for_a_different_account() {
         let body = r#"{"account":{"steamId":"76561198000000002"}}"#;
         let (base, _, server) = serve_responses(vec![response("200 OK", body)]);
-        let error = crate::runtime::block_on(check_from(
+        let error = check_from(
             &client(),
             &format!("{base}/bridge"),
             "",
             "76561198000000001",
-        ))
+        )
         .unwrap_err();
         server.join().unwrap();
         assert_eq!(error, "Bridge check returned a different account");
@@ -815,7 +792,7 @@ mod tests {
     #[test]
     fn rejects_an_oversized_chunked_fetch_response() {
         let (base, _, server) = serve_responses(vec![oversized_chunked_response()]);
-        let error = crate::runtime::block_on(fetch_from(&client(), &base, "", &[])).unwrap_err();
+        let error = fetch_from(&client(), &base, "", &[]).unwrap_err();
         server.join().unwrap();
         assert_eq!(error, "Bridge response too large");
     }
@@ -823,8 +800,7 @@ mod tests {
     #[test]
     fn rejects_an_oversized_chunked_check_response() {
         let (base, _, server) = serve_responses(vec![oversized_chunked_response()]);
-        let error = crate::runtime::block_on(check_from(&client(), &base, "", "76561198000000001"))
-            .unwrap_err();
+        let error = check_from(&client(), &base, "", "76561198000000001").unwrap_err();
         server.join().unwrap();
         assert_eq!(error, "Bridge response too large");
     }

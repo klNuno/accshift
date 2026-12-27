@@ -40,8 +40,8 @@ struct BanResponse {
     players: Vec<SteamBanInfoApi>,
 }
 
-pub async fn fetch_player_bans(
-    client: &reqwest::Client,
+pub fn fetch_player_bans(
+    client: &crate::http::Client,
     api_key: &str,
     steam_ids: Vec<String>,
 ) -> Result<Vec<BanInfo>, String> {
@@ -57,7 +57,7 @@ pub async fn fetch_player_bans(
 
     for chunk in steam_ids.chunks(STEAM_BAN_IDS_PER_REQUEST) {
         let ids = chunk.join(",");
-        let url = match reqwest::Url::parse_with_params(
+        let url = match crate::http::Url::parse_with_params(
             "https://api.steampowered.com/ISteamUser/GetPlayerBans/v1/",
             &[("key", api_key), ("steamids", ids.as_str())],
         ) {
@@ -68,20 +68,18 @@ pub async fn fetch_player_bans(
             }
         };
 
-        // An error prints its URL, and this one holds the API key.
-        let response = match client.get(url).send().await {
+        // `crate::http::Error` never stores or prints the URL (which holds the API key).
+        let response = match client.get(url).send() {
             Ok(response) => response,
             Err(e) => {
-                last_error = Some(format!("Failed to fetch bans: {}", e.without_url()));
+                last_error = Some(format!("Failed to fetch bans: {e}"));
                 continue;
             }
         };
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = read_body_capped(response, MAX_ERROR_PREVIEW_BODY)
-                .await
-                .unwrap_or_default();
+            let body = read_body_capped(response, MAX_ERROR_PREVIEW_BODY).unwrap_or_default();
             let body_preview: String = body.chars().take(160).collect();
             last_error = Some(format!(
                 "Steam API returned {} while fetching bans{}",
@@ -95,10 +93,10 @@ pub async fn fetch_player_bans(
             continue;
         }
 
-        let ban_response: BanResponse = match response.json().await {
+        let ban_response: BanResponse = match response.json() {
             Ok(value) => value,
             Err(e) => {
-                last_error = Some(format!("Failed to parse ban response: {}", e.without_url()));
+                last_error = Some(format!("Failed to parse ban response: {e}"));
                 continue;
             }
         };
@@ -129,28 +127,8 @@ pub async fn fetch_player_bans(
 /// announced `Content-Length`, or the bytes received, exceed `max`. Used here
 /// to bound the error preview: it prevents an OOM on a hostile or endless
 /// stream that would fit within the HTTP timeout.
-async fn read_body_capped(response: reqwest::Response, max: usize) -> Result<String, ()> {
-    if let Some(len) = response.content_length() {
-        if len as usize > max {
-            return Err(());
-        }
-    }
-
-    let mut buf: Vec<u8> = Vec::new();
-    let mut response = response;
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                if buf.len() + chunk.len() > max {
-                    return Err(());
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Err(_) => return Err(()),
-        }
-    }
-
+fn read_body_capped(response: crate::http::Response, max: usize) -> Result<String, ()> {
+    let buf = response.read_to_vec_capped(max).map_err(|_| ())?;
     String::from_utf8(buf).map_err(|_| ())
 }
 
@@ -160,11 +138,11 @@ mod tests {
 
     #[test]
     fn a_failed_request_never_names_the_api_key() {
-        let error = crate::runtime::block_on(fetch_player_bans(
+        let error = fetch_player_bans(
             &crate::http::unreachable_client(),
             "api-key-value",
             vec!["76561198000000001".to_string()],
-        ))
+        )
         .unwrap_err();
         assert!(error.starts_with("Failed to fetch bans"), "{error}");
         assert!(!error.contains("api-key-value"), "{error}");

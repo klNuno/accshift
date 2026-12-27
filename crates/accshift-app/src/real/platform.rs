@@ -1,8 +1,7 @@
 //! Generic platform commands: every platform's accounts, switch, setup,
 //! path and label.
 
-use super::runtime::{locked, locked_within, CANCEL_SETUP_LOCK_TIMEOUT};
-use super::{RealBackend, LOCK_TIMEOUT};
+use super::{locked, locked_within, RealBackend, CANCEL_SETUP_LOCK_TIMEOUT, LOCK_TIMEOUT};
 use crate::error::{BackendError, BackendResult};
 use crate::types::{DryRunPlan, SetupStatus};
 use accshift_core::error::PlatformError;
