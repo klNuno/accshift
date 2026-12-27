@@ -62,7 +62,8 @@ pub fn start_with(
         let legacy = read_legacy(&backend);
         let skip_snapshot = legacy_has_settings(legacy.as_ref());
         backend.migrate_config_early();
-        after_migrate(&backend);
+        // A panic here is the hook's to log: the boot must still run.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after_migrate(&backend)));
         let _ = tx.send(legacy);
         task.run_with(backend.as_ref(), skip_snapshot);
     });

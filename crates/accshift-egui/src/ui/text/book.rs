@@ -465,17 +465,17 @@ pub(super) fn need_cjk(ctx: &Context) -> bool {
     true
 }
 
-type WarmedBook = (Book, FontDefinitions);
-type WarmedSlot = (bool, mpsc::Receiver<WarmedBook>);
+/// The locale flag the book was built for, the book and its definitions.
+type WarmedBook = (bool, Book, FontDefinitions);
 
 /// Pre-warmed UI font book and definitions built on the launch warm-up thread
 /// while the event loop and window are created.
-static WARMED: Mutex<Option<WarmedSlot>> = Mutex::new(None);
+static WARMED: Mutex<Option<mpsc::Receiver<WarmedBook>>> = Mutex::new(None);
 
 /// Work prepared on the main thread so the shared launch warm-up thread can
 /// parse the UI font stack ahead of [`install`].
 pub struct WarmUp {
-    cjk: bool,
+    cjk: Box<dyn FnOnce() -> bool + Send>,
     tx: mpsc::Sender<WarmedBook>,
 }
 
@@ -487,26 +487,31 @@ pub struct DWriteWarmUp {
 }
 
 /// Registers a one-shot font warm-up channel for [`install`] with locale flag
-/// `cjk`. Run [`WarmUp::run`] on a background thread.
-pub fn prepare_warm_up(cjk: bool) -> WarmUp {
+/// `cjk`, asked on the thread that runs [`WarmUp::run`]: macOS starts a
+/// process to answer it.
+pub fn prepare_warm_up(cjk: impl FnOnce() -> bool + Send + 'static) -> WarmUp {
     let (tx, rx) = mpsc::channel();
     if let Ok(mut slot) = WARMED.lock() {
-        *slot = Some((cjk, rx));
+        *slot = Some(rx);
     }
-    WarmUp { cjk, tx }
+    WarmUp {
+        cjk: Box::new(cjk),
+        tx,
+    }
 }
 
 impl WarmUp {
     /// Builds the UI font book and `FontDefinitions`, handing them off to
     /// [`install`] before returning the DirectWrite warm-up handle.
     pub fn run(self) -> DWriteWarmUp {
-        let mut book = Book::new(self.cjk);
+        let cjk = (self.cjk)();
+        let mut book = Book::new(cjk);
         book.warm();
         let defs = book.definitions();
-        let _ = self.tx.send((book, defs));
+        let _ = self.tx.send((cjk, book, defs));
         DWriteWarmUp {
             #[cfg(windows)]
-            choices: ui_choices(self.cjk),
+            choices: ui_choices(cjk),
         }
     }
 }
@@ -560,12 +565,12 @@ pub fn install(ctx: &Context, cjk: bool) {
         .lock()
         .ok()
         .and_then(|mut slot| slot.take())
-        .filter(|(warmed_cjk, _)| *warmed_cjk == cjk)
-        .and_then(|(_, rx)| rx.recv().ok());
+        .and_then(|rx| rx.recv().ok())
+        .filter(|(warmed_cjk, ..)| *warmed_cjk == cjk);
     let book = book(ctx);
     if let Ok(mut b) = book.lock() {
         let defs = match prewarmed {
-            Some((warmed, defs)) => {
+            Some((_, warmed, defs)) => {
                 *b = warmed;
                 defs
             }

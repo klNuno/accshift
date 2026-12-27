@@ -78,7 +78,10 @@ impl Pack {
     pub fn read(dir: Option<PathBuf>) -> Pack {
         let prefetched = PREFETCH.lock().ok().and_then(|mut slot| slot.take());
         let loaded = match (dir.as_deref(), prefetched) {
-            (Some(dir), Some((at, rx))) if at == dir => rx.recv().unwrap_or_default(),
+            (Some(dir), Some((at, rx))) if at == dir => {
+                // The warm-up thread may have died before the pack.
+                rx.recv().unwrap_or_else(|_| load(dir))
+            }
             (Some(dir), _) => load(dir),
             (None, _) => Loaded::default(),
         };
@@ -218,6 +221,16 @@ mod tests {
         assert_eq!(back.size, [3, 2]);
         assert_eq!(back.pixels, a.pixels);
         assert_eq!(pack.take("https://a/1.jpg", 68), None, "taken once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prefetch_that_never_ran_still_reads_the_pack() {
+        let dir = dir("dropped");
+        write(&dir, &[("u1".into(), 68, image(1))]).unwrap();
+        drop(prepare_prefetch(dir.clone()));
+        let pack = Pack::read(Some(dir.clone()));
+        assert_eq!(pack.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

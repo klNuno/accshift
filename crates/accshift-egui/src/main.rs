@@ -126,8 +126,9 @@ fn main() {
     // window creation, in the order the UI thread reaches each piece:
     // coverage tables -> UI Automation -> UI font book -> avatar pack ->
     // DirectWrite factory and faces.
-    let text_warm =
-        accshift_egui::ui::text::prepare_warm_up(!scene_mode && accshift_egui::app::prefers_cjk());
+    let text_warm = accshift_egui::ui::text::prepare_warm_up(move || {
+        !scene_mode && accshift_egui::app::prefers_cjk()
+    });
     let pack_warm = real
         .as_ref()
         .and_then(|backend| backend.avatar_cache_dir())

@@ -256,6 +256,18 @@ fn the_telemetry_consent_is_read_once_the_release_folder_is_migrated() {
 }
 
 #[test]
+fn a_panic_after_the_migration_does_not_stop_the_boot() {
+    let ctx = Context::default();
+    let dir = release_folder("panic");
+    let backend = Arc::new(RealBackend::with_context(dir.clone()));
+    let session = super::super::session::start_with(&backend, |_| None, |_| panic!("maintenance"));
+    assert!(session.legacy.recv().unwrap().is_none());
+    session.thread.join().unwrap();
+    let mut app = AppModel::from_backend(&ctx, backend, Clock::wall(), Some(session.early));
+    app.wait_boot(&ctx).expect("early boot");
+}
+
+#[test]
 fn the_legacy_read_is_handed_over_once_the_config_is_migrated() {
     let ctx = Context::default();
     let dir = release_folder("order");
