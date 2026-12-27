@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/accshift-core",
   "crates/accshift-cli",
+  "crates/accshift-launcher",
   "crates/accshift-theme",
   "crates/accshift-app",
   "crates/accshift-egui",
@@ -107,3 +108,6 @@ opt-level = 3
 [profile.release.package.windows]
 opt-level = 0
 codegen-units = 16
+
+[profile.release.package.accshift-launcher]
+opt-level = "z"

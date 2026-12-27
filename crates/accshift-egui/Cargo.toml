@@ -22,6 +22,7 @@ default = ["software"]
 
 [dependencies]
 accshift-core = { path = "../accshift-core" }
+accshift-cli = { path = "../accshift-cli" }
 # The UI-free app logic (backend trait, mock, real backend, stores, i18n) and
 # the theme engine the Svelte frontend applies.
 accshift-app = { path = "../accshift-app" }
