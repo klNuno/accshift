@@ -24,6 +24,7 @@
 
 mod clip;
 mod steps;
+mod vp9;
 
 use egui::emath::TSTransform;
 use egui::{pos2, vec2, Context, Id, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
