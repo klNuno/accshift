@@ -1022,7 +1022,7 @@ mod tests {
         let spec = Transition::new(0.2, Timing::LINEAR);
         let step = |time: f64, target: f32| {
             let mut got = 0.0;
-            let _ = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
                     ..Default::default()
@@ -1031,6 +1031,7 @@ mod tests {
                     got = transition(ui.ctx(), id, target, &spec);
                 },
             );
+            out.textures_delta.clear();
             got
         };
         assert_eq!(step(0.0, 0.0), 0.0);

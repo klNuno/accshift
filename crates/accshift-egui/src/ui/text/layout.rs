@@ -331,9 +331,9 @@ fn font_snapshot(ctx: &Context) -> FontSnapshot {
 }
 
 impl TextCache {
-    fn sync_frame(&mut self, ctx: &Context, frame: u64) {
+    fn sync_frame(&mut self, ctx: &Context, frame: u64) -> bool {
         if self.checked_frame == frame {
-            return;
+            return false;
         }
         let snap = font_snapshot(ctx);
         let invalidated = match &self.snapshot {
@@ -365,6 +365,7 @@ impl TextCache {
         }
         self.snapshot = Some(snap);
         self.checked_frame = frame;
+        true
     }
 
     fn note_atlas_growth(&mut self, ctx: &Context) {
@@ -517,10 +518,10 @@ fn layout_at_cached(
         top_key,
     );
     let frame = ctx.cumulative_frame_nr();
-    {
+    let (hit, new_frame) = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.sync_frame(ctx, frame);
-        if let Some(entry) = guard.layouts.get_mut(&hash) {
+        let new_frame = guard.sync_frame(ctx, frame);
+        let hit = guard.layouts.get_mut(&hash).and_then(|entry| {
             if entry.sig == sig
                 && entry.ppp_bits == ppp_bits
                 && entry.avail_bits == avail_bits
@@ -534,9 +535,18 @@ fn layout_at_cached(
                 if rel_y {
                     laid.pos.y = top_floor / ppp;
                 }
-                return Some(laid);
+                Some(laid)
+            } else {
+                None
             }
+        });
+        (hit, new_frame)
+    };
+    if let Some(laid) = hit {
+        if new_frame {
+            find_missing(ctx);
         }
+        return Some(laid);
     }
     let laid = layout_at(ctx, text, style, rect, None, ppp)?;
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -810,19 +820,28 @@ pub fn measure(ctx: &Context, text: &str, style: &TextStyle) -> Option<f32> {
     let ppp_bits = f32_bits(ppp);
     let hash = measure_key_hash(text, &style.family, &sig, ppp_bits);
     let frame = ctx.cumulative_frame_nr();
-    {
+    let (hit, new_frame) = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.sync_frame(ctx, frame);
-        if let Some(entry) = guard.measures.get_mut(&hash) {
+        let new_frame = guard.sync_frame(ctx, frame);
+        let hit = guard.measures.get_mut(&hash).and_then(|entry| {
             if entry.sig == sig
                 && entry.ppp_bits == ppp_bits
                 && entry.text == text
                 && family_eq(&entry.family, &style.family)
             {
                 entry.last_frame = frame;
-                return Some(entry.width);
+                Some(entry.width)
+            } else {
+                None
             }
+        });
+        (hit, new_frame)
+    };
+    if let Some(width) = hit {
+        if new_frame {
+            find_missing(ctx);
         }
+        return Some(width);
     }
     let width = measure_uncached(ctx, text, style, ppp)?;
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
