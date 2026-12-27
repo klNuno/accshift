@@ -338,6 +338,7 @@ pub fn decode(image: &AvatarImage, px: u32) -> Result<ColorImage, String> {
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         return Ok(cover(&decode_webp(&bytes)?, px));
     }
+    #[cfg(any(test, feature = "harness"))]
     if is_svg(&bytes) {
         return crate::avatars::raster(&bytes, px.max(1));
     }
@@ -419,6 +420,7 @@ fn decode_webp(bytes: &[u8]) -> Result<ColorImage, String> {
     Ok(ColorImage::new([w as usize, h as usize], pixels))
 }
 
+#[cfg(any(test, feature = "harness"))]
 fn is_svg(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(512)];
     let text = String::from_utf8_lossy(head);

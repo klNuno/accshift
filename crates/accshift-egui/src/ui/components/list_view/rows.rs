@@ -274,7 +274,7 @@ fn plain_row(
     ui: &mut Ui,
     d: &ItemDraw,
     label: &str,
-    svg: &'static [u8],
+    svg: crate::icons::Icon,
     look: RowLook,
     props: &ListProps,
 ) -> Row {

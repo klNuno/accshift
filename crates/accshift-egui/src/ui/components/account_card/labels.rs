@@ -21,8 +21,6 @@ const ROW_GAP: f32 = 4.0;
 /// The badge's colour for a green tone.
 const BADGE_GREEN: Rgba = Rgba::new(74.0, 222.0, 128.0, 1.0);
 
-const BADGE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/></svg>"##;
-
 /// Paints the name and the meta stack. Under a scale (dragged, entering)
 /// they are laid out at their transformed size inside a transform scope.
 pub(super) fn paint(card: &Card, painter: &Painter, name: &NameFit) {
@@ -221,5 +219,5 @@ fn paint_badge(card: &Card, painter: &Painter, row: Rect, x: f32) {
         pos2(x, row.top() + snap::centre(row.height(), BADGE, card.ppp)),
         vec2(BADGE, BADGE),
     );
-    icon::paint(painter, BADGE_SVG, card.follow(r), color, 1.0);
+    icon::paint(painter, crate::icons::BADGE, card.follow(r), color, 1.0);
 }

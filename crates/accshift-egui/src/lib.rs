@@ -1,6 +1,7 @@
 //! The accshift UI in egui. See `README.md` next to this crate.
 
 pub mod app;
+#[cfg(any(test, feature = "harness"))]
 pub mod avatars;
 pub mod backdrop;
 pub mod bench;

@@ -23,7 +23,7 @@ pub(super) fn icon_button(
     layout: Rect,
     id: Id,
     label: &str,
-    svg: &'static [u8],
+    svg: crate::icons::Icon,
     size: f32,
     armed: Option<Rgba>,
     v: &Vars,

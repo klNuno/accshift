@@ -14,7 +14,7 @@ startup-bench = []
 # (src/harness/) that drives the app on the mock backend, and
 # `ACCSHIFT_EGUI_MARKS`. The crate's own tests get the runner through
 # `cfg(test)`, without the flag.
-harness = ["accshift-app/mock"]
+harness = ["accshift-app/mock", "dep:resvg"]
 # The renderer: egui meshes rasterized on the CPU and blitted with softbuffer
 # (GDI on Windows), no GPU driver loaded.
 software = ["dep:egui-winit", "dep:softbuffer", "dep:egui_software_backend", "dep:winit"]
@@ -40,9 +40,11 @@ egui_software_backend = { path = "vendor/egui_software_backend", optional = true
 # system, and the 1.2 MB of egui's defaults cost startup time (a bigger exe
 # reaches `main` later, see build.rs). Other OSes keep them as the only fonts.
 egui = { version = "0.37", default-features = false }
-egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
-# The same resvg egui_extras rasterizes with, for its options type.
-resvg = { version = "0.45", default-features = false }
+# Rasterizer for pre-parsed static icons and the dashed drop border; PNG I/O
+# is left out (`png-format` would link a second copy of `png`).
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+# Mock SVG avatars only (behind `harness` and in tests); never linked in shipped builds.
+resvg = { version = "0.45", optional = true, default-features = false }
 raw-window-handle = "0.6"
 # Face metrics (ascent, descent, line gap, weights) for the CSS line box: the
 # same skrifa (and read-fonts) version epaint and harfrust link.
@@ -145,13 +147,16 @@ windows = { version = "0.62", default-features = false, features = [
 ] }
 
 # build.rs: the Windows resources tauri-build gives `accshift-gui.exe`, built
-# by the same crate from the same tauri.conf.json.
+# by the same crate from the same tauri.conf.json, and compile-time SVG icon
+# parsing into static tiny-skia replay tables.
 [build-dependencies]
 serde_json = "1"
 tauri-winres = "0.3"
+usvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]
 accshift-app = { path = "../accshift-app", features = ["mock"] }
+resvg = { version = "0.45", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The reference JPEG codec for persona_wizard, avatars and wallpaper tests.

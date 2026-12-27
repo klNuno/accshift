@@ -1,16 +1,33 @@
-//! SVG rasterization for avatars: an SVG avatar is drawn at the device size
-//! it is shown at.
+//! SVG rasterization for mock avatars (harness and tests only).
+//!
+//! Shipped builds never decode SVG avatars: real accounts come from Steam
+//! (JPEG) and Roblox (PNG), and persona covers are bitmap data URLs.
 
-use egui::ColorImage;
+use egui::{ColorImage, Vec2};
+use resvg::{
+    tiny_skia::Pixmap,
+    usvg::{Transform, Tree},
+};
 
 pub fn raster(svg: &[u8], px: u32) -> Result<ColorImage, String> {
-    egui_extras::image::load_svg_bytes_with_size(
-        svg,
-        egui::SizeHint::Size {
-            width: px,
-            height: px,
-            maintain_aspect_ratio: true,
-        },
-        &resvg::usvg::Options::default(),
+    let rtree =
+        Tree::from_data(svg, &resvg::usvg::Options::default()).map_err(|err| err.to_string())?;
+    let source_size = Vec2::new(rtree.size().width(), rtree.size().height());
+    let mut size = source_size * (px as f32 / source_size.x);
+    if size.y > px as f32 {
+        size *= px as f32 / size.y;
+    }
+    let scaled_size = size.round();
+    let (w, h) = (scaled_size.x as u32, scaled_size.y as u32);
+    let mut pixmap =
+        Pixmap::new(w, h).ok_or_else(|| format!("Failed to create SVG Pixmap of size {w}x{h}"))?;
+    resvg::render(
+        &rtree,
+        Transform::from_scale(w as f32 / source_size.x, h as f32 / source_size.y),
+        &mut pixmap.as_mut(),
+    );
+    Ok(
+        ColorImage::from_rgba_premultiplied([w as _, h as _], pixmap.data())
+            .with_source_size(source_size),
     )
 }

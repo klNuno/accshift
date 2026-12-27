@@ -9,27 +9,18 @@
 use egui::{Painter, Rect, Vec2};
 
 use super::icon;
+use crate::icons::{self, Icon};
 use crate::theme::Rgba;
 
 /// `PERSONAS_ACCENT`.
 pub const PERSONAS_ACCENT: u32 = 0xa855f7;
 
-/// A fill-style 24x24 path; `currentColor` is spelled white so a tint gives
-/// the final colour.
-macro_rules! fill_path {
-    ($d:literal) => {
-        concat!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"white\"><path d=\"",
-            $d,
-            "\"/></svg>"
-        )
-        .as_bytes()
-    };
-}
-
+/// Resolves a platform mark path parsed at build time by `build_icons.rs`.
+/// Keeping the literal in `mark!("...")` lets `integrations/streamdeck/scripts/sync-icons.mjs`
+/// read this file unchanged while the const evaluation drops the SVG string from the binary.
 macro_rules! mark {
     ($d:literal) => {
-        Logo::Mark(fill_path!($d))
+        Logo::Mark(icons::platform_mark(const { icons::fnv1a($d.as_bytes()) }))
     };
 }
 
@@ -42,8 +33,8 @@ macro_rules! picture {
 /// A logo as its owner publishes it.
 #[derive(Clone, Copy)]
 pub enum Logo {
-    /// A one-colour SVG, drawn in the colour the caller gives.
-    Mark(&'static [u8]),
+    /// A one-colour vector mark, drawn in the colour the caller gives.
+    Mark(Icon),
     /// A square PNG in its own colours.
     Picture(&'static [u8]),
 }
@@ -54,14 +45,14 @@ impl Logo {
     /// from 0 to 1.
     pub fn paint(self, painter: &Painter, rect: Rect, color: Rgba, lit: f32, shift: Vec2) {
         match self {
-            Logo::Mark(svg) => icon::paint_shifted(painter, svg, rect, color, 1.0, shift),
+            Logo::Mark(mark) => icon::paint_shifted(painter, mark, rect, color, 1.0, shift),
             Logo::Picture(png) => icon::paint_picture(painter, png, rect, lit, shift),
         }
     }
 }
 
 /// `PERSONAS_ICON_PATH`.
-pub const PERSONAS: &[u8] = fill_path!("M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z");
+pub const PERSONAS: Icon = icons::PERSONAS;
 
 /// The logos, by platform id.
 pub const PLATFORMS: [(&str, Logo); 18] = [
