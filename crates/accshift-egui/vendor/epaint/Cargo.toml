@@ -19,6 +19,8 @@
 #   max_width, so a box sized to its own text never wraps (Blink's LayoutUnit
 #   fit).
 # Plus FontsView::atlas_image, the atlas without the copy of image().
+# Plus FontsView::galley_generation and mark_used, for the galleys ui::text
+# keeps between passes.
 # The bench and dev-dependencies are dropped so they stay out of the lockfile.
 
 [package]

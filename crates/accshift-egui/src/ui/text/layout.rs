@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use egui::epaint::text::{Glyph, PlacedRow, Row, TextOptions};
+use egui::epaint::text::{Glyph, PlacedRow, Row};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
     pos2, vec2, Align, Color32, Context, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect,
@@ -231,7 +231,7 @@ struct LayoutEntry {
     /// scrolling hits the cache), or raw `rect.top().to_bits()` otherwise.
     top_key: u32,
     layout: TextLayout,
-    last_frame: u64,
+    last_pass: u64,
 }
 
 struct MeasureEntry {
@@ -240,18 +240,16 @@ struct MeasureEntry {
     sig: MeasureSig,
     ppp_bits: u32,
     width: f32,
-    last_frame: u64,
-}
-
-struct FontSnapshot {
-    defs_hash: u64,
-    options: TextOptions,
-    atlas_height: usize,
+    last_pass: u64,
 }
 
 struct TextCache {
-    checked_frame: u64,
-    snapshot: Option<FontSnapshot>,
+    /// The last pass that asked for a text.
+    pass: u64,
+    /// The pass that last dropped the unused entries.
+    trimmed: u64,
+    /// The fonts and the atlas the entries were laid out with.
+    generation: u64,
     layouts: FastMap<LayoutEntry>,
     measures: FastMap<MeasureEntry>,
 }
@@ -259,8 +257,9 @@ struct TextCache {
 impl Default for TextCache {
     fn default() -> Self {
         Self {
-            checked_frame: u64::MAX,
-            snapshot: None,
+            pass: u64::MAX,
+            trimmed: 0,
+            generation: 0,
             layouts: FastMap::default(),
             measures: FastMap::default(),
         }
@@ -270,6 +269,10 @@ impl Default for TextCache {
 type SharedTextCache = Arc<Mutex<TextCache>>;
 
 const MAX_CACHE_ENTRIES: usize = 2048;
+/// Passes an entry stays after its last use.
+const UNUSED_PASSES: u64 = 120;
+/// Longer texts (pasted ones, edited at every key) are laid out as they come.
+const MAX_CACHED_TEXT: usize = 1024;
 
 fn cache_id() -> Id {
     Id::unique("accshift.ui.text.layout_cache")
@@ -307,72 +310,61 @@ fn shared_cache(ctx: &Context) -> SharedTextCache {
     })
 }
 
-fn font_snapshot(ctx: &Context) -> FontSnapshot {
-    ctx.fonts(|f| {
-        let defs = f.definitions();
-        let mut h = FastHash::new();
-        defs.font_data.len().hash(&mut h);
-        for (name, data) in &defs.font_data {
-            name.hash(&mut h);
-            Arc::as_ptr(data).hash(&mut h);
-        }
-        defs.families.len().hash(&mut h);
-        for (fam, list) in &defs.families {
-            fam.hash(&mut h);
-            list.hash(&mut h);
-        }
-        FontSnapshot {
-            defs_hash: h.finish(),
-            options: *f.options(),
-            atlas_height: f.font_image_size()[1],
-        }
-    })
-}
-
 impl TextCache {
-    fn sync_frame(&mut self, ctx: &Context, frame: u64) -> bool {
-        if self.checked_frame == frame {
-            return false;
-        }
-        let snap = font_snapshot(ctx);
-        let invalidated = match &self.snapshot {
-            None => true,
-            Some(prev) => {
-                prev.defs_hash != snap.defs_hash
-                    || prev.options != snap.options
-                    || snap.atlas_height < prev.atlas_height
-            }
-        };
-        if invalidated {
+    /// Drops the entries that no longer match the fonts. Asked before every
+    /// read and write: a face loaded by the first text of a pass applies
+    /// within that pass.
+    fn sync_fonts(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.generation = generation;
             self.layouts.clear();
             self.measures.clear();
-        } else {
-            if self.layouts.len() > MAX_CACHE_ENTRIES {
-                self.layouts
-                    .retain(|_, e| e.last_frame.saturating_add(120) >= frame);
-                if self.layouts.len() > MAX_CACHE_ENTRIES {
-                    self.layouts.clear();
-                }
-            }
-            if self.measures.len() > MAX_CACHE_ENTRIES {
-                self.measures
-                    .retain(|_, e| e.last_frame.saturating_add(120) >= frame);
-                if self.measures.len() > MAX_CACHE_ENTRIES {
-                    self.measures.clear();
-                }
-            }
         }
-        self.snapshot = Some(snap);
-        self.checked_frame = frame;
-        true
     }
 
-    fn note_atlas_growth(&mut self, ctx: &Context) {
-        if let Some(snap) = &mut self.snapshot {
-            let h = ctx.fonts(|f| f.font_image_size()[1]);
-            snap.atlas_height = snap.atlas_height.max(h);
+    /// Whether `pass` is a new one. The entries unused for
+    /// [`UNUSED_PASSES`] go every as many passes.
+    fn begin_pass(&mut self, pass: u64) -> bool {
+        if self.pass == pass {
+            return false;
         }
+        self.pass = pass;
+        let due = pass.saturating_sub(self.trimmed) >= UNUSED_PASSES;
+        if due || self.layouts.len().max(self.measures.len()) > MAX_CACHE_ENTRIES {
+            self.trimmed = pass;
+            trim(&mut self.layouts, pass, |e| e.last_pass);
+            trim(&mut self.measures, pass, |e| e.last_pass);
+        }
+        true
     }
+}
+
+fn trim<T>(entries: &mut FastMap<T>, pass: u64, last_pass: impl Fn(&T) -> u64) {
+    entries.retain(|_, e| last_pass(e).saturating_add(UNUSED_PASSES) >= pass);
+    if entries.len() > MAX_CACHE_ENTRIES {
+        entries.clear();
+    }
+}
+
+fn generation(ctx: &Context) -> u64 {
+    ctx.fonts(|f| f.galley_generation())
+}
+
+/// What a cached text owes to the pass it is drawn in: the fonts stay until
+/// its end, and the missing characters are still looked for. False when
+/// another thread changed the fonts since `generation`: the text is stale.
+fn reuse(ctx: &Context, generation: u64, new_pass: bool) -> bool {
+    let same = ctx.fonts_mut(|f| {
+        let same = f.galley_generation() == generation;
+        if same {
+            f.mark_used();
+        }
+        same
+    });
+    if same && new_pass {
+        find_missing(ctx);
+    }
+    same
 }
 
 fn exact_y_scale(ppp: f32) -> bool {
@@ -516,10 +508,12 @@ fn layout_at_cached(
         left_bits,
         top_key,
     );
-    let frame = ctx.cumulative_frame_nr();
-    let (hit, new_frame) = {
+    let pass = ctx.cumulative_pass_nr();
+    let fonts = generation(ctx);
+    let (hit, new_pass) = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let new_frame = guard.sync_frame(ctx, frame);
+        guard.sync_fonts(fonts);
+        let new_pass = guard.begin_pass(pass);
         let hit = guard.layouts.get_mut(&hash).and_then(|entry| {
             if entry.sig == sig
                 && entry.ppp_bits == ppp_bits
@@ -529,7 +523,7 @@ fn layout_at_cached(
                 && entry.text == text
                 && family_eq(&entry.family, &style.family)
             {
-                entry.last_frame = frame;
+                entry.last_pass = pass;
                 let mut laid = entry.layout.clone();
                 if rel_y {
                     laid.pos.y = top_floor / ppp;
@@ -539,17 +533,18 @@ fn layout_at_cached(
                 None
             }
         });
-        (hit, new_frame)
+        (hit, new_pass)
     };
-    if let Some(laid) = hit {
-        if new_frame {
-            find_missing(ctx);
-        }
+    if let Some(laid) = hit.filter(|_| reuse(ctx, fonts, new_pass)) {
         return Some(laid);
     }
     let laid = layout_at(ctx, text, style, rect, None, ppp)?;
+    if text.len() > MAX_CACHED_TEXT {
+        return Some(laid);
+    }
+    let fonts = generation(ctx);
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    guard.note_atlas_growth(ctx);
+    guard.sync_fonts(fonts);
     guard.layouts.insert(
         hash,
         LayoutEntry {
@@ -561,7 +556,7 @@ fn layout_at_cached(
             left_bits,
             top_key,
             layout: laid.clone(),
-            last_frame: frame,
+            last_pass: pass,
         },
     );
     Some(laid)
@@ -818,33 +813,36 @@ pub fn measure(ctx: &Context, text: &str, style: &TextStyle) -> Option<f32> {
     let sig = MeasureSig::of(style);
     let ppp_bits = f32_bits(ppp);
     let hash = measure_key_hash(text, &style.family, &sig, ppp_bits);
-    let frame = ctx.cumulative_frame_nr();
-    let (hit, new_frame) = {
+    let pass = ctx.cumulative_pass_nr();
+    let fonts = generation(ctx);
+    let (hit, new_pass) = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let new_frame = guard.sync_frame(ctx, frame);
+        guard.sync_fonts(fonts);
+        let new_pass = guard.begin_pass(pass);
         let hit = guard.measures.get_mut(&hash).and_then(|entry| {
             if entry.sig == sig
                 && entry.ppp_bits == ppp_bits
                 && entry.text == text
                 && family_eq(&entry.family, &style.family)
             {
-                entry.last_frame = frame;
+                entry.last_pass = pass;
                 Some(entry.width)
             } else {
                 None
             }
         });
-        (hit, new_frame)
+        (hit, new_pass)
     };
-    if let Some(width) = hit {
-        if new_frame {
-            find_missing(ctx);
-        }
+    if let Some(width) = hit.filter(|_| reuse(ctx, fonts, new_pass)) {
         return Some(width);
     }
     let width = measure_uncached(ctx, text, style, ppp)?;
+    if text.len() > MAX_CACHED_TEXT {
+        return Some(width);
+    }
+    let fonts = generation(ctx);
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    guard.note_atlas_growth(ctx);
+    guard.sync_fonts(fonts);
     guard.measures.insert(
         hash,
         MeasureEntry {
@@ -853,7 +851,7 @@ pub fn measure(ctx: &Context, text: &str, style: &TextStyle) -> Option<f32> {
             sig,
             ppp_bits,
             width,
-            last_frame: frame,
+            last_pass: pass,
         },
     );
     Some(width)

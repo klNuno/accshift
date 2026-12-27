@@ -726,3 +726,56 @@ fn layout_cache_invalidates_on_font_and_style_changes() {
         "font definition change must invalidate cached galleys"
     );
 }
+
+#[test]
+fn a_cached_text_holds_the_fonts_until_the_end_of_its_pass() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400).color(Color32::WHITE);
+    let new_family = egui::FontFamily::Name("cache-test-sentinel".into());
+    let bound = |ctx: &Context| ctx.fonts(|f| f.definitions().families.contains_key(&new_family));
+    let mut defs = frames(&ctx, 2, |ctx| {
+        layout(ctx, "AccShift", &style, at(0.0)).expect("laid out");
+        ctx.fonts(|f| f.definitions().clone())
+    });
+    defs.families.insert(new_family.clone(), vec![]);
+    let (before, during) = frames(&ctx, 1, |ctx| {
+        layout(ctx, "AccShift", &style, at(0.0)).expect("cached");
+        let before = ctx.fonts(|f| f.galley_generation());
+        ctx.set_fonts(defs.clone());
+        assert!(!bound(ctx), "the text drawn above would lose its glyphs");
+        (before, ctx.fonts(|f| f.galley_generation()))
+    });
+    assert_eq!(before, during);
+    assert!(
+        frames(&ctx, 1, bound),
+        "the new fonts apply in the next pass"
+    );
+}
+
+#[test]
+fn a_full_atlas_drops_the_cached_texts() {
+    let ctx = Context::default();
+    install(&ctx, false);
+    let style = TextStyle::new(13.0, 400).color(Color32::WHITE);
+    let laid = |ctx: &Context| layout(ctx, "AccShift", &style, at(0.0)).expect("laid out");
+    let first = frames(&ctx, 2, laid);
+    // Text laid out by egui itself fills the atlas, unseen by the cache.
+    frames(&ctx, 1, |ctx| {
+        laid(ctx);
+        ctx.fonts_mut(|f| {
+            let mut size = 100.0;
+            while f.font_atlas_fill_ratio() <= 0.8 {
+                let font = egui::FontId::proportional(size);
+                f.layout_no_wrap("ABCDEFGHKMNOPQRSUVWXYZ".into(), font, Color32::WHITE);
+                size += 1.0;
+                assert!(size < 1000.0, "the atlas never fills");
+            }
+        });
+    });
+    let after = frames(&ctx, 1, laid);
+    assert!(
+        !std::sync::Arc::ptr_eq(&first.galley, &after.galley),
+        "a cleared atlas must drop the cached galleys"
+    );
+}
