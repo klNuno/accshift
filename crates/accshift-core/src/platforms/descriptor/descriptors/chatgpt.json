@@ -1,0 +1,160 @@
+{
+  "id": "chatgpt",
+  "schemaVersion": 1,
+  "name": "ChatGPT",
+  "shortName": "ChatGPT",
+  "os": {
+    "windows": {
+      "roots": {
+        "files": [
+          "${USERPROFILE}/.codex"
+        ]
+      },
+      "detect": {
+        "executableResolves": true
+      },
+      "executable": {
+        "fileName": "ChatGPT.exe",
+        "candidates": [
+          {
+            "kind": "package",
+            "family": "OpenAI.Codex_2p2nqsd0c76g0",
+            "applicationId": "App",
+            "binary": "app/ChatGPT.exe"
+          }
+        ]
+      },
+      "identity": {
+        "source": {
+          "kind": "jsonFile",
+          "path": "${USERPROFILE}/.codex/auth.json",
+          "key": "tokens.account_id"
+        },
+        "format": {
+          "charset": "uuid",
+          "maxLength": 36,
+          "minLength": 36,
+          "lowercase": true
+        },
+        "name": [
+          {
+            "kind": "jsonFile",
+            "path": "${USERPROFILE}/.codex/auth.json",
+            "key": "tokens.id_token",
+            "claim": "email"
+          }
+        ],
+        "current": "identity"
+      },
+      "state": {
+        "files": [
+          {
+            "live": "${USERPROFILE}/.codex/auth.json",
+            "snapshot": "auth.json",
+            "snapshotMarker": true,
+            "clearOnSetup": true
+          }
+        ],
+        "captureWhen": [
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "tokens.refresh_token"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "tokens.access_token"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "OPENAI_API_KEY"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "personal_access_token"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "agent_identity"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "session"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "other_sessions"
+              }
+            ]
+          }
+        ]
+      },
+      "close": {
+        "processes": [
+          "ChatGPT.exe"
+        ],
+        "insideInstallDir": [
+          "ChatGPT.exe"
+        ],
+        "timeoutMs": 8000,
+        "settleMs": 1500,
+        "beforeCapture": true
+      },
+      "launch": {},
+      "setup": {
+        "trigger": [
+          {
+            "kind": "newIdentity"
+          },
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "tokens.refresh_token"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "tokens.access_token"
+              }
+            ]
+          }
+        ],
+        "confirm": [
+          {
+            "kind": "identityPresent"
+          },
+          {
+            "kind": "anyOf",
+            "conditions": [
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "tokens.refresh_token"
+              },
+              {
+                "kind": "jsonValue",
+                "path": "${USERPROFILE}/.codex/auth.json",
+                "key": "tokens.access_token"
+              }
+            ]
+          }
+        ],
+        "displayNameFromId": true,
+        "adoptSignedIn": true,
+        "missingSnapshotHint": "Sign in to this account once first."
+      }
+    }
+  }
+}
