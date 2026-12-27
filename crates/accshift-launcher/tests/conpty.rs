@@ -373,6 +373,10 @@ mod win {
     /// The hidden PIN question of a real `switch`: a wrong PIN is read and
     /// refused, Ctrl+C ends the command and the launcher with it.
     fn test_pin_prompt_answers_and_ctrl_c() {
+        // A release build ignores the test folder and would read the real one.
+        if !cfg!(debug_assertions) {
+            return;
+        }
         let (dir, launcher) = setup_pair("pin");
         let config = dir.0.join("config");
         let root = Some(config.clone());
