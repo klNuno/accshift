@@ -587,7 +587,7 @@ mod tests {
     }
 
     /// Minimal 8x8 Adobe CMYK JPEG (4 components + APP14 transform=0).
-    fn make_cmyk_jpeg() -> Vec<u8> {
+    fn make_cmyk_jpeg(red: bool) -> Vec<u8> {
         let mut v = Vec::new();
         // SOI
         v.extend_from_slice(&[0xff, 0xd8]);
@@ -596,9 +596,10 @@ mod tests {
             0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, 0x00,
         ]);
-        // DQT (table 0, all 1s)
+        // DQT (table 0): DC step 100 for red (+/-8 -> +/-100 around 128), 1 for mid-grey.
         v.extend_from_slice(&[0xff, 0xdb, 0x00, 0x43, 0x00]);
-        v.extend_from_slice(&[1u8; 64]);
+        v.push(if red { 100 } else { 1 });
+        v.extend_from_slice(&[1u8; 63]);
         // SOF0 (baseline, 8-bit, 8x8, 4 components C, M, Y, K)
         v.extend_from_slice(&[
             0xff, 0xc0, 0x00, 0x14, 0x08, 0x00, 0x08, 0x00, 0x08, 0x04, //
@@ -607,22 +608,29 @@ mod tests {
             3, 0x11, 0, // Y
             4, 0x11, 0, // K
         ]);
-        // DHT DC table 0: `0` -> 0
+        // DHT DC table 0: `0` -> category 4 (red) or category 0 (mid-grey)
+        let dc_cat = if red { 0x04 } else { 0x00 };
         v.extend_from_slice(&[
-            0xff, 0xc4, 0x00, 0x14, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+            0xff, 0xc4, 0x00, 0x14, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, dc_cat,
         ]);
         // DHT AC table 0: `0` -> EOB
         v.extend_from_slice(&[
             0xff, 0xc4, 0x00, 0x14, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
         ]);
         // SOS: 4 components, all using DC 0 / AC 0.
-        // 4 blocks * (1 bit DC=0 + 1 bit AC=EOB) = 8 zero bits -> 0x00.
         v.extend_from_slice(&[
             0xff, 0xda, 0x00, 0x0e, 0x04, //
             1, 0x00, 2, 0x00, 3, 0x00, 4, 0x00, //
             0x00, 0x3f, 0x00,
         ]);
-        v.push(0x00);
+        if red {
+            // 4 blocks of (huff `0`, 4-bit diff, EOB `0`) for C=+8 (228), M=-8 (28),
+            // Y=-8 (28), K=+8 (228): `010000 001110 001110 010000` -> red in Adobe CMYK.
+            v.extend_from_slice(&[0x40, 0xe3, 0x90]);
+        } else {
+            // 4 blocks * (1 bit DC=0 + 1 bit AC=EOB) = 8 zero bits -> mid-grey (128).
+            v.push(0x00);
+        }
         // EOI
         v.extend_from_slice(&[0xff, 0xd9]);
         v
@@ -630,16 +638,44 @@ mod tests {
 
     #[test]
     fn cmyk_jpeg_decodes_cleanly() {
-        let jpeg = make_cmyk_jpeg();
-        let expected = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+        // Mid-grey Adobe CMYK (128, 128, 128, 128): WIC uses its built-in
+        // CMYK-to-sRGB transform whereas `zune-jpeg` uses naive `C * K / 255`,
+        // so both decode cleanly to a uniform dark neutral grey with alpha 255.
+        let grey = make_cmyk_jpeg(false);
+        let expected_grey = image::load_from_memory_with_format(&grey, image::ImageFormat::Jpeg)
             .unwrap()
             .into_rgba8();
-        let got = decode_jpeg(&jpeg).unwrap();
-        assert_eq!((got.width, got.height), expected.dimensions());
-        // Mid-gray CMYK (128, 128, 128, 128): both WIC and image produce a
-        // uniform grey image with full alpha.
-        let max_diff = max_channel_diff(&got.rgba, expected.as_raw());
-        assert!(max_diff <= 4, "CMYK JPEG max diff {max_diff} > 4");
+        let got_grey = decode_jpeg(&grey).unwrap();
+        assert_eq!(
+            (got_grey.width, got_grey.height),
+            expected_grey.dimensions()
+        );
+        for px in got_grey.rgba.as_chunks::<4>().0 {
+            assert_eq!(px[3], 255);
+            assert!(
+                px[0].abs_diff(px[1]) <= 4 && px[1].abs_diff(px[2]) <= 4,
+                "expected neutral grey, got {px:?}"
+            );
+        }
+        let max_diff = max_channel_diff(&got_grey.rgba, expected_grey.as_raw());
+        assert!(max_diff <= 32, "CMYK grey max diff {max_diff} > 32");
+
+        // Red Adobe CMYK (228, 28, 28, 228): verifies Adobe CMYK polarity is
+        // not inverted (red stays red, not cyan).
+        let red = make_cmyk_jpeg(true);
+        let expected_red = image::load_from_memory_with_format(&red, image::ImageFormat::Jpeg)
+            .unwrap()
+            .into_rgba8();
+        let got_red = decode_jpeg(&red).unwrap();
+        assert_eq!((got_red.width, got_red.height), expected_red.dimensions());
+        let [er, eg, eb, ea] = expected_red.get_pixel(0, 0).0;
+        assert!(er > 150 && eg < 60 && eb < 60 && ea == 255);
+        for px in got_red.rgba.as_chunks::<4>().0 {
+            assert!(
+                px[0] > 150 && px[1] < 80 && px[2] < 80 && px[3] == 255,
+                "expected red from Adobe CMYK, got {px:?}"
+            );
+        }
     }
 
     /// Inserts an APP1 EXIF Orientation = 6 (Rotate 90 CW) segment right after SOI.
