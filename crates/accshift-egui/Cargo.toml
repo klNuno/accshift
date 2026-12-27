@@ -31,7 +31,6 @@ accshift-theme = { path = "../accshift-theme" }
 egui-winit = { version = "0.37", optional = true, default-features = false, features = [
   "accesskit",
   "clipboard",
-  "links",
 ] }
 softbuffer = { version = "0.4", optional = true, default-features = false }
 egui_software_backend = { path = "vendor/egui_software_backend", optional = true, features = [
@@ -46,8 +45,8 @@ egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 resvg = { version = "0.45", default-features = false }
 raw-window-handle = "0.6"
 # Face metrics (ascent, descent, line gap, weights) for the CSS line box: the
-# same skrifa epaint draws glyphs with.
-skrifa = "0.50"
+# same skrifa (and read-fonts) version epaint and harfrust link.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # System font files mapped instead of read: file-backed pages the OS shares
 # with its file cache, loaded as glyphs need them, outside private memory (a
 # CJK face is 12 to 35 MB).
