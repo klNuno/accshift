@@ -127,6 +127,10 @@ impl Runner {
         if overlay_draw.is_none() && overlay_captures {
             out.platform_output.ime = None;
         }
+        #[cfg(windows)]
+        crate::clipboard::take_copy_commands(&mut out.platform_output.commands, |text| {
+            let _ = crate::clipboard::write_text(text);
+        });
         live.state.handle_platform_output_with_event_loop(
             &live.window,
             event_loop,
@@ -400,10 +404,16 @@ impl Runner {
                 egui_winit::ActionRequested::PaintWhileHidden => continue,
                 egui_winit::ActionRequested::Cut => egui::Event::Cut,
                 egui_winit::ActionRequested::Copy => egui::Event::Copy,
-                egui_winit::ActionRequested::Paste => match live.state.clipboard_text() {
-                    Some(text) => egui::Event::Paste(text),
-                    None => continue,
-                },
+                egui_winit::ActionRequested::Paste => {
+                    #[cfg(windows)]
+                    let text = crate::clipboard::read_text().map(|s| s.replace("\r\n", "\n"));
+                    #[cfg(not(windows))]
+                    let text = live.state.clipboard_text();
+                    match text {
+                        Some(text) => egui::Event::Paste(text),
+                        None => continue,
+                    }
+                }
             };
             live.state.egui_input_mut().events.push(event);
             ctx.request_repaint();

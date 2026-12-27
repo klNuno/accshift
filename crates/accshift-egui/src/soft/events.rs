@@ -68,6 +68,11 @@ impl ApplicationHandler<UserEvent> for Runner {
             window.theme(),
             None,
         );
+        // Windows builds drop arboard from egui-winit, so our Win32 clipboard
+        // module translates Copy/Cut/Paste shortcuts instead of egui-winit's
+        // internal fallback buffer.
+        #[cfg(windows)]
+        state.set_clipboard_shortcuts(false);
         bench::mark("surface_input");
         // AccessKit wants its adapter before the window is first shown.
         state.init_accesskit(event_loop, &window, self.proxy.clone());
@@ -286,7 +291,15 @@ impl ApplicationHandler<UserEvent> for Runner {
                 return;
             }
         }
+        #[cfg(windows)]
+        let events_before = live.state.egui_input_mut().events.len();
         let response = live.state.on_window_event(&live.window, &event);
+        #[cfg(windows)]
+        crate::clipboard::translate_shortcuts(
+            &mut live.state.egui_input_mut().events,
+            events_before,
+            crate::clipboard::read_text,
+        );
         let menu_key = context_menu_key(live, &event);
         if response.repaint || menu_key {
             self.repaint_at(Instant::now());
