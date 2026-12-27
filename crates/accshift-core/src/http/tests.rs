@@ -950,10 +950,13 @@ fn https_proxy_connect_403_and_307_are_rejected_without_following_redirect() {
         .unwrap_err();
     assert_eq!(err_307.kind(), ErrorKind::Send);
     #[cfg(windows)]
-    assert!(
-        err_307.to_string().contains("proxy refused the connection"),
-        "unexpected error: {err_307}"
-    );
+    {
+        let msg = err_307.to_string();
+        assert!(
+            msg.contains("proxy refused the connection") || msg.contains("winhttp 12152"),
+            "unexpected error: {err_307}"
+        );
+    }
     p307_server.join().unwrap();
     assert_eq!(
         sink_listener.accept().unwrap_err().kind(),

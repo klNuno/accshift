@@ -1,8 +1,11 @@
 //! Windows HTTP backend built directly on WinHTTP via `windows-sys`.
 //!
-//! Runs in synchronous mode with one session handle per [`super::Client`].
-//! Every WinHTTP handle is wrapped in an RAII [`WinHttpHandle`] so early
-//! returns and panics cannot leak handles.
+//! Uses `WINHTTP_FLAG_ASYNC` with one session handle per [`super::Client`] and
+//! a request-scoped `Condvar` waiter so wall-clock total timeouts strictly
+//! bound every phase (DNS, connect, TLS, trickling headers, and body reads).
+//! Dropping [`AsyncRequest`] cancels any in-flight I/O via `WinHttpCloseHandle`
+//! and waits for `WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING` before returning,
+//! guaranteeing WinHTTP never touches caller buffers after cancellation.
 
 use super::proxy::{self, NamedProxy, ProxyResolution};
 use super::{
@@ -12,8 +15,8 @@ use base64::Engine as _;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use url::Url;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_TIMEOUT,
@@ -22,7 +25,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryAuthSchemes, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetCredentials,
-    WinHttpSetOption, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
+    WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
     ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_INVALID_SERVER_RESPONSE,
     ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_CERT_CN_INVALID,
     ERROR_WINHTTP_SECURE_CERT_DATE_INVALID, ERROR_WINHTTP_SECURE_CERT_REVOKED,
@@ -33,12 +36,16 @@ use windows_sys::Win32::Networking::WinHttp::{
     SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-    WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
-    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
-    WINHTTP_ENABLE_SSL_REVOCATION, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
+    WINHTTP_ASYNC_RESULT, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY,
+    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE,
+    WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+    WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
+    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_DISABLE_AUTHENTICATION,
+    WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_ENABLE_SSL_REVOCATION,
+    WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
     WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
     WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_FEATURE,
+    WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_FEATURE,
     WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
     WINHTTP_OPTION_REQUIRE_STREAM_END, WINHTTP_OPTION_SECURE_PROTOCOLS,
     WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER,
@@ -46,11 +53,18 @@ use windows_sys::Win32::Networking::WinHttp::{
 };
 use windows_sys::Win32::Security::Cryptography::{CertFreeCertificateContext, CERT_CONTEXT};
 
+const ASYNC_CALLBACK_FLAGS: u32 = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+    | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
+    | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
+    | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+
 struct WinHttpHandle(*mut c_void);
 
 // WinHTTP session handles are explicitly safe to share across threads for
-// concurrent `WinHttpConnect` calls; connect and request handles are owned by
-// one request/response at a time and may be moved between threads.
+// concurrent `WinHttpConnect` calls; connect handles are owned by one
+// request/response at a time and may be moved between threads.
 unsafe impl Send for WinHttpHandle {}
 unsafe impl Sync for WinHttpHandle {}
 
@@ -73,6 +87,305 @@ impl Drop for WinHttpHandle {
         // SAFETY: `self.0` is a valid non-null WinHTTP handle owned by this wrapper.
         unsafe {
             let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AsyncEvent {
+    SendComplete,
+    HeadersAvailable,
+    DataAvailable(u32),
+    ReadComplete(u32),
+    RequestError(u32),
+}
+
+struct AsyncInner {
+    event: Option<AsyncEvent>,
+    closed: bool,
+}
+
+struct AsyncState {
+    mu: Mutex<AsyncInner>,
+    cv: Condvar,
+}
+
+impl AsyncState {
+    fn new() -> Self {
+        Self {
+            mu: Mutex::new(AsyncInner {
+                event: None,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn clear_event(&self) {
+        let mut guard = self.mu.lock().unwrap_or_else(|p| p.into_inner());
+        guard.event = None;
+    }
+
+    fn push(&self, event: AsyncEvent) {
+        let mut guard = self.mu.lock().unwrap_or_else(|p| p.into_inner());
+        guard.event = Some(event);
+        self.cv.notify_one();
+    }
+
+    fn wait_event(&self, timeout: Option<Duration>) -> Result<AsyncEvent, Error> {
+        let mut guard = self.mu.lock().unwrap_or_else(|p| p.into_inner());
+        match timeout {
+            None => loop {
+                if let Some(ev) = guard.event.take() {
+                    return Ok(ev);
+                }
+                if guard.closed {
+                    return Err(Error::send("WinHTTP request closed unexpectedly"));
+                }
+                guard = self.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+            },
+            Some(limit) => {
+                let deadline = Instant::now() + limit;
+                loop {
+                    if let Some(ev) = guard.event.take() {
+                        return Ok(ev);
+                    }
+                    if guard.closed {
+                        return Err(Error::send("WinHTTP request closed unexpectedly"));
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(Error::timeout("request timed out"));
+                    }
+                    let (next, _) = self
+                        .cv
+                        .wait_timeout(guard, deadline - now)
+                        .unwrap_or_else(|p| p.into_inner());
+                    guard = next;
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn winhttp_status_callback(
+    _handle: *mut c_void,
+    context: usize,
+    status: u32,
+    status_info: *mut c_void,
+    status_info_len: u32,
+) {
+    if context == 0 {
+        return;
+    }
+    // SAFETY: `context` was produced by `Arc::into_raw` when the request
+    // handle was initialized and remains valid until `HANDLE_CLOSING`.
+    let state = unsafe { &*(context as *const AsyncState) };
+    match status {
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => state.push(AsyncEvent::SendComplete),
+        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => state.push(AsyncEvent::HeadersAvailable),
+        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE => {
+            let avail = if !status_info.is_null() && (status_info_len as usize) >= size_of::<u32>()
+            {
+                // SAFETY: WinHTTP passes a pointer to a `DWORD` byte count.
+                unsafe { *(status_info as *const u32) }
+            } else {
+                0
+            };
+            state.push(AsyncEvent::DataAvailable(avail));
+        }
+        WINHTTP_CALLBACK_STATUS_READ_COMPLETE => {
+            state.push(AsyncEvent::ReadComplete(status_info_len));
+        }
+        WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
+            let code = if !status_info.is_null()
+                && (status_info_len as usize) >= size_of::<WINHTTP_ASYNC_RESULT>()
+            {
+                // SAFETY: WinHTTP passes a pointer to `WINHTTP_ASYNC_RESULT`.
+                unsafe { (*(status_info as *const WINHTTP_ASYNC_RESULT)).dwError }
+            } else {
+                ERROR_WINHTTP_CONNECTION_ERROR
+            };
+            state.push(AsyncEvent::RequestError(code));
+        }
+        WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING => {
+            {
+                let mut guard = state.mu.lock().unwrap_or_else(|p| p.into_inner());
+                guard.closed = true;
+                state.cv.notify_all();
+            }
+            // SAFETY: Final callback for this handle; release WinHTTP's `Arc`.
+            unsafe {
+                drop(Arc::from_raw(context as *const AsyncState));
+            }
+        }
+        _ => {}
+    }
+}
+
+struct AsyncRequest {
+    raw: *mut c_void,
+    state: Arc<AsyncState>,
+    context: usize,
+}
+
+// Each `AsyncRequest` is owned exclusively by one request or `Response` body.
+unsafe impl Send for AsyncRequest {}
+
+impl AsyncRequest {
+    fn new(raw: *mut c_void) -> Result<Self, Error> {
+        if raw.is_null() {
+            return Err(map_winhttp_error(last_error(), false));
+        }
+        let state = Arc::new(AsyncState::new());
+        let context = Arc::into_raw(Arc::clone(&state)) as usize;
+
+        // SAFETY: `raw` is a live request handle and `context` is a `usize`.
+        let set_ctx = unsafe {
+            WinHttpSetOption(
+                raw,
+                WINHTTP_OPTION_CONTEXT_VALUE,
+                (&context as *const usize).cast(),
+                size_of::<usize>() as u32,
+            )
+        };
+        if set_ctx == 0 {
+            let err = last_error();
+            // SAFETY: Callback was never installed, so reclaim the raw `Arc`
+            // and close `raw` immediately.
+            unsafe {
+                drop(Arc::from_raw(context as *const AsyncState));
+                let _ = WinHttpCloseHandle(raw);
+            }
+            return Err(map_winhttp_error(err, false));
+        }
+
+        // SAFETY: `raw` is live and `winhttp_status_callback` matches WinHTTP's ABI.
+        let prev = unsafe {
+            WinHttpSetStatusCallback(raw, Some(winhttp_status_callback), ASYNC_CALLBACK_FLAGS, 0)
+        };
+        if prev.is_some_and(|f| f as usize == usize::MAX) {
+            let err = last_error();
+            let zero: usize = 0;
+            // SAFETY: Callback registration failed; clear context, reclaim
+            // `Arc`, and close `raw`.
+            unsafe {
+                let _ = WinHttpSetOption(
+                    raw,
+                    WINHTTP_OPTION_CONTEXT_VALUE,
+                    (&zero as *const usize).cast(),
+                    size_of::<usize>() as u32,
+                );
+                drop(Arc::from_raw(context as *const AsyncState));
+                let _ = WinHttpCloseHandle(raw);
+            }
+            return Err(map_winhttp_error(err, false));
+        }
+
+        Ok(Self {
+            raw,
+            state,
+            context,
+        })
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.raw
+    }
+
+    fn send_request(&self, body: &[u8], timeout: Option<Duration>) -> Result<(), Error> {
+        let body_len =
+            u32::try_from(body.len()).map_err(|_| Error::send("request body too large"))?;
+        let body_ptr = if body.is_empty() {
+            ptr::null()
+        } else {
+            body.as_ptr().cast()
+        };
+
+        self.state.clear_event();
+        // SAFETY: `self.raw` is live; `body_ptr` stays valid until either this
+        // operation completes or `AsyncRequest::drop` waits for `HANDLE_CLOSING`.
+        let ok = unsafe {
+            WinHttpSendRequest(
+                self.raw,
+                ptr::null(),
+                0,
+                body_ptr,
+                body_len,
+                body_len,
+                self.context,
+            )
+        };
+        if ok == 0 {
+            return Err(map_winhttp_error(last_error(), false));
+        }
+        match self.state.wait_event(timeout)? {
+            AsyncEvent::SendComplete => Ok(()),
+            AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, false)),
+            _ => Err(Error::send("unexpected WinHTTP send state")),
+        }
+    }
+
+    fn receive_response(&self, timeout: Option<Duration>) -> Result<(), Error> {
+        self.state.clear_event();
+        // SAFETY: `self.raw` is live and has completed `WinHttpSendRequest`.
+        let ok = unsafe { WinHttpReceiveResponse(self.raw, ptr::null_mut()) };
+        if ok == 0 {
+            return Err(map_winhttp_error(last_error(), false));
+        }
+        match self.state.wait_event(timeout)? {
+            AsyncEvent::HeadersAvailable => Ok(()),
+            AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, false)),
+            _ => Err(Error::send("unexpected WinHTTP response state")),
+        }
+    }
+
+    fn query_data_available(&self, timeout: Option<Duration>) -> Result<u32, Error> {
+        self.state.clear_event();
+        // SAFETY: In `WINHTTP_FLAG_ASYNC` mode, `lpdwNumberOfBytesAvailable`
+        // must be NULL; the count is delivered via `DATA_AVAILABLE`.
+        let ok = unsafe { WinHttpQueryDataAvailable(self.raw, ptr::null_mut()) };
+        if ok == 0 {
+            return Err(map_winhttp_error(last_error(), true));
+        }
+        match self.state.wait_event(timeout)? {
+            AsyncEvent::DataAvailable(avail) => Ok(avail),
+            AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, true)),
+            _ => Err(Error::body("unexpected WinHTTP data-available state")),
+        }
+    }
+
+    fn read_data(&self, buf: &mut [u8], timeout: Option<Duration>) -> Result<usize, Error> {
+        let to_read = buf.len().min(u32::MAX as usize) as u32;
+        self.state.clear_event();
+        // SAFETY: In `WINHTTP_FLAG_ASYNC` mode, `lpdwNumberOfBytesRead` must be
+        // NULL; caller drops `AsyncRequest` (waiting for `HANDLE_CLOSING`)
+        // before releasing `buf` if this call times out.
+        let ok =
+            unsafe { WinHttpReadData(self.raw, buf.as_mut_ptr().cast(), to_read, ptr::null_mut()) };
+        if ok == 0 {
+            return Err(map_winhttp_error(last_error(), true));
+        }
+        match self.state.wait_event(timeout)? {
+            AsyncEvent::ReadComplete(n) => Ok(n as usize),
+            AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, true)),
+            _ => Err(Error::body("unexpected WinHTTP read state")),
+        }
+    }
+}
+
+impl Drop for AsyncRequest {
+    fn drop(&mut self) {
+        // SAFETY: `self.raw` is a live WinHTTP request handle owned exclusively
+        // by `self`. Closing it cancels any in-flight async operation and
+        // triggers `WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING` once WinHTTP is
+        // completely done touching all buffers and `self.state`.
+        let ok = unsafe { WinHttpCloseHandle(self.raw) };
+        if ok != 0 {
+            let mut guard = self.state.mu.lock().unwrap_or_else(|p| p.into_inner());
+            while !guard.closed {
+                guard = self.state.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+            }
         }
     }
 }
@@ -115,7 +428,7 @@ impl BackendClient {
             }
         };
 
-        configure_tls_protocols(&session);
+        configure_tls_protocols(session.as_ptr());
 
         Ok(Self {
             session: Arc::new(session),
@@ -164,7 +477,7 @@ impl BackendClient {
         }
 
         // SAFETY: `connect` is live and wide strings are NUL-terminated.
-        let request = WinHttpHandle::new(unsafe {
+        let raw_request = unsafe {
             WinHttpOpenRequest(
                 connect.as_ptr(),
                 verb_wide.as_ptr(),
@@ -174,8 +487,8 @@ impl BackendClient {
                 ptr::null(),
                 flags,
             )
-        })
-        .ok_or_else(|| map_winhttp_error(last_error(), false))?;
+        };
+        let request = AsyncRequest::new(raw_request)?;
 
         // Disable automatic cookies and redirects so the shared facade enforces
         // cookie/redirect invariants uniformly. Keep WinHTTP authentication
@@ -187,10 +500,10 @@ impl BackendClient {
         if !https_proxy_auth {
             disabled |= WINHTTP_DISABLE_AUTHENTICATION;
         }
-        set_dword_option(&request, WINHTTP_OPTION_DISABLE_FEATURE, disabled)?;
+        set_dword_option(request.as_ptr(), WINHTTP_OPTION_DISABLE_FEATURE, disabled)?;
         if https_proxy_auth {
             set_dword_option(
-                &request,
+                request.as_ptr(),
                 WINHTTP_OPTION_AUTOLOGON_POLICY,
                 WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
             )?;
@@ -198,7 +511,7 @@ impl BackendClient {
 
         // Best-effort strict stream-end enforcement on modern Windows so
         // truncated chunked or HTTP/2 responses always fail.
-        let _ = set_dword_option(&request, WINHTTP_OPTION_REQUIRE_STREAM_END, 1);
+        let _ = set_dword_option(request.as_ptr(), WINHTTP_OPTION_REQUIRE_STREAM_END, 1);
 
         if is_https {
             // Explicitly set WINHTTP_NO_CLIENT_CERT_CONTEXT so servers that
@@ -225,16 +538,20 @@ impl BackendClient {
                         | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
                         | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                         | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-                    set_dword_option(&request, WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
+                    set_dword_option(request.as_ptr(), WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
                 }
-            } else if set_dword_option(&request, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, 1)
-                .is_ok()
+            } else if set_dword_option(
+                request.as_ptr(),
+                WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE,
+                1,
+            )
+            .is_ok()
             {
                 // Enable certificate revocation checking on non-loopback HTTPS
                 // hosts only when this Windows version supports ignoring
                 // offline revocation lookup failures.
                 set_dword_option(
-                    &request,
+                    request.as_ptr(),
                     WINHTTP_OPTION_ENABLE_FEATURE,
                     WINHTTP_ENABLE_SSL_REVOCATION,
                 )?;
@@ -242,63 +559,40 @@ impl BackendClient {
         }
 
         for (name, value) in headers.iter() {
-            add_header(&request, name, value)?;
+            add_header(request.as_ptr(), name, value)?;
         }
         if !is_https {
             if let Some((ref user, ref pass)) = proxy_auth {
                 if !headers.contains("proxy-authorization") {
                     let raw = format!("{user}:{pass}");
                     let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
-                    add_header(&request, "Proxy-Authorization", &format!("Basic {encoded}"))?;
+                    add_header(
+                        request.as_ptr(),
+                        "Proxy-Authorization",
+                        &format!("Basic {encoded}"),
+                    )?;
                 }
             }
         }
 
-        let body_len =
-            u32::try_from(body.len()).map_err(|_| Error::send("request body too large"))?;
-        let body_ptr = if body.is_empty() {
-            ptr::null()
-        } else {
-            body.as_ptr().cast()
-        };
-
         let mut proxy_auth_retried = false;
         let (status, resp_headers) = loop {
-            apply_request_timeouts(&request, timing)?;
+            apply_request_timeouts(request.as_ptr(), timing)?;
+            let send_timeout = operation_timeout(timing)?;
+            request.send_request(body, send_timeout)?;
 
-            // SAFETY: `request` is live and `body_ptr` is valid for `body_len` bytes.
-            let sent = unsafe {
-                WinHttpSendRequest(
-                    request.as_ptr(),
-                    ptr::null(),
-                    0,
-                    body_ptr,
-                    body_len,
-                    body_len,
-                    0,
-                )
-            };
-            if sent == 0 {
-                return Err(map_winhttp_error(last_error(), false));
-            }
+            apply_receive_timeout(request.as_ptr(), timing, false)?;
+            let recv_timeout = operation_timeout(timing)?;
+            request.receive_response(recv_timeout)?;
 
-            // Clamp receive timeout again to the remaining wall-clock budget
-            // before blocking for response headers.
-            apply_receive_timeout(&request, timing, false)?;
-
-            // SAFETY: `request` is live and has completed `WinHttpSendRequest`.
-            let received = unsafe { WinHttpReceiveResponse(request.as_ptr(), ptr::null_mut()) };
-            if received == 0 {
-                return Err(map_winhttp_error(last_error(), false));
-            }
-
-            let status = query_status_code(&request)?;
-            if is_https && !has_server_cert_context(&request) {
+            let status = query_status_code(request.as_ptr())?;
+            if is_https && !has_server_cert_context(request.as_ptr()) {
                 // No TLS session was established, so this response came from a
                 // proxy rejecting CONNECT rather than the origin server.
                 if status.as_u16() == 407 && !proxy_auth_retried {
                     if let Some((ref user, ref pass)) = proxy_auth {
-                        if set_proxy_basic_credentials_if_challenged(&request, user, pass)? {
+                        if set_proxy_basic_credentials_if_challenged(request.as_ptr(), user, pass)?
+                        {
                             proxy_auth_retried = true;
                             continue;
                         }
@@ -307,12 +601,12 @@ impl BackendClient {
                 return Err(Error::send("proxy refused the connection"));
             }
 
-            let resp_headers = query_response_headers(&request)?;
+            let resp_headers = query_response_headers(request.as_ptr())?;
             break (status, resp_headers);
         };
 
         let backend_body = BackendBody {
-            request,
+            request: Some(request),
             _connect: connect,
             _session: session,
             timing,
@@ -361,7 +655,7 @@ impl BackendClient {
                 let ua_ptr = ua_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
                 let session = open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NO_PROXY, ptr::null())
                     .map_err(|(_, e)| e)?;
-                configure_tls_protocols(&session);
+                configure_tls_protocols(session.as_ptr());
                 Ok(RequestSession {
                     handle: Arc::new(session),
                     proxy_auth: None,
@@ -374,7 +668,7 @@ impl BackendClient {
                 let session =
                     open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy_wide.as_ptr())
                         .map_err(|(_, e)| e)?;
-                configure_tls_protocols(&session);
+                configure_tls_protocols(session.as_ptr());
                 Ok(RequestSession {
                     handle: Arc::new(session),
                     proxy_auth: named.auth,
@@ -384,14 +678,22 @@ impl BackendClient {
     }
 }
 
-fn has_server_cert_context(request: &WinHttpHandle) -> bool {
+fn operation_timeout(timing: RequestTiming) -> Result<Option<Duration>, Error> {
+    if let Some(remaining) = timing.remaining_total()? {
+        Ok(Some(remaining))
+    } else {
+        Ok(timing.idle_timeout)
+    }
+}
+
+fn has_server_cert_context(request: *mut c_void) -> bool {
     let mut cert_ctx: *const CERT_CONTEXT = ptr::null();
     let mut len = size_of::<*const CERT_CONTEXT>() as u32;
     // SAFETY: `request` is live and `cert_ctx` receives a `PCCERT_CONTEXT`
     // owned by the caller when `WinHttpQueryOption` succeeds.
     let ok = unsafe {
         WinHttpQueryOption(
-            request.as_ptr(),
+            request,
             WINHTTP_OPTION_SERVER_CERT_CONTEXT,
             (&mut cert_ctx as *mut *const CERT_CONTEXT).cast(),
             &mut len,
@@ -409,7 +711,7 @@ fn has_server_cert_context(request: &WinHttpHandle) -> bool {
 }
 
 fn set_proxy_basic_credentials_if_challenged(
-    request: &WinHttpHandle,
+    request: *mut c_void,
     user: &str,
     pass: &str,
 ) -> Result<bool, Error> {
@@ -417,9 +719,8 @@ fn set_proxy_basic_credentials_if_challenged(
     let mut first: u32 = 0;
     let mut target: u32 = 0;
     // SAFETY: `request` is live and output pointers are valid `u32`s.
-    let queried = unsafe {
-        WinHttpQueryAuthSchemes(request.as_ptr(), &mut supported, &mut first, &mut target)
-    };
+    let queried =
+        unsafe { WinHttpQueryAuthSchemes(request, &mut supported, &mut first, &mut target) };
     if queried == 0
         || target != WINHTTP_AUTH_TARGET_PROXY
         || (supported & WINHTTP_AUTH_SCHEME_BASIC) == 0
@@ -432,7 +733,7 @@ fn set_proxy_basic_credentials_if_challenged(
     // SAFETY: `request` is live and wide strings are NUL-terminated.
     let ok = unsafe {
         WinHttpSetCredentials(
-            request.as_ptr(),
+            request,
             WINHTTP_AUTH_TARGET_PROXY,
             WINHTTP_AUTH_SCHEME_BASIC,
             user_wide.as_ptr(),
@@ -452,9 +753,9 @@ struct RequestSession {
 }
 
 pub(crate) struct BackendBody {
-    // Field declaration order defines drop order: request must be closed before
-    // connect, and connect before releasing our Arc on the session.
-    request: WinHttpHandle,
+    // Field declaration order defines drop order: request must be closed (and
+    // finish `HANDLE_CLOSING`) before connect, and connect before session.
+    request: Option<AsyncRequest>,
     _connect: WinHttpHandle,
     _session: Arc<WinHttpHandle>,
     timing: RequestTiming,
@@ -462,41 +763,40 @@ pub(crate) struct BackendBody {
 
 impl BackendBody {
     pub(crate) fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let Some(ref request) = self.request else {
+            return Ok(0);
+        };
+
         if self.timing.total_deadline.is_some() {
-            apply_receive_timeout(&self.request, self.timing, true)?;
+            apply_receive_timeout(request.as_ptr(), self.timing, true)?;
         }
 
-        // Query available bytes first so synchronous `WinHttpReadData` returns
-        // already-received bytes immediately instead of blocking to fill `buf`
-        // (and so total-deadline accounting runs on every incoming drip).
-        let mut available: u32 = 0;
-        // SAFETY: `self.request` is live and `available` is a valid `u32` out-param.
-        let queried = unsafe { WinHttpQueryDataAvailable(self.request.as_ptr(), &mut available) };
-        if queried == 0 {
-            return Err(map_winhttp_error(last_error(), true));
-        }
+        let query_timeout = operation_timeout(self.timing)?;
+        let available = match request.query_data_available(query_timeout) {
+            Ok(avail) => avail,
+            Err(err) => {
+                // Close and wait for `HANDLE_CLOSING` before returning.
+                self.request = None;
+                return Err(err);
+            }
+        };
         if available == 0 {
             return Ok(0);
         }
-        if self.timing.total_deadline.is_some() {
-            let _ = self.timing.remaining_total()?;
-        }
 
-        let to_read = (available as usize).min(buf.len()).min(u32::MAX as usize) as u32;
-        let mut bytes_read: u32 = 0;
-        // SAFETY: `self.request` is live and `buf` is writable for `to_read` bytes.
-        let ok = unsafe {
-            WinHttpReadData(
-                self.request.as_ptr(),
-                buf.as_mut_ptr().cast(),
-                to_read,
-                &mut bytes_read,
-            )
-        };
-        if ok == 0 {
-            return Err(map_winhttp_error(last_error(), true));
+        let read_timeout = operation_timeout(self.timing)?;
+        let to_read = (available as usize).min(buf.len());
+        match request.read_data(&mut buf[..to_read], read_timeout) {
+            Ok(n) => Ok(n),
+            Err(err) => {
+                // Close and wait for `HANDLE_CLOSING` BEFORE releasing `buf`.
+                self.request = None;
+                Err(err)
+            }
         }
-        Ok(bytes_read as usize)
     }
 }
 
@@ -506,7 +806,15 @@ fn open_session(
     proxy_ptr: *const u16,
 ) -> Result<WinHttpHandle, (u32, Error)> {
     // SAFETY: `ua_ptr` and `proxy_ptr` are either NULL or NUL-terminated UTF-16 strings.
-    let raw = unsafe { WinHttpOpen(ua_ptr, access_type, proxy_ptr, ptr::null(), 0) };
+    let raw = unsafe {
+        WinHttpOpen(
+            ua_ptr,
+            access_type,
+            proxy_ptr,
+            ptr::null(),
+            WINHTTP_FLAG_ASYNC,
+        )
+    };
     WinHttpHandle::new(raw).ok_or_else(|| {
         let code = last_error();
         (
@@ -516,7 +824,7 @@ fn open_session(
     })
 }
 
-fn configure_tls_protocols(session: &WinHttpHandle) {
+fn configure_tls_protocols(session: *mut c_void) {
     let tls12_and_13 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
     if set_dword_option(session, WINHTTP_OPTION_SECURE_PROTOCOLS, tls12_and_13).is_err() {
         let _ = set_dword_option(
@@ -527,11 +835,11 @@ fn configure_tls_protocols(session: &WinHttpHandle) {
     }
 }
 
-fn set_dword_option(handle: &WinHttpHandle, option: u32, value: u32) -> Result<(), Error> {
+fn set_dword_option(handle: *mut c_void, option: u32, value: u32) -> Result<(), Error> {
     // SAFETY: `handle` is live and `value` is a valid `u32` buffer of length 4.
     let ok = unsafe {
         WinHttpSetOption(
-            handle.as_ptr(),
+            handle,
             option,
             (&value as *const u32).cast(),
             size_of::<u32>() as u32,
@@ -544,7 +852,7 @@ fn set_dword_option(handle: &WinHttpHandle, option: u32, value: u32) -> Result<(
     }
 }
 
-fn apply_request_timeouts(request: &WinHttpHandle, timing: RequestTiming) -> Result<(), Error> {
+fn apply_request_timeouts(request: *mut c_void, timing: RequestTiming) -> Result<(), Error> {
     let mut receive_response_ms: Option<u32> = None;
     let (resolve_ms, connect_ms, send_ms, receive_ms) =
         if let Some(remaining) = timing.remaining_total()? {
@@ -568,15 +876,7 @@ fn apply_request_timeouts(request: &WinHttpHandle, timing: RequestTiming) -> Res
         };
 
     // SAFETY: `request` is a live WinHTTP request handle.
-    let ok = unsafe {
-        WinHttpSetTimeouts(
-            request.as_ptr(),
-            resolve_ms,
-            connect_ms,
-            send_ms,
-            receive_ms,
-        )
-    };
+    let ok = unsafe { WinHttpSetTimeouts(request, resolve_ms, connect_ms, send_ms, receive_ms) };
     if ok == 0 {
         return Err(map_winhttp_error(last_error(), false));
     }
@@ -587,7 +887,7 @@ fn apply_request_timeouts(request: &WinHttpHandle, timing: RequestTiming) -> Res
 }
 
 fn apply_receive_timeout(
-    request: &WinHttpHandle,
+    request: *mut c_void,
     timing: RequestTiming,
     is_body: bool,
 ) -> Result<(), Error> {
@@ -601,13 +901,11 @@ fn apply_receive_timeout(
     // Keep resolve/connect bounded rather than passing 0 (infinite) so any
     // internal WinHTTP retry stays within the original budget.
     // SAFETY: `request` is a live WinHTTP request handle.
-    let ok = unsafe { WinHttpSetTimeouts(request.as_ptr(), conn_ms, conn_ms, rem_ms, rem_ms) };
+    let ok = unsafe { WinHttpSetTimeouts(request, conn_ms, conn_ms, rem_ms, rem_ms) };
     if ok == 0 {
         return Err(map_winhttp_error(last_error(), is_body));
     }
     if !is_body {
-        // Bound the entire header phase so a server trickling headers cannot
-        // reset WinHTTP's per-read receive timer indefinitely.
         set_dword_option(
             request,
             WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
@@ -622,7 +920,7 @@ fn duration_to_winhttp_ms(d: Duration) -> i32 {
     d.as_millis().clamp(1, i32::MAX as u128) as i32
 }
 
-fn add_header(request: &WinHttpHandle, name: &str, value: &str) -> Result<(), Error> {
+fn add_header(request: *mut c_void, name: &str, value: &str) -> Result<(), Error> {
     let line = format!("{name}: {value}\r\n");
     let wide = to_wide(&line);
     // Exclude the trailing NUL terminator when passing an explicit length.
@@ -635,21 +933,20 @@ fn add_header(request: &WinHttpHandle, name: &str, value: &str) -> Result<(), Er
         WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE
     };
     // SAFETY: `request` is live and `wide` contains `char_len` UTF-16 units followed by NUL.
-    let ok =
-        unsafe { WinHttpAddRequestHeaders(request.as_ptr(), wide.as_ptr(), char_len, modifiers) };
+    let ok = unsafe { WinHttpAddRequestHeaders(request, wide.as_ptr(), char_len, modifiers) };
     if ok == 0 {
         return Err(map_winhttp_error(last_error(), false));
     }
     Ok(())
 }
 
-fn query_status_code(request: &WinHttpHandle) -> Result<StatusCode, Error> {
+fn query_status_code(request: *mut c_void) -> Result<StatusCode, Error> {
     let mut status: u32 = 0;
     let mut len = size_of::<u32>() as u32;
     // SAFETY: `request` is live and `status` is a 4-byte output buffer.
     let ok = unsafe {
         WinHttpQueryHeaders(
-            request.as_ptr(),
+            request,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             ptr::null(),
             (&mut status as *mut u32).cast(),
@@ -664,12 +961,12 @@ fn query_status_code(request: &WinHttpHandle) -> Result<StatusCode, Error> {
     StatusCode::from_u16(code)
 }
 
-fn query_response_headers(request: &WinHttpHandle) -> Result<Headers, Error> {
+fn query_response_headers(request: *mut c_void) -> Result<Headers, Error> {
     let mut byte_len: u32 = 0;
     // SAFETY: Sizing query with NULL buffer returns required byte length in `byte_len`.
     let probe = unsafe {
         WinHttpQueryHeaders(
-            request.as_ptr(),
+            request,
             WINHTTP_QUERY_RAW_HEADERS_CRLF,
             ptr::null(),
             ptr::null_mut(),
@@ -691,7 +988,7 @@ fn query_response_headers(request: &WinHttpHandle) -> Result<Headers, Error> {
     // SAFETY: `buf` has capacity for at least `byte_len` bytes.
     let ok = unsafe {
         WinHttpQueryHeaders(
-            request.as_ptr(),
+            request,
             WINHTTP_QUERY_RAW_HEADERS_CRLF,
             ptr::null(),
             buf.as_mut_ptr().cast(),
