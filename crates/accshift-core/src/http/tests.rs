@@ -503,3 +503,289 @@ fn errors_never_leak_url_or_query_secrets() {
     assert!(!debug.contains("SUPER_SECRET_KEY_12345"), "{debug}");
     assert!(!debug.contains("steampowered.com"), "{debug}");
 }
+
+#[test]
+fn error_for_status_accepts_3xx_and_rejects_4xx_5xx() {
+    let (addr, server) = spawn_server(4, move |req, stream| {
+        let resp = match req.target.as_str() {
+            "/ok" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            "/redir" => {
+                "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
+            "/missing" => {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
+            _ => {
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
+        };
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let client = client_builder()
+        .no_proxy()
+        .redirect(RedirectPolicy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let ok_resp = client
+        .get(format!("http://{addr}/ok"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(ok_resp.text().unwrap(), "ok");
+
+    let redir_resp = client
+        .get(format!("http://{addr}/redir"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(redir_resp.status(), StatusCode::FOUND);
+
+    let err_404 = client
+        .get(format!("http://{addr}/missing"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap_err();
+    assert_eq!(err_404.kind(), ErrorKind::Status(StatusCode::NOT_FOUND));
+
+    let err_500 = client
+        .get(format!("http://{addr}/boom"))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap_err();
+    assert_eq!(
+        err_500.kind(),
+        ErrorKind::Status(StatusCode::INTERNAL_SERVER_ERROR)
+    );
+
+    server.join().unwrap();
+}
+
+#[test]
+fn drip_server_respects_total_timeout_and_incremental_read_chunk() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Part A: `read_chunk` with an 8192-byte buffer must return the first
+    // arrived bytes immediately without waiting to fill 8192 (or even 20).
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (chunk_addr, chunk_server) = spawn_server(1, move |_req, stream| {
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nhi";
+        stream.write_all(head.as_bytes()).unwrap();
+        let _ = stream.flush();
+        let _ = release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+        let _ = stream.write_all(b"0123456789abcdefgh");
+        let _ = stream.flush();
+    });
+
+    let chunk_client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let mut resp = chunk_client
+        .get(format!("http://{chunk_addr}/partial"))
+        .send()
+        .unwrap();
+
+    let mut buf = [0u8; 8192];
+    let first_n = resp.read_chunk(&mut buf).unwrap();
+    assert!(
+        (1..=2).contains(&first_n),
+        "expected read_chunk to return immediately with 1..=2 bytes, got {first_n}"
+    );
+    assert!(
+        b"hi".starts_with(&buf[..first_n]),
+        "unexpected first chunk bytes: {:?}",
+        &buf[..first_n]
+    );
+
+    let _ = release_tx.send(());
+    let mut collected = buf[..first_n].to_vec();
+    loop {
+        let n = resp.read_chunk(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        collected.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(collected, b"hi0123456789abcdefgh");
+    chunk_server.join().unwrap();
+
+    // Part B: A server dripping 1 byte every 100 ms (3000 ms total) must fail
+    // with a timeout close to the 350 ms total deadline.
+    let stop_drip = Arc::new(AtomicBool::new(false));
+    let stop_drip_bg = Arc::clone(&stop_drip);
+    let (drip_addr, drip_server) = spawn_server(1, move |_req, stream| {
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 30\r\nConnection: close\r\n\r\n";
+        stream.write_all(hdr.as_bytes()).unwrap();
+        let _ = stream.flush();
+        for _ in 0..30 {
+            if stop_drip_bg.load(Ordering::Relaxed) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+            if stream.write_all(b"x").is_err() {
+                break;
+            }
+            let _ = stream.flush();
+        }
+    });
+
+    let drip_client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(350))
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    let drip_err = drip_client
+        .get(format!("http://{drip_addr}/drip"))
+        .send()
+        .and_then(|r| r.bytes())
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    stop_drip.store(true, Ordering::Relaxed);
+
+    assert!(
+        drip_err.is_timeout(),
+        "expected timeout error from drip server, got {drip_err:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1200),
+        "drip server exceeded total timeout budget by too much: {elapsed:?}"
+    );
+    drip_server.join().unwrap();
+}
+
+#[test]
+fn http_proxy_with_credentials_sends_proxy_authorization() {
+    let seen = Arc::new(Mutex::new(None::<CapturedRequest>));
+    let seen_bg = Arc::clone(&seen);
+    let (proxy_addr, proxy_server) = spawn_server(1, move |req, stream| {
+        *seen_bg.lock().unwrap() = Some(req);
+        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied";
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let client = client_builder()
+        .proxy(format!("http://alice:s3cr3t@{proxy_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let body = client
+        .get("http://example.invalid/hello")
+        .send()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert_eq!(body, "proxied");
+
+    proxy_server.join().unwrap();
+    let req = seen.lock().unwrap().take().unwrap();
+    assert_eq!(req.method, "GET");
+    assert_eq!(
+        req.header("proxy-authorization"),
+        Some("Basic YWxpY2U6czNjcjN0")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn https_proxy_with_credentials_refused_before_network_on_windows() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake proxy");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let proxy_addr = listener.local_addr().expect("local addr");
+
+    let client = client_builder()
+        .proxy(format!("http://alice:s3cr3t@{proxy_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let err = client
+        .get("https://example.invalid/secret?token=topsecret")
+        .send()
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Config);
+    let display = err.to_string();
+    let debug = format!("{err:?}");
+    assert!(
+        display.contains("authenticated HTTPS proxies"),
+        "unexpected error: {display}"
+    );
+    for secret in ["alice", "s3cr3t", "topsecret", "example.invalid"] {
+        assert!(!display.contains(secret), "{display}");
+        assert!(!debug.contains(secret), "{debug}");
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "authenticated HTTPS proxy request must not open a network connection"
+    );
+
+    // Explicit Proxy-Authorization header on an HTTPS request is also refused
+    // so it cannot be forwarded inside the TLS tunnel to the origin server.
+    let unauth_proxy_client = client_builder()
+        .proxy(format!("http://{proxy_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let hdr_err = unauth_proxy_client
+        .get("https://example.invalid/secret?token=topsecret")
+        .header("Proxy-Authorization", "Basic YWxpY2U6czNjcjN0")
+        .send()
+        .unwrap_err();
+    assert_eq!(hdr_err.kind(), ErrorKind::Config);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "HTTPS request with Proxy-Authorization header must not open a connection"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn https_proxy_with_credentials_sends_auth_in_connect_only() {
+    let seen = Arc::new(Mutex::new(None::<CapturedRequest>));
+    let seen_bg = Arc::clone(&seen);
+    let (proxy_addr, proxy_server) = spawn_server(1, move |req, stream| {
+        *seen_bg.lock().unwrap() = Some(req);
+        let resp = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let client = client_builder()
+        .proxy(format!("http://alice:s3cr3t@{proxy_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let err = client
+        .get("https://example.invalid/secret?token=topsecret")
+        .send()
+        .unwrap_err();
+    let display = err.to_string();
+    let debug = format!("{err:?}");
+    for secret in ["alice", "s3cr3t", "topsecret", "example.invalid"] {
+        assert!(!display.contains(secret), "{display}");
+        assert!(!debug.contains(secret), "{debug}");
+    }
+
+    proxy_server.join().unwrap();
+    let req = seen.lock().unwrap().take().unwrap();
+    assert_eq!(req.method, "CONNECT");
+    assert_eq!(
+        req.header("proxy-authorization"),
+        Some("Basic YWxpY2U6czNjcjN0")
+    );
+}

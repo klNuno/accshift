@@ -20,8 +20,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
     ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_INVALID_SERVER_RESPONSE,
     ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_CERT_CN_INVALID,
     ERROR_WINHTTP_SECURE_CERT_DATE_INVALID, ERROR_WINHTTP_SECURE_CERT_REVOKED,
@@ -132,6 +132,24 @@ impl BackendClient {
             .port_or_known_default()
             .ok_or_else(|| Error::invalid_url("URL has no port"))?;
 
+        let proxy_resolution = self.resolve_proxy(url);
+        if is_https {
+            // WinHTTP sends `WinHttpAddRequestHeaders` inside the TLS tunnel to
+            // the origin server rather than on the proxy CONNECT request, and
+            // `WINHTTP_DISABLE_AUTHENTICATION` disables automatic 407 retries.
+            // Refuse proxy credentials on HTTPS targets up front so they can
+            // never leak to the origin server.
+            let has_proxy_auth = matches!(
+                &proxy_resolution,
+                ProxyResolution::Named(named) if named.auth.is_some()
+            ) || headers.contains("proxy-authorization");
+            if has_proxy_auth {
+                return Err(Error::config(
+                    "authenticated HTTPS proxies are not supported on Windows",
+                ));
+            }
+        }
+
         let host_wide = to_wide(host);
         // SAFETY: `self.session` is a live session handle and `host_wide` is NUL-terminated.
         let connect = WinHttpHandle::new(unsafe {
@@ -177,17 +195,19 @@ impl BackendClient {
             set_dword_option(&request, WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
         }
 
-        let proxy_auth = self.apply_proxy_for_request(&request, url)?;
+        let proxy_auth = apply_proxy_resolution(&request, &proxy_resolution)?;
         apply_request_timeouts(&request, timing)?;
 
         for (name, value) in headers.iter() {
             add_header(&request, name, value)?;
         }
-        if let Some((user, pass)) = proxy_auth {
-            if !headers.contains("proxy-authorization") {
-                let raw = format!("{user}:{pass}");
-                let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
-                add_header(&request, "Proxy-Authorization", &format!("Basic {encoded}"))?;
+        if !is_https {
+            if let Some((user, pass)) = proxy_auth {
+                if !headers.contains("proxy-authorization") {
+                    let raw = format!("{user}:{pass}");
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
+                    add_header(&request, "Proxy-Authorization", &format!("Basic {encoded}"))?;
+                }
             }
         }
 
@@ -217,7 +237,7 @@ impl BackendClient {
 
         // Clamp receive timeout again to the remaining wall-clock budget before
         // blocking for response headers.
-        apply_receive_timeout(&request, timing)?;
+        apply_receive_timeout(&request, timing, false)?;
 
         // SAFETY: `request` is live and has completed `WinHttpSendRequest`.
         let received = unsafe { WinHttpReceiveResponse(request.as_ptr(), ptr::null_mut()) };
@@ -237,64 +257,64 @@ impl BackendClient {
         Ok(Response::new(status, resp_headers, backend_body))
     }
 
-    fn apply_proxy_for_request(
-        &self,
-        request: &WinHttpHandle,
-        url: &Url,
-    ) -> Result<Option<(String, String)>, Error> {
+    fn resolve_proxy(&self, url: &Url) -> ProxyResolution {
         if self.no_proxy {
-            return Ok(None);
+            return ProxyResolution::System;
         }
-
-        let resolution = if let Some(ref named) = self.explicit_proxy {
+        if let Some(ref named) = self.explicit_proxy {
             ProxyResolution::Named(named.clone())
         } else {
             proxy::resolve_from_env(url)
-        };
+        }
+    }
+}
 
-        match resolution {
-            ProxyResolution::System => Ok(None),
-            ProxyResolution::Direct => {
-                let info = WINHTTP_PROXY_INFO {
-                    dwAccessType: WINHTTP_ACCESS_TYPE_NO_PROXY,
-                    lpszProxy: ptr::null_mut(),
-                    lpszProxyBypass: ptr::null_mut(),
-                };
-                // SAFETY: `request` is live and `info` is valid for the duration of the call.
-                let ok = unsafe {
-                    WinHttpSetOption(
-                        request.as_ptr(),
-                        WINHTTP_OPTION_PROXY,
-                        (&info as *const WINHTTP_PROXY_INFO).cast(),
-                        size_of::<WINHTTP_PROXY_INFO>() as u32,
-                    )
-                };
-                if ok == 0 {
-                    return Err(map_winhttp_error(last_error(), false));
-                }
-                Ok(None)
+fn apply_proxy_resolution<'a>(
+    request: &WinHttpHandle,
+    resolution: &'a ProxyResolution,
+) -> Result<Option<&'a (String, String)>, Error> {
+    match resolution {
+        ProxyResolution::System => Ok(None),
+        ProxyResolution::Direct => {
+            let info = WINHTTP_PROXY_INFO {
+                dwAccessType: WINHTTP_ACCESS_TYPE_NO_PROXY,
+                lpszProxy: ptr::null_mut(),
+                lpszProxyBypass: ptr::null_mut(),
+            };
+            // SAFETY: `request` is live and `info` is valid for the duration of the call.
+            let ok = unsafe {
+                WinHttpSetOption(
+                    request.as_ptr(),
+                    WINHTTP_OPTION_PROXY,
+                    (&info as *const WINHTTP_PROXY_INFO).cast(),
+                    size_of::<WINHTTP_PROXY_INFO>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(map_winhttp_error(last_error(), false));
             }
-            ProxyResolution::Named(named) => {
-                let mut proxy_wide = to_wide(&named.host_port);
-                let info = WINHTTP_PROXY_INFO {
-                    dwAccessType: WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-                    lpszProxy: proxy_wide.as_mut_ptr(),
-                    lpszProxyBypass: ptr::null_mut(),
-                };
-                // SAFETY: `request` is live and `proxy_wide` outlives the `WinHttpSetOption` call.
-                let ok = unsafe {
-                    WinHttpSetOption(
-                        request.as_ptr(),
-                        WINHTTP_OPTION_PROXY,
-                        (&info as *const WINHTTP_PROXY_INFO).cast(),
-                        size_of::<WINHTTP_PROXY_INFO>() as u32,
-                    )
-                };
-                if ok == 0 {
-                    return Err(map_winhttp_error(last_error(), false));
-                }
-                Ok(named.auth)
+            Ok(None)
+        }
+        ProxyResolution::Named(named) => {
+            let mut proxy_wide = to_wide(&named.host_port);
+            let info = WINHTTP_PROXY_INFO {
+                dwAccessType: WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                lpszProxy: proxy_wide.as_mut_ptr(),
+                lpszProxyBypass: ptr::null_mut(),
+            };
+            // SAFETY: `request` is live and `proxy_wide` outlives the `WinHttpSetOption` call.
+            let ok = unsafe {
+                WinHttpSetOption(
+                    request.as_ptr(),
+                    WINHTTP_OPTION_PROXY,
+                    (&info as *const WINHTTP_PROXY_INFO).cast(),
+                    size_of::<WINHTTP_PROXY_INFO>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(map_winhttp_error(last_error(), false));
             }
+            Ok(named.auth.as_ref())
         }
     }
 }
@@ -311,10 +331,26 @@ pub(crate) struct BackendBody {
 impl BackendBody {
     pub(crate) fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         if self.timing.total_deadline.is_some() {
-            apply_receive_timeout(&self.request, self.timing)?;
+            apply_receive_timeout(&self.request, self.timing, true)?;
         }
 
-        let to_read = buf.len().min(u32::MAX as usize) as u32;
+        // Query available bytes first so synchronous `WinHttpReadData` returns
+        // already-received bytes immediately instead of blocking to fill `buf`
+        // (and so total-deadline accounting runs on every incoming drip).
+        let mut available: u32 = 0;
+        // SAFETY: `self.request` is live and `available` is a valid `u32` out-param.
+        let queried = unsafe { WinHttpQueryDataAvailable(self.request.as_ptr(), &mut available) };
+        if queried == 0 {
+            return Err(map_winhttp_error(last_error(), true));
+        }
+        if available == 0 {
+            return Ok(0);
+        }
+        if self.timing.total_deadline.is_some() {
+            let _ = self.timing.remaining_total()?;
+        }
+
+        let to_read = (available as usize).min(buf.len()).min(u32::MAX as usize) as u32;
         let mut bytes_read: u32 = 0;
         // SAFETY: `self.request` is live and `buf` is writable for `to_read` bytes.
         let ok = unsafe {
@@ -409,15 +445,24 @@ fn apply_request_timeouts(request: &WinHttpHandle, timing: RequestTiming) -> Res
     Ok(())
 }
 
-fn apply_receive_timeout(request: &WinHttpHandle, timing: RequestTiming) -> Result<(), Error> {
+fn apply_receive_timeout(
+    request: &WinHttpHandle,
+    timing: RequestTiming,
+    is_body: bool,
+) -> Result<(), Error> {
     let Some(remaining) = timing.remaining_total()? else {
         return Ok(());
     };
     let rem_ms = duration_to_winhttp_ms(remaining);
+    let conn_ms = timing
+        .connect_timeout
+        .map_or(rem_ms, |c| duration_to_winhttp_ms(c.min(remaining)));
+    // Keep resolve/connect bounded rather than passing 0 (infinite) so any
+    // internal WinHTTP retry stays within the original budget.
     // SAFETY: `request` is a live WinHTTP request handle.
-    let ok = unsafe { WinHttpSetTimeouts(request.as_ptr(), 0, 0, rem_ms, rem_ms) };
+    let ok = unsafe { WinHttpSetTimeouts(request.as_ptr(), conn_ms, conn_ms, rem_ms, rem_ms) };
     if ok == 0 {
-        return Err(map_winhttp_error(last_error(), true));
+        return Err(map_winhttp_error(last_error(), is_body));
     }
     Ok(())
 }

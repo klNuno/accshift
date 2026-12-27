@@ -84,6 +84,14 @@ impl StatusCode {
         self.0 >= 300 && self.0 < 400
     }
 
+    pub const fn is_client_error(self) -> bool {
+        self.0 >= 400 && self.0 < 500
+    }
+
+    pub const fn is_server_error(self) -> bool {
+        self.0 >= 500 && self.0 < 600
+    }
+
     pub const fn canonical_reason(self) -> Option<&'static str> {
         match self.0 {
             100 => Some("Continue"),
@@ -796,10 +804,10 @@ impl Response {
     }
 
     pub fn error_for_status(self) -> Result<Self, Error> {
-        if self.status.is_success() {
-            Ok(self)
-        } else {
+        if self.status.is_client_error() || self.status.is_server_error() {
             Err(Error::status_error(self.status))
+        } else {
+            Ok(self)
         }
     }
 
