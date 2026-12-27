@@ -211,8 +211,7 @@ pub(super) fn request_auth_ticket(cookie: &str) -> Result<String, String> {
     response
         .headers()
         .get("rbx-authentication-ticket")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
+        .map(str::to_string)
         .ok_or_else(|| "No auth ticket in response".to_string())
 }
 

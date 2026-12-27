@@ -12,9 +12,9 @@ pub struct PastedRobloxAccount {
 /// Checks a pasted cookie against Roblox and encrypts it. Network only: the
 /// store write is [`store_pasted_account`], which the caller runs under the
 /// operation lock so a switch cannot interleave with it.
-pub async fn validate_pasted_cookie(
+pub fn validate_pasted_cookie(
     cookie: String,
-    client: reqwest::Client,
+    client: crate::http::Client,
 ) -> Result<PastedRobloxAccount, String> {
     // Accept various paste formats:
     // - raw cookie value
@@ -45,7 +45,6 @@ pub async fn validate_pasted_cookie(
         .get("https://users.roblox.com/v1/users/authenticated")
         .header("Cookie", format!(".ROBLOSECURITY={cookie}"))
         .send()
-        .await
         .map_err(|e| format!("Cookie validation failed: {e}"))?;
 
     if !resp.status().is_success() {
@@ -54,7 +53,6 @@ pub async fn validate_pasted_cookie(
 
     let user = resp
         .json::<AuthenticatedUserResponse>()
-        .await
         .map_err(|e| format!("Could not parse user response: {e}"))?;
 
     let encrypted_cookie =
@@ -94,9 +92,9 @@ pub fn store_pasted_account(
     })
 }
 
-pub async fn get_profile_info(
+pub fn get_profile_info(
     user_id: String,
-    client: reqwest::Client,
+    client: crate::http::Client,
 ) -> Result<RobloxProfileInfo, String> {
     // The id is interpolated into a query string, so digits only.
     if user_id.is_empty() || !user_id.chars().all(|c| c.is_ascii_digit()) {
@@ -109,7 +107,6 @@ pub async fn get_profile_info(
     let resp = client
         .get(&url)
         .send()
-        .await
         .map_err(|e| format!("Thumbnail request failed: {e}"))?;
 
     if !resp.status().is_success() {
@@ -118,7 +115,6 @@ pub async fn get_profile_info(
 
     let data = resp
         .json::<ThumbnailResponse>()
-        .await
         .map_err(|e| format!("Could not parse thumbnail response: {e}"))?;
 
     Ok(RobloxProfileInfo {

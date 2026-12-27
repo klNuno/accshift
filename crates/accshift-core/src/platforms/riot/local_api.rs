@@ -57,16 +57,12 @@ pub(super) fn read_riot_local_api_access() -> Result<RiotLocalApiAccess, String>
     read_lockfile_at(&riot_lockfile_path()?)
 }
 
-pub(super) async fn fetch_local_json(
-    access: &RiotLocalApiAccess,
-    path: &str,
-) -> Result<Value, String> {
+pub(super) fn fetch_local_json(access: &RiotLocalApiAccess, path: &str) -> Result<Value, String> {
     let url = format!("{}://127.0.0.1:{}{}", access.protocol, access.port, path);
     let response = riot_local_client()
         .get(url)
         .basic_auth("riot", Some(access.password.as_str()))
         .send()
-        .await
         .map_err(|e| format!("Could not query Riot local endpoint {path}: {e}"))?;
 
     if !response.status().is_success() {
@@ -78,54 +74,50 @@ pub(super) async fn fetch_local_json(
 
     response
         .json::<Value>()
-        .await
         .map_err(|e| format!("Could not parse Riot local response {path}: {e}"))
 }
 
 /// The PUUID of the signed-in account: `sub` in the userinfo, or the subject of
 /// the RSO authorization when a client (144) leaves `sub` out.
-async fn live_puuid(access: &RiotLocalApiAccess) -> Option<String> {
+fn live_puuid(access: &RiotLocalApiAccess) -> Option<String> {
     let read = |value: Value, field: &str| {
         let id = value.get(field)?.as_str()?.trim();
         (!id.is_empty()).then(|| id.to_string())
     };
-    let userinfo = fetch_local_json(access, "/riot-client-auth/v1/userinfo").await;
+    let userinfo = fetch_local_json(access, "/riot-client-auth/v1/userinfo");
     if let Some(id) = userinfo.ok().and_then(|value| read(value, "sub")) {
         return Some(id);
     }
-    let authorization = fetch_local_json(access, "/rso-auth/v1/authorization").await;
+    let authorization = fetch_local_json(access, "/rso-auth/v1/authorization");
     read(authorization.ok()?, "subject").filter(|id| Uuid::parse_str(id).is_ok())
 }
 
 pub(super) fn detect_live_identity_with_access(
     access: &RiotLocalApiAccess,
 ) -> Result<RiotDetectedIdentity, String> {
-    crate::runtime::block_on(async {
-        let alias = fetch_local_json(access, "/player-account/aliases/v1/active")
-            .await
-            .ok()
-            .and_then(|json| serde_json::from_value::<RiotAliasResponse>(json).ok());
+    let alias = fetch_local_json(access, "/player-account/aliases/v1/active")
+        .ok()
+        .and_then(|json| serde_json::from_value::<RiotAliasResponse>(json).ok());
 
-        let account_name = alias
-            .as_ref()
-            .map(|a| trim_or_empty(&a.game_name))
-            .unwrap_or_default();
-        let account_tag_line = alias
-            .as_ref()
-            .map(|a| trim_or_empty(&a.tag_line))
-            .unwrap_or_default();
+    let account_name = alias
+        .as_ref()
+        .map(|a| trim_or_empty(&a.game_name))
+        .unwrap_or_default();
+    let account_tag_line = alias
+        .as_ref()
+        .map(|a| trim_or_empty(&a.tag_line))
+        .unwrap_or_default();
 
-        let account_puuid = live_puuid(access).await.unwrap_or_default();
+    let account_puuid = live_puuid(access).unwrap_or_default();
 
-        if account_name.is_empty() && account_tag_line.is_empty() && account_puuid.is_empty() {
-            return Err("Riot local API did not return account identity".into());
-        }
+    if account_name.is_empty() && account_tag_line.is_empty() && account_puuid.is_empty() {
+        return Err("Riot local API did not return account identity".into());
+    }
 
-        Ok(RiotDetectedIdentity {
-            account_name,
-            account_tag_line,
-            account_puuid,
-        })
+    Ok(RiotDetectedIdentity {
+        account_name,
+        account_tag_line,
+        account_puuid,
     })
 }
 
@@ -174,28 +166,24 @@ pub(super) fn login_state_from_legacy_status(value: &Value) -> RiotLoginState {
 /// out, and the setup poll asks again a second later. A signed-in RSO session
 /// without `persistLogin` takes the legacy flag when that one is a bool.
 pub(super) fn read_riot_login_state(access: &RiotLocalApiAccess) -> RiotLoginState {
-    crate::runtime::block_on(async {
-        let legacy = || async {
-            fetch_local_json(access, "/riot-login/v1/status")
-                .await
-                .map(|value| login_state_from_legacy_status(&value))
-                .ok()
-        };
-        let rso = fetch_local_json(access, "/rso-auth/v1/session")
-            .await
+    let legacy = || {
+        fetch_local_json(access, "/riot-login/v1/status")
+            .map(|value| login_state_from_legacy_status(&value))
             .ok()
-            .as_ref()
-            .and_then(login_state_from_rso_session);
-        match rso {
-            Some(mut state) => {
-                if state.logged_in && state.persist.is_none() {
-                    state.persist = legacy().await.and_then(|legacy| legacy.persist);
-                }
-                state
+    };
+    let rso = fetch_local_json(access, "/rso-auth/v1/session")
+        .ok()
+        .as_ref()
+        .and_then(login_state_from_rso_session);
+    match rso {
+        Some(mut state) => {
+            if state.logged_in && state.persist.is_none() {
+                state.persist = legacy().and_then(|legacy| legacy.persist);
             }
-            None => legacy().await.unwrap_or(RiotLoginState::SIGNED_OUT),
+            state
         }
-    })
+        None => legacy().unwrap_or(RiotLoginState::SIGNED_OUT),
+    }
 }
 
 /// The RSO session as a post-switch watch reads it.
@@ -241,10 +229,8 @@ pub(super) fn read_rso_session_type() -> RiotSessionType {
     let Ok(access) = read_riot_local_api_access() else {
         return RiotSessionType::Booting;
     };
-    crate::runtime::block_on(async {
-        let value = fetch_local_json(&access, "/rso-auth/v1/session").await.ok();
-        session_type_from_rso(value.as_ref())
-    })
+    let value = fetch_local_json(&access, "/rso-auth/v1/session").ok();
+    session_type_from_rso(value.as_ref())
 }
 
 pub(super) fn detect_live_identity() -> Result<RiotDetectedIdentity, String> {
@@ -276,12 +262,8 @@ pub(super) fn protected_league_phase(value: &Value) -> Option<&'static str> {
 pub(super) fn read_protected_league_phase_with_access(
     access: &RiotLocalApiAccess,
 ) -> Option<&'static str> {
-    crate::runtime::block_on(async {
-        let value = fetch_local_json(access, LEAGUE_GAMEFLOW_PHASE_ENDPOINT)
-            .await
-            .ok()?;
-        protected_league_phase(&value)
-    })
+    let value = fetch_local_json(access, LEAGUE_GAMEFLOW_PHASE_ENDPOINT).ok()?;
+    protected_league_phase(&value)
 }
 
 /// Candidate paths for the League Client (LCU) `lockfile`, derived from Riot

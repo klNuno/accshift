@@ -1,6 +1,6 @@
 //! Steam and CS2 bridge commands.
 
-use super::runtime::{block_on, locked};
+use super::locked;
 use super::RealBackend;
 use crate::error::BackendResult;
 use crate::types::{
@@ -56,15 +56,14 @@ pub(super) fn cs2_set_settings(
 /// in the result.
 pub(super) fn cs2_test(backend: &RealBackend) -> BackendResult<Cs2BridgeTestResult> {
     let client = backend.http_client()?;
-    Ok(block_on(cs2_bridge::test_connection(&*backend.ctx, client)))
+    Ok(cs2_bridge::test_connection(&*backend.ctx, client))
 }
 
 /// Backs `Backend::cs2_bridge_fetch`, failures recorded as
 /// `cs2_bridge_fetch` on Steam.
 pub(super) fn cs2_fetch(backend: &RealBackend) -> BackendResult<Vec<Cs2BridgeAccount>> {
     let client = backend.http_client()?;
-    let result =
-        block_on(cs2_bridge::fetch_accounts(&*backend.ctx, client)).map_err(PlatformError::from);
+    let result = cs2_bridge::fetch_accounts(&*backend.ctx, client).map_err(PlatformError::from);
     backend.track_operation("cs2_bridge_fetch", Some(ids::STEAM), result)
 }
 
@@ -74,7 +73,7 @@ pub(super) fn cs2_check(
     steam_id: &str,
 ) -> BackendResult<Option<Cs2BridgeAccount>> {
     let client = backend.http_client()?;
-    block_on(cs2_bridge::check_account(&*backend.ctx, client, steam_id))
+    cs2_bridge::check_account(&*backend.ctx, client, steam_id)
         .map_err(|e| PlatformError::from(e).into())
 }
 
@@ -111,10 +110,7 @@ pub(super) fn profile_info(
     steam_id: &str,
 ) -> BackendResult<Option<ProfileInfo>> {
     let client = backend.http_client()?.clone();
-    Ok(block_on(steam::get_profile_info(
-        steam_id.to_string(),
-        client,
-    ))?)
+    Ok(steam::get_profile_info(steam_id.to_string(), client)?)
 }
 
 /// Backs `Backend::steam_get_profile_infos`: ids without a profile
@@ -124,12 +120,8 @@ pub(super) fn profile_infos(
     steam_ids: &[String],
 ) -> BackendResult<BTreeMap<String, ProfileInfo>> {
     let client = backend.http_client()?.clone();
-    let result = block_on(steam::get_profile_infos(
-        backend.ctx.clone(),
-        steam_ids.to_vec(),
-        client,
-    ))
-    .map(|infos| infos.into_iter().collect());
+    let result = steam::get_profile_infos(backend.ctx.clone(), steam_ids.to_vec(), client)
+        .map(|infos| infos.into_iter().collect());
     backend.track_operation("avatar_refresh", Some(ids::STEAM), result)
 }
 
@@ -140,11 +132,7 @@ pub(super) fn player_bans(
     steam_ids: &[String],
 ) -> BackendResult<Vec<BanInfo>> {
     let client = backend.http_client()?.clone();
-    let result = block_on(steam::get_player_bans(
-        backend.ctx.clone(),
-        steam_ids.to_vec(),
-        client,
-    ));
+    let result = steam::get_player_bans(backend.ctx.clone(), steam_ids.to_vec(), client);
     backend.track_operation("ban_check", Some(ids::STEAM), result)
 }
 

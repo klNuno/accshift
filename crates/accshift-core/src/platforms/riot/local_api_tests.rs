@@ -289,23 +289,21 @@ fn riot_local_client_bypasses_configured_proxy() {
         r#"{"type":"authenticated","persistLogin":true}"#,
     )]);
 
-    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap();
-    let client = configure_riot_local_client(crate::http::client_builder().proxy(proxy))
-        .build()
-        .unwrap();
+    let client = configure_riot_local_client(
+        crate::http::client_builder().proxy(format!("http://127.0.0.1:{proxy_port}")),
+    )
+    .build()
+    .unwrap();
 
     let url = format!(
         "{}://127.0.0.1:{}{}",
         access.protocol, access.port, RSO_SESSION
     );
-    let response = crate::runtime::block_on(async {
-        client
-            .get(url)
-            .basic_auth("riot", Some(access.password.as_str()))
-            .send()
-            .await
-            .unwrap()
-    });
+    let response = client
+        .get(url)
+        .basic_auth("riot", Some(access.password.as_str()))
+        .send()
+        .unwrap();
     assert!(
         response.status().is_success(),
         "expected direct 200 OK, got {} (proxy hits: {})",

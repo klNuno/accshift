@@ -18,18 +18,14 @@ authors = ["meetsu"]
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.13", default-features = false, features = [
-  "rustls-no-provider",
-  "json",
-  "blocking",
-] }
-# The crypto provider of reqwest's rustls, installed by accshift-core's http
-# module: ring, as reqwest 0.12's `rustls-tls` had.
+# The crypto provider of ureq's rustls on non-Windows targets, installed by
+# accshift-core's http module: ring, rather than aws-lc-rs.
 rustls = { version = "0.23", default-features = false, features = [
   "ring",
   "std",
   "tls12",
 ] }
+url = { version = "2", features = ["serde"] }
 thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
@@ -37,6 +33,7 @@ winreg = "0.56"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Globalization",
+  "Win32_Networking_WinHttp",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Credentials",
@@ -50,7 +47,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "macros"] }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # ShellExecuteExW instead of a powershell.exe child per link or folder open.
 open = { version = "5", features = ["shellexecute-on-windows"] }

@@ -523,21 +523,21 @@ pub fn open_steam_api_key_page() -> Result<(), PlatformError> {
     os::open_url("https://steamcommunity.com/dev/apikey").map_err(Into::into)
 }
 
-pub async fn get_profile_info(
+pub fn get_profile_info(
     steam_id: String,
-    client: reqwest::Client,
+    client: crate::http::Client,
 ) -> Result<Option<ProfileInfo>, PlatformError> {
     validate_steam_id(&steam_id)?;
-    Ok(profile::fetch_profile_info(&client, &steam_id).await)
+    Ok(profile::fetch_profile_info(&client, &steam_id))
 }
 
 /// Batch form of [`get_profile_info`]: an id -> profile map for every account
 /// in one call. With an API key: GetPlayerSummaries (100 ids per request);
 /// without one: the public XML fallback, fetched in parallel.
-pub async fn get_profile_infos(
+pub fn get_profile_infos(
     app_handle: AppCtx,
     steam_ids: Vec<String>,
-    client: reqwest::Client,
+    client: crate::http::Client,
 ) -> Result<HashMap<String, ProfileInfo>, PlatformError> {
     let mut seen = HashSet::new();
     let mut unique_steam_ids: Vec<String> = Vec::new();
@@ -567,13 +567,17 @@ pub async fn get_profile_infos(
         }
     };
 
-    Ok(profile::fetch_profile_infos(&client, &api_key, &unique_steam_ids).await)
+    Ok(profile::fetch_profile_infos(
+        &client,
+        &api_key,
+        &unique_steam_ids,
+    ))
 }
 
-pub async fn get_player_bans(
+pub fn get_player_bans(
     app_handle: AppCtx,
     steam_ids: Vec<String>,
-    client: reqwest::Client,
+    client: crate::http::Client,
 ) -> Result<Vec<BanInfo>, PlatformError> {
     let mut seen = HashSet::new();
     let mut unique_steam_ids: Vec<String> = Vec::new();
@@ -600,9 +604,7 @@ pub async fn get_player_bans(
     if api_key.is_empty() {
         return Ok(vec![]);
     }
-    bans::fetch_player_bans(&client, &api_key, unique_steam_ids)
-        .await
-        .map_err(Into::into)
+    bans::fetch_player_bans(&client, &api_key, unique_steam_ids).map_err(Into::into)
 }
 
 impl PlatformService for SteamService {
