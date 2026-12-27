@@ -50,13 +50,6 @@ const MAIN_GAP: f32 = 3.0;
 /// `#a855f7`, the personas chip's accent.
 const PERSONAS_ACCENT: Rgba = Rgba::hex(0xa855f7, 1.0);
 
-const ICON_SEARCH: &[u8] = concat!(
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">",
-    "<circle cx=\"11\" cy=\"11\" r=\"8\"/><line x1=\"21\" y1=\"21\" x2=\"16.65\" y2=\"16.65\"/>",
-    "</svg>"
-)
-.as_bytes();
-
 /// The tab's own children of a card.
 pub enum Item {
     /// `.card-title-row`: the h3 and the search pill.
@@ -677,7 +670,7 @@ fn search_pill(ui: &mut Ui, pill: Rect, c: &Ctx) -> Option<String> {
         ),
         vec2(12.0, 12.0),
     );
-    icon::paint(ui.painter(), ICON_SEARCH, icon_rect, fg, 1.0);
+    icon::paint(ui.painter(), crate::icons::SEARCH, icon_rect, fg, 1.0);
     let field = Rect::from_min_max(
         pos2(icon_rect.right() + 7.0, inner_top),
         pos2(pill.right() - line_w - 11.0, inner_top + 18.0),

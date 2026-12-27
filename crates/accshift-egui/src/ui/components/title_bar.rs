@@ -160,7 +160,7 @@ pub fn title_bar(ui: &mut Ui, rect: Rect, props: &TitleBarProps) -> Vec<Action> 
             rect.left() + 10.0
         };
         let y = rect.top() + snap::centre(content_h, 26.0, ppp);
-        let buttons: [(&'static [u8], &str, bool, Action, KeyCommand); 4] = [
+        let buttons: [(icons::Icon, &str, bool, Action, KeyCommand); 4] = [
             (
                 icons::REFRESH,
                 "titlebar.refresh",
@@ -237,7 +237,7 @@ pub fn title_bar(ui: &mut Ui, rect: Rect, props: &TitleBarProps) -> Vec<Action> 
         } else {
             "titlebar.maximize"
         };
-        let caption: [(&'static [u8], &str, Action); 3] = [
+        let caption: [(icons::Icon, &str, Action); 3] = [
             (icons::MINIMIZE, "titlebar.minimize", Action::Minimize),
             (
                 if props.maximized {
@@ -340,7 +340,7 @@ fn with_shortcut(name: String, command: KeyCommand, props: &TitleBarProps) -> St
 fn action_button(
     ui: &mut Ui,
     rect: Rect,
-    svg: &'static [u8],
+    svg: icons::Icon,
     label: &str,
     enabled: bool,
     active_mode: bool,
@@ -398,7 +398,7 @@ fn action_button(
 fn caption_button(
     ui: &mut Ui,
     rect: Rect,
-    svg: &'static [u8],
+    svg: icons::Icon,
     label: &str,
     index: usize,
     props: &TitleBarProps,

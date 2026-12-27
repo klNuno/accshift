@@ -12,9 +12,6 @@ use crate::ui::paint::{Border, BoxStyle, Corners};
 use crate::ui::snap;
 use crate::ui::text::{TextAlign, TextStyle};
 
-/// `public/logo.svg`.
-const LOGO: &[u8] = include_bytes!("../../../../../assets/logo.svg");
-
 /// `.hero` (logo, title, platforms) and Skip / Show me around.
 pub(in super::super) struct Welcome {
     pub(super) height: f32,
@@ -134,7 +131,7 @@ impl Welcome {
         let mut y = at.y + 6.0;
         // `.logo`: 72 px, centred.
         let logo = Rect::from_min_size(pos2(at.x + (width - 72.0) / 2.0, y), vec2(72.0, 72.0));
-        icon::paint(ui.painter(), LOGO, logo, WHITE, 1.0);
+        icon::paint(ui.painter(), crate::icons::LOGO, logo, WHITE, 1.0);
         y += 72.0 + 10.0;
         // `h2`: the title, 6 px, the version, centred as one line.
         let total = self.title_w + 6.0 + self.version_w;
