@@ -11,7 +11,7 @@ use crate::bench;
 
 #[cfg(target_os = "linux")]
 use super::platform::resize_edge;
-use super::platform::{frame_interval, hwnd, os_wants_full_paint, show_window};
+use super::platform::{frame_interval, hwnd, lift, os_wants_full_paint, show_window};
 use super::present::{backdrop_op, frame_buffer, holds_last_frame, read_pixels};
 use super::window_ops::{take_minimize, Away};
 use super::{Live, Runner, UserEvent, HIDDEN_FRAME_INTERVAL};
@@ -443,6 +443,12 @@ impl Runner {
                         .is_some_and(|h| h.focuses_on_show()),
                 );
             }
+        }
+        if live.draped && live.window.is_visible() != Some(false) {
+            // Even after a failed present: an empty window beats none.
+            live.draped = false;
+            lift(&live.window);
+            bench::mark("uncloaked");
         }
         if live.shown && !self.pacing_ready {
             self.pacing_ready = true;

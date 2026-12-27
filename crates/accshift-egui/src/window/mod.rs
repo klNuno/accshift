@@ -7,6 +7,8 @@
 //!
 //! Scenes and the bench keep their own cloaked window and never come here.
 
+#[cfg(windows)]
+pub mod cloak;
 pub mod color;
 pub mod edges;
 #[cfg(windows)]

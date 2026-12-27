@@ -141,6 +141,9 @@ struct Live {
     #[cfg(target_os = "linux")]
     raiser: crate::window::wayland::Raiser,
     shown: bool,
+    /// Cloaked until the first frame drawn while the window shows, at boot
+    /// or on the first reveal of a `--tray` launch.
+    draped: bool,
     /// The bench's scripted wheel and keys, from the first shown frame.
     script: Option<bench::Script>,
 }

@@ -20,7 +20,7 @@ use crate::window::tray::TrayAction;
 #[cfg(target_os = "linux")]
 use super::platform::edge_press;
 use super::platform::{
-    context_menu_key, geometry, is_shortcut_press, is_stray_repeat, take_content_lost,
+    context_menu_key, drape, geometry, is_shortcut_press, is_stray_repeat, take_content_lost,
 };
 use super::present::{backdrop_op, Canvas, Faults};
 use super::window_ops::close_shell;
@@ -96,6 +96,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                 let _ = proxy.send_event(UserEvent::Hotkey(signal));
             }
         }));
+        let draped = drape(&window);
         let mut info = ViewportInfo::default();
         egui_winit::update_viewport_info(&mut info, &self.ctx, &window, true);
         #[cfg(target_os = "linux")]
@@ -132,6 +133,7 @@ impl ApplicationHandler<UserEvent> for Runner {
             #[cfg(target_os = "linux")]
             raiser,
             shown: false,
+            draped,
             script: None,
         });
         // A `--tray` launch needs the icon up front: the window never shows
