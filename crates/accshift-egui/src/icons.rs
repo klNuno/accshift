@@ -1,113 +1,82 @@
-//! The inline SVG icons of the title bar, the view toggle, the folder and
-//! back cards, the personas and the toasts. `currentColor` is spelled white
-//! so a tint gives the final colour.
+//! Pre-parsed vector icons of the UI, built from SVG at compile time by
+//! `build_icons.rs`. Monochrome icons are drawn in white so a tint gives the
+//! final colour.
 
-macro_rules! svg {
-    ($view:literal, $attrs:literal, $body:literal) => {
-        concat!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"",
-            $view,
-            "\" ",
-            $attrs,
-            ">",
-            $body,
-            "</svg>"
-        )
-        .as_bytes()
-    };
+/// A pre-parsed vector icon built from SVG at compile time.
+#[derive(Clone, Copy)]
+pub struct Icon {
+    pub(crate) data: &'static IconData,
 }
 
-pub const REFRESH: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/>"
-);
-pub const PLUS: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<line x1=\"12\" y1=\"5\" x2=\"12\" y2=\"19\"/><line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\"/>"
-);
-pub const SETTINGS: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>"
-);
-pub const BULK_EDIT: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<path d=\"M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7\"/><path d=\"M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z\"/>"
-);
-pub const MINIMIZE: &[u8] = svg!(
-    "0 0 12 12",
-    "",
-    "<rect x=\"1\" y=\"5.5\" width=\"10\" height=\"1\" fill=\"white\"/>"
-);
-pub const MAXIMIZE: &[u8] = svg!(
-    "0 0 12 12",
-    "",
-    "<rect x=\"1.6\" y=\"1.6\" width=\"8.8\" height=\"8.8\" fill=\"none\" stroke=\"white\" stroke-width=\"1.2\"/>"
-);
-pub const RESTORE: &[u8] = svg!(
-    "0 0 12 12",
-    "",
-    "<rect x=\"1.6\" y=\"3.4\" width=\"7\" height=\"7\" fill=\"none\" stroke=\"white\" stroke-width=\"1.2\"/><path d=\"M3.4 3.4V1.6h7v7H8.6\" fill=\"none\" stroke=\"white\" stroke-width=\"1.2\"/>"
-);
-pub const CLOSE: &[u8] = svg!(
-    "0 0 12 12",
-    "",
-    "<path d=\"M1 1l10 10M11 1L1 11\" stroke=\"white\" stroke-width=\"1.2\"/>"
-);
-pub const GRID: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"white\"",
-    "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>"
-);
-pub const LIST: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"white\"",
-    "<rect x=\"3\" y=\"4\" width=\"18\" height=\"3\" rx=\"1\"/><rect x=\"3\" y=\"10.5\" width=\"18\" height=\"3\" rx=\"1\"/><rect x=\"3\" y=\"17\" width=\"18\" height=\"3\" rx=\"1\"/>"
-);
-pub const FOLDER: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"/>"
-);
-pub const BACK: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<path d=\"M19 12H5\"/><path d=\"M12 19l-7-7 7-7\"/>"
-);
-/// The persona wizard's unassign button.
-pub const UNASSIGN: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\"",
-    "<path d=\"M18 6 6 18M6 6l12 12\"/>"
-);
-pub const PLAY: &[u8] = svg!("0 0 24 24", "fill=\"white\"", "<path d=\"M8 5v14l11-7z\"/>");
-pub const PERSONAS: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"white\"",
-    "<path d=\"M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z\"/>"
-);
+impl Icon {
+    /// Stable pointer identity for the texture cache key.
+    #[inline]
+    pub(crate) fn cache_key(self) -> usize {
+        self.data as *const IconData as usize
+    }
+}
 
-/// The toasts' status icons and their dismiss cross.
-pub const TOAST_INFO: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" y1=\"16\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"8\" x2=\"12.01\" y2=\"8\"/>"
-);
-pub const TOAST_SUCCESS: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<path d=\"M20 6L9 17l-5-5\"/>"
-);
-pub const TOAST_ERROR: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-    "<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"15\" y1=\"9\" x2=\"9\" y2=\"15\"/><line x1=\"9\" y1=\"9\" x2=\"15\" y2=\"15\"/>"
-);
-pub const TOAST_CLOSE: &[u8] = svg!(
-    "0 0 24 24",
-    "fill=\"none\" stroke=\"white\" stroke-width=\"2.5\" stroke-linecap=\"round\"",
-    "<line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\"/><line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\"/>"
-);
+pub(crate) struct IconData {
+    /// SVG canvas size (`usvg::Tree::size()`), width and height.
+    pub view: [f32; 2],
+    /// Drawing operations in `resvg` order.
+    pub ops: &'static [Op],
+}
+
+pub(crate) struct PathData {
+    /// Path verbs: 0 = Move, 1 = Line, 2 = Quad, 3 = Cubic, 4 = Close.
+    pub verbs: &'static [u8],
+    /// Flat (x, y) pairs matching `verbs`.
+    pub coords: &'static [f32],
+}
+
+pub(crate) struct StrokeStyle {
+    pub width: f32,
+    pub miter_limit: f32,
+    pub line_cap: tiny_skia::LineCap,
+    pub line_join: tiny_skia::LineJoin,
+    pub dash: Option<(&'static [f32], f32)>,
+}
+
+#[allow(dead_code)]
+pub(crate) enum Op {
+    /// Non-isolated group with a non-identity transform (`pre_concat`).
+    Group {
+        transform: tiny_skia::Transform,
+        ops: &'static [Op],
+    },
+    /// Isolated group (group opacity and/or blend mode), matching `resvg`.
+    Layer {
+        transform: tiny_skia::Transform,
+        bbox: [f32; 4],
+        opacity: f32,
+        blend_mode: tiny_skia::BlendMode,
+        ops: &'static [Op],
+    },
+    Fill {
+        path: &'static PathData,
+        color: [u8; 4],
+        rule: tiny_skia::FillRule,
+        anti_alias: bool,
+    },
+    Stroke {
+        path: &'static PathData,
+        color: [u8; 4],
+        style: StrokeStyle,
+        anti_alias: bool,
+    },
+}
+
+/// FNV-1a 64-bit hash, matching `build_icons.rs`.
+pub(crate) const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+include!(concat!(env!("OUT_DIR"), "/icons_gen.rs"));

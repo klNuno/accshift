@@ -21,14 +21,12 @@
 //!   colour) at opacity .85; at the root `color-mix(--border 90%,
 //!   transparent)` at .7.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
 use egui::accesskit::Role;
 use egui::{pos2, vec2, Id, Pos2, Rect, Sense, Ui, WidgetInfo};
 
 use super::icon;
 use crate::app::vars::Vars;
+use crate::icons::{self, Icon};
 use crate::theme::Rgba;
 use crate::ui::anim::{self, Timing, Transition};
 use crate::ui::paint::{BoxStyle, Corners};
@@ -47,9 +45,6 @@ const GAP: f32 = 10.0;
 const CONTENT_GAP: f32 = 8.0;
 /// `.name { max-width: 280px }`.
 const NAME_MAX: f32 = 280.0;
-
-/// The folder icon at stroke 1.6.
-const FOLDER_ICON: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"white\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"/></svg>";
 
 /// What the header reports.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,21 +91,11 @@ fn count_style() -> TextStyle {
     TextStyle::new(11.0, 600).line_height(LineHeight::Number(1.0))
 }
 
-/// The chevron rotated by `degrees` about its centre, rasterized once per
-/// 6 degree step (the transition runs 220 ms).
-fn chevron(degrees: f32) -> &'static [u8] {
-    static CACHE: OnceLock<Mutex<HashMap<i32, &'static [u8]>>> = OnceLock::new();
-    let step = ((degrees / 6.0).round() as i32).clamp(0, 30) * 6;
-    let mut map = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    map.entry(step).or_insert_with(|| {
-        let svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"white\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><g transform=\"rotate({step} 12 12)\"><polyline points=\"6 9 12 15 18 9\"/></g></svg>"
-        );
-        Box::leak(svg.into_bytes().into_boxed_slice())
-    })
+/// The chevron rotated by `degrees` about its centre, quantized in 6 degree
+/// steps (the transition runs 220 ms).
+fn chevron(degrees: f32) -> Icon {
+    let idx = ((degrees / 6.0).round() as i32).clamp(0, 30) as usize;
+    icons::CHEVRON[idx]
 }
 
 /// Draws the header with its border box at `rect`.
@@ -196,7 +181,7 @@ pub fn section_header(
         let icon_rect = Rect::from_min_size(pos2(x, mid(16.0)), vec2(16.0, 16.0));
         icon::paint(
             ui.painter(),
-            FOLDER_ICON,
+            icons::SECTION_FOLDER,
             snap_icon(icon_rect, ppp),
             accent.mix(0.70, v.fg_muted),
             1.0,
@@ -321,7 +306,7 @@ mod tests {
 
     #[test]
     fn chevron_steps_are_cached() {
-        assert!(std::ptr::eq(chevron(180.0), chevron(179.0)));
-        assert!(!std::ptr::eq(chevron(0.0), chevron(180.0)));
+        assert_eq!(chevron(180.0).cache_key(), chevron(179.0).cache_key());
+        assert_ne!(chevron(0.0).cache_key(), chevron(180.0).cache_key());
     }
 }

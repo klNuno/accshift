@@ -61,7 +61,17 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# `wic`: the system's JPEG codec, shared with accshift-egui. The version
+# accesskit_windows and sysinfo already link.
+windows = { version = "0.62", default-features = false, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Imaging",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+] }
 # `lifecycle::deep_link`: the HKCU scheme registration, on the crate
 # tauri-plugin-deep-link 2.4 writes it with.
 windows-registry = "0.100"
@@ -117,3 +127,5 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # Oracle for `tests/platform_time.rs` to verify Windows system DST rules
 # against IANA tzdb across transitions without shipping the embedded tzdb.
 jiff = "0.2.35"
+# The reference JPEG codec for the `wic` tests.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

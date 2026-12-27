@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use egui::{
     pos2, vec2, ColorImage, Context, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions,
 };
-use resvg::tiny_skia;
 
 use crate::theme::Rgba;
 use crate::ui::snap;

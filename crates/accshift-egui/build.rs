@@ -5,8 +5,11 @@
 //
 // The exe also gets what `tauri build` gives `accshift-gui.exe`: the VC
 // runtime linked statically, and its icon, version and manifest resources.
+mod build_icons;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    build_icons::generate();
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if !(windows && msvc) {
