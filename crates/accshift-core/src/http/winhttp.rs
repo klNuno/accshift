@@ -139,7 +139,10 @@ impl BackendClient {
             .port_or_known_default()
             .ok_or_else(|| Error::invalid_url("URL has no port"))?;
 
-        let (session, proxy_auth) = self.session_and_proxy_auth(url, is_https, headers)?;
+        let RequestSession {
+            handle: session,
+            proxy_auth,
+        } = self.session_and_proxy_auth(url, is_https, headers)?;
 
         let host_wide = to_wide(host);
         // SAFETY: `session` is a live session handle and `host_wide` is NUL-terminated.
@@ -252,7 +255,7 @@ impl BackendClient {
         url: &Url,
         is_https: bool,
         headers: &Headers,
-    ) -> Result<(Arc<WinHttpHandle>, Option<(String, String)>), Error> {
+    ) -> Result<RequestSession, Error> {
         // Explicit `Proxy-Authorization` headers on HTTPS would be sent inside
         // the TLS tunnel to the origin server via `WinHttpAddRequestHeaders`.
         if is_https && headers.contains("proxy-authorization") {
@@ -262,7 +265,10 @@ impl BackendClient {
         }
 
         if self.no_proxy {
-            return Ok((Arc::clone(&self.session), None));
+            return Ok(RequestSession {
+                handle: Arc::clone(&self.session),
+                proxy_auth: None,
+            });
         }
 
         if let Some(ref named) = self.explicit_proxy {
@@ -271,21 +277,30 @@ impl BackendClient {
                     "authenticated HTTPS proxies are not supported on Windows",
                 ));
             }
-            return Ok((Arc::clone(&self.session), named.auth.clone()));
+            return Ok(RequestSession {
+                handle: Arc::clone(&self.session),
+                proxy_auth: named.auth.clone(),
+            });
         }
 
         // `AUTOMATIC_PROXY` sessions reject per-request `WINHTTP_OPTION_PROXY`
         // overrides with `ERROR_WINHTTP_OPTION_NOT_SETTABLE` (12011), so env
         // overrides open a matching request-scoped session instead.
         match proxy::resolve_from_env(url) {
-            ProxyResolution::System => Ok((Arc::clone(&self.session), None)),
+            ProxyResolution::System => Ok(RequestSession {
+                handle: Arc::clone(&self.session),
+                proxy_auth: None,
+            }),
             ProxyResolution::Direct => {
                 let ua_wide = self.user_agent.as_deref().map(to_wide);
                 let ua_ptr = ua_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
                 let session = open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NO_PROXY, ptr::null())
                     .map_err(|(_, e)| e)?;
                 configure_tls_protocols(&session);
-                Ok((Arc::new(session), None))
+                Ok(RequestSession {
+                    handle: Arc::new(session),
+                    proxy_auth: None,
+                })
             }
             ProxyResolution::Named(named) => {
                 if is_https && named.auth.is_some() {
@@ -300,10 +315,18 @@ impl BackendClient {
                     open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy_wide.as_ptr())
                         .map_err(|(_, e)| e)?;
                 configure_tls_protocols(&session);
-                Ok((Arc::new(session), named.auth))
+                Ok(RequestSession {
+                    handle: Arc::new(session),
+                    proxy_auth: named.auth,
+                })
             }
         }
     }
+}
+
+struct RequestSession {
+    handle: Arc<WinHttpHandle>,
+    proxy_auth: Option<(String, String)>,
 }
 
 pub(crate) struct BackendBody {
