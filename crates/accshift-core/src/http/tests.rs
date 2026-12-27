@@ -1127,3 +1127,61 @@ fn truncated_chunked_body_returns_body_error() {
 
     server.join().unwrap();
 }
+
+#[test]
+fn one_client_serves_many_threads() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || {
+                let req = read_http_request(&mut stream);
+                let body = req.target;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    thread::scope(|scope| {
+        for t in 0..8 {
+            let client = &client;
+            scope.spawn(move || {
+                for i in 0..25 {
+                    let path = format!("/{t}/{i}");
+                    let text = client
+                        .get(format!("http://{addr}{path}"))
+                        .send()
+                        .and_then(Response::text)
+                        .unwrap();
+                    assert_eq!(text, path);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_connection_that_never_opens_gives_up_in_time() {
+    // TEST-NET-1: no host answers there. Some networks refuse it at once,
+    // which is an error too.
+    let started = Instant::now();
+    client_builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(400))
+        .build()
+        .unwrap()
+        .get("http://192.0.2.1:81/")
+        .send()
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+}

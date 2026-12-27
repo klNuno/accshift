@@ -1,6 +1,6 @@
 //! Blocking HTTP client facade used across accshift.
 //!
-//! Windows uses WinHTTP through `windows-sys` (synchronous mode, one session
+//! Windows uses WinHTTP through `windows-sys` (one session
 //! per [`Client`], TLS 1.2 and 1.3, automatic system proxy plus
 //! `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`). Linux and macOS use `ureq` 3 with
 //! `rustls`, `ring` and the OS certificate store (`rustls-platform-verifier`).

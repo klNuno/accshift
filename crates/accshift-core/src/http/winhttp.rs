@@ -27,22 +27,22 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetCredentials,
     WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
     ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_INVALID_SERVER_RESPONSE,
-    ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_CERT_CN_INVALID,
-    ERROR_WINHTTP_SECURE_CERT_DATE_INVALID, ERROR_WINHTTP_SECURE_CERT_REVOKED,
-    ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE, ERROR_WINHTTP_SECURE_CHANNEL_ERROR,
-    ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_SECURE_INVALID_CA,
-    ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT, SECURITY_FLAG_IGNORE_CERT_CN_INVALID,
-    SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
-    SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-    WINHTTP_ASYNC_RESULT, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY,
-    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE,
-    WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
-    WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
-    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_DISABLE_AUTHENTICATION,
-    WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_ENABLE_SSL_REVOCATION,
-    WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
+    ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_RESEND_REQUEST,
+    ERROR_WINHTTP_SECURE_CERT_CN_INVALID, ERROR_WINHTTP_SECURE_CERT_DATE_INVALID,
+    ERROR_WINHTTP_SECURE_CERT_REVOKED, ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE,
+    ERROR_WINHTTP_SECURE_CHANNEL_ERROR, ERROR_WINHTTP_SECURE_FAILURE,
+    ERROR_WINHTTP_SECURE_INVALID_CA, ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT,
+    SECURITY_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID,
+    SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
+    WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_ASYNC_RESULT, WINHTTP_AUTH_SCHEME_BASIC,
+    WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+    WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+    WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
+    WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
+    WINHTTP_ENABLE_SSL_REVOCATION, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
     WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
     WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
     WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_FEATURE,
@@ -293,7 +293,8 @@ impl AsyncRequest {
         self.raw
     }
 
-    fn send_request(&self, body: &[u8], timeout: Option<Duration>) -> Result<(), Error> {
+    /// `false` when WinHTTP asks for the request to be sent again.
+    fn send_request(&self, body: &[u8], timeout: Option<Duration>) -> Result<bool, Error> {
         let body_len =
             u32::try_from(body.len()).map_err(|_| Error::send("request body too large"))?;
         let body_ptr = if body.is_empty() {
@@ -317,25 +318,26 @@ impl AsyncRequest {
             )
         };
         if ok == 0 {
-            return Err(map_winhttp_error(last_error(), false));
+            return resend_or_error(last_error());
         }
         match self.state.wait_event(timeout)? {
-            AsyncEvent::SendComplete => Ok(()),
-            AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, false)),
+            AsyncEvent::SendComplete => Ok(true),
+            AsyncEvent::RequestError(code) => resend_or_error(code),
             _ => Err(Error::send("unexpected WinHTTP send state")),
         }
     }
 
-    fn receive_response(&self, timeout: Option<Duration>) -> Result<(), Error> {
+    /// `false` when WinHTTP asks for the request to be sent again.
+    fn receive_response(&self, timeout: Option<Duration>) -> Result<bool, Error> {
         self.state.clear_event();
         // SAFETY: `self.raw` is live and has completed `WinHttpSendRequest`.
         let ok = unsafe { WinHttpReceiveResponse(self.raw, ptr::null_mut()) };
         if ok == 0 {
-            return Err(map_winhttp_error(last_error(), false));
+            return resend_or_error(last_error());
         }
         match self.state.wait_event(timeout)? {
-            AsyncEvent::HeadersAvailable => Ok(()),
-            AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, false)),
+            AsyncEvent::HeadersAvailable => Ok(true),
+            AsyncEvent::RequestError(code) => resend_or_error(code),
             _ => Err(Error::send("unexpected WinHTTP response state")),
         }
     }
@@ -576,14 +578,23 @@ impl BackendClient {
         }
 
         let mut proxy_auth_retried = false;
+        let mut resent = false;
         let (status, resp_headers) = loop {
             apply_request_timeouts(request.as_ptr(), timing)?;
             let send_timeout = operation_timeout(timing)?;
-            request.send_request(body, send_timeout)?;
-
-            apply_receive_timeout(request.as_ptr(), timing, false)?;
-            let recv_timeout = operation_timeout(timing)?;
-            request.receive_response(recv_timeout)?;
+            let mut answered = request.send_request(body, send_timeout)?;
+            if answered {
+                apply_receive_timeout(request.as_ptr(), timing, false)?;
+                let recv_timeout = operation_timeout(timing)?;
+                answered = request.receive_response(recv_timeout)?;
+            }
+            if !answered {
+                if resent {
+                    return Err(map_winhttp_error(ERROR_WINHTTP_RESEND_REQUEST, false));
+                }
+                resent = true;
+                continue;
+            }
 
             let status = query_status_code(request.as_ptr())?;
             if is_https && !has_server_cert_context(request.as_ptr()) {
@@ -1033,6 +1044,14 @@ fn last_error() -> u32 {
     unsafe { GetLastError() }
 }
 
+fn resend_or_error(code: u32) -> Result<bool, Error> {
+    if code == ERROR_WINHTTP_RESEND_REQUEST {
+        Ok(false)
+    } else {
+        Err(map_winhttp_error(code, false))
+    }
+}
+
 fn map_winhttp_error(code: u32, is_body: bool) -> Error {
     match code {
         ERROR_WINHTTP_TIMEOUT | ERROR_TIMEOUT => Error::timeout("request timed out"),
@@ -1064,5 +1083,62 @@ fn map_winhttp_error(code: u32, is_body: bool) -> Error {
         )),
         _ if is_body => Error::body(format!("WinHTTP read failed (code {code})")),
         _ => Error::send(format!("WinHTTP request failed (code {code})")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// A dropped response, its body half read, cancels its request at once and
+    /// leaves nothing behind.
+    #[test]
+    fn a_dropped_response_frees_its_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nhi")
+                .unwrap();
+            let _ = done_rx.recv_timeout(Duration::from_secs(10));
+        });
+        let client = BackendClient::new(&ClientConfig {
+            no_proxy: true,
+            ..ClientConfig::default()
+        })
+        .unwrap();
+        let timing = RequestTiming {
+            connect_timeout: None,
+            idle_timeout: Some(Duration::from_secs(10)),
+            total_deadline: None,
+        };
+        let url = Url::parse(&format!("http://{addr}/")).unwrap();
+        let mut response = client
+            .send_once(Method::Get, &url, &Headers::new(), &[], timing)
+            .unwrap();
+        assert!(response.body.read_chunk(&mut [0u8; 8]).unwrap() > 0);
+        let request = response.body.request.as_ref().unwrap();
+        // Leave an operation in flight, as a cancelled read does.
+        request.state.clear_event();
+        assert_ne!(
+            unsafe { WinHttpQueryDataAvailable(request.as_ptr(), ptr::null_mut()) },
+            0
+        );
+        let state = Arc::downgrade(&request.state);
+
+        let started = Instant::now();
+        drop(response);
+        // WinHTTP's own reference goes just after the wait in `drop` ends.
+        while state.strong_count() > 0 {
+            assert!(started.elapsed() < Duration::from_secs(5), "leaked");
+            std::thread::yield_now();
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = done_tx.send(());
+        server.join().unwrap();
     }
 }
