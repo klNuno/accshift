@@ -16,11 +16,13 @@ struct Machine {
     _config: std::sync::MutexGuard<'static, ()>,
 }
 
-/// The shipped descriptor, which never closes nor starts the app of the machine
-/// that runs the tests.
-fn harmless() -> Descriptor {
+fn shipped() -> Descriptor {
     let mut loaded = load_embedded().0.into_iter();
-    let mut chatgpt = loaded.find(|found| found.id == "chatgpt").unwrap();
+    loaded.find(|found| found.id == "chatgpt").unwrap()
+}
+
+/// Never closes nor starts the app of the machine that runs the tests.
+fn harmless(mut chatgpt: Descriptor) -> Descriptor {
     for profile in chatgpt.os.values_mut() {
         profile.close.processes.clear();
         profile.close.inside_install_dir.clear();
@@ -30,8 +32,8 @@ fn harmless() -> Descriptor {
     chatgpt
 }
 
-fn on(root: &Path, origin: DescriptorOrigin) -> DescriptorService {
-    DescriptorService::new(harmless(), origin)
+fn on(root: &Path, chatgpt: Descriptor, origin: DescriptorOrigin) -> DescriptorService {
+    DescriptorService::new(chatgpt, origin)
         .with_environment([("USERPROFILE", root.join("home").display().to_string())])
 }
 
@@ -46,7 +48,7 @@ fn machine(tag: &str, origin: DescriptorOrigin) -> Machine {
     fs::write(root.join("home/.codex/config.toml"), "model = \"kept\"").unwrap();
     Machine {
         ctx: Arc::new(TempCtx { root: root.clone() }),
-        service: on(&root, origin),
+        service: on(&root, harmless(shipped()), origin),
         root,
         _config,
     }
@@ -160,7 +162,7 @@ fn accounts_added_with_a_personal_descriptor_are_kept() {
     let mut pc = machine("personal", personal).with_two_accounts();
     config_bridge::set_label(&*pc.ctx, "chatgpt", ADA, "Work").unwrap();
 
-    pc.service = on(&pc.root, DescriptorOrigin::Embedded);
+    pc.service = on(&pc.root, harmless(shipped()), DescriptorOrigin::Embedded);
     let mut kept = named();
     kept[0].1 = "Work".into();
     assert_eq!(pc.listed(), kept);
@@ -189,6 +191,23 @@ fn a_session_with_no_account_is_never_erased() {
         assert_eq!(named, Some("ChatGPT"), "{error}");
     }
     assert_eq!(pc.live(), Some(key));
+}
+
+/// The `codex` command shares the session and is never closed.
+#[test]
+fn only_the_app_of_the_package_is_closed_then_started_again() {
+    let pc = machine("plan", DescriptorOrigin::Embedded).with_two_accounts();
+    let service = on(&pc.root, shipped(), DescriptorOrigin::Embedded);
+    let plan = service.plan_switch(&*pc.ctx, ADA).unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let steps = |action| plan.steps.iter().filter(move |s| s.action == action);
+    let closed: Vec<_> = steps(PlanAction::Close).collect();
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0].target, "ChatGPT.exe");
+    let package = "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0";
+    assert!(closed[0].note.contains(package), "{}", closed[0].note);
+    assert_eq!(steps(PlanAction::Restore).count(), 1);
+    assert_eq!(steps(PlanAction::Launch).count(), 1);
 }
 
 /// The older app, "ChatGPT Classic", is another package with its own sign-in.
