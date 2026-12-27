@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::lifecycle::boot::{track_update, truncate_log};
@@ -26,7 +26,10 @@ use accshift_app::lifecycle::updater::{
     InstallerHost, SystemInstaller, Update, Updater, UpdaterConfig,
 };
 use accshift_app::lifecycle::{process, UPDATE_CHECK_DELAY};
+use accshift_app::real::LOCK_TIMEOUT;
 use accshift_app::text::Text;
+use accshift_core::lock::{acquire_exclusive, LockError, LockGuard};
+use accshift_core::AppContext;
 use egui::Context;
 
 use super::settings_panel::UpdateStatus;
@@ -223,6 +226,24 @@ struct Apply {
     main_tasks: Sender<MainTask>,
     wake: Context,
     marker: Option<PathBuf>,
+}
+
+/// The operation lock, held until the Windows installer has started and the
+/// app exits. The installer ends every `accshift-gui.exe`, which is also what
+/// runs a CLI command: the install waits for a running switch, and
+/// `accshift_core::lock::install_under_way` keeps the next ones out once the
+/// app is gone. The session watch that follows a CLI switch holds no lock: an
+/// install may cut it.
+pub(super) fn hold_operations(
+    ctx: &dyn AppContext,
+    timeout: Duration,
+) -> Result<Option<LockGuard>, String> {
+    match acquire_exclusive(ctx, timeout) {
+        Ok(guard) => Ok(Some(guard)),
+        // A lock file that cannot be opened must not block every update.
+        Err(LockError::Io(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 impl Apply {
@@ -463,8 +484,20 @@ impl AppModel {
             self.updates.main_tasks.0.clone(),
             self.updates.marker.clone(),
         );
+        // Elsewhere the files are replaced under the running processes, and
+        // the package manager may wait for a password first.
+        let backend = (cfg!(windows) && matches!(command, UpdateCommand::Install { .. }))
+            .then(|| self.real_backend.clone())
+            .flatten();
         std::thread::spawn(move || {
-            let result = update_flow::run_command(&updater, command, &host);
+            let held = backend.map_or(Ok(None), |real| {
+                hold_operations(&**real.context(), LOCK_TIMEOUT)
+            });
+            let result = match &held {
+                Ok(_) => update_flow::run_command(&updater, command, &host),
+                Err(error) => Some(CommandResult::Installed(Err(error.clone()))),
+            };
+            drop(held);
             if tx.send(result).is_ok() {
                 wake.request_repaint();
             }
@@ -510,7 +543,7 @@ impl Updates {
     }
 
     /// How long until the next background check, if one is scheduled.
-    pub(super) fn due_in_for_test(&self) -> Option<std::time::Duration> {
+    pub(super) fn due_in_for_test(&self) -> Option<Duration> {
         self.due
             .map(|due| due.saturating_duration_since(Instant::now()))
     }

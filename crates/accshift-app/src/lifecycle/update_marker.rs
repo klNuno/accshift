@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The marker's file name in the app's local data folder.
-pub const FILE_NAME: &str = "update-install.json";
+pub const FILE_NAME: &str = accshift_core::lock::INSTALL_MARKER;
 
 /// The marker in `dir`, the app's local data folder.
 pub fn path_in(dir: &Path) -> PathBuf {

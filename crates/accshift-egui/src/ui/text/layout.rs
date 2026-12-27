@@ -426,11 +426,6 @@ pub fn ready(ctx: &Context, style: &TextStyle) -> bool {
     .is_some_and(|r| ctx.fonts(|f| f.definitions().families.contains_key(&r.family)))
 }
 
-/// Whether faces carry a glyph rasterizer (DirectWrite on Windows).
-fn glyph_rasterizer() -> bool {
-    cfg!(windows)
-}
-
 /// The fallback family of each kind `text` needs, by slot; `None` (and a
 /// repaint) while one is not bound to the fonts yet.
 fn bound_fallback_families(
@@ -496,10 +491,10 @@ fn line_width(glyphs: &[Glyph], wraps: bool, spacing: f32) -> f32 {
 /// Puts a row's glyphs on the baseline `target` (points from the row's
 /// top), their quads with them. The pen runs in device px from `lead`:
 /// egui puts every CJK glyph on a whole pixel (no sub-pixel bins for
-/// them), Skia on a quarter pixel like the rest. With a glyph rasterizer
-/// the vendored epaint bins them already.
+/// them), Skia on a quarter pixel like the rest. On Windows, where faces
+/// carry a rasterizer, the vendored epaint bins them already.
 fn place_glyphs(row: &mut Row, target: f32, lead: f32, spacing: f32, ppp: f32) {
-    let bin_han = !glyph_rasterizer();
+    let bin_han = !cfg!(windows);
     let mut pen = lead;
     for (k, glyph) in row.glyphs.iter_mut().enumerate() {
         if k > 0 {

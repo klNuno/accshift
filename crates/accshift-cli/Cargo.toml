@@ -5,9 +5,18 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
+[lib]
+name = "accshift_cli"
+path = "src/lib.rs"
+
 [[bin]]
-name = "accshift"
+name = "accshift-full"
 path = "src/main.rs"
+
+[[test]]
+name = "conpty_cli"
+path = "tests/conpty_cli.rs"
+harness = false
 
 [dependencies]
 accshift-core = { path = "../accshift-core" }
@@ -24,6 +33,16 @@ unicode-width = { workspace = true }
 # readers, and these tests hold them to the app's sanitizers. Never linked
 # into the shipped binary.
 accshift-app = { path = "../accshift-app" }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
 
 [build-dependencies]
 serde_json = "1"

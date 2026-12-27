@@ -22,10 +22,14 @@ The `.app` bundles the CLI inside `Contents/MacOS`. Symlink it onto your `PATH`,
 for example into `/usr/local/bin`. A standalone
 [`accshift-cli-macos-arm64`](https://github.com/klNuno/accshift/releases/latest/download/accshift-cli-macos-arm64) binary is also on Releases.
 
-Building from source (`cargo build --release -p accshift-cli`) produces the binary at
-`<target-directory>/release/accshift`, or `accshift.exe` on Windows. The target
-directory defaults to `target/`; Cargo configuration or `CARGO_TARGET_DIR` can
-override it.
+Building from source (`cargo build --release -p accshift-cli`) produces the
+standalone binary at `<target-directory>/release/accshift-full` (or
+`accshift-full.exe` on Windows). The installers instead pack the thin launcher
+from `accshift-launcher` (`<target-directory>/release/accshift`, or
+`accshift.exe` on Windows), which runs the CLI inside the sibling
+`accshift-gui` binary (falling back to `accshift-egui` in `target/release`).
+The target directory defaults to `target/`; Cargo configuration or
+`CARGO_TARGET_DIR` can override it.
 
 ## Commands
 
@@ -292,7 +296,8 @@ meaning what it means here.
 
 Code 4 is retryable: the GUI and the CLI share one config, so a mutating
 operation takes an exclusive lock and a second one waits rather than corrupting
-it. Retry once the other instance finishes.
+it. On Windows, a switch is also refused while an update installs. Retry once
+the other instance finishes.
 
 Codes 6 and 7 are deliberate refusals, not failures. Every subcommand respects
 the "Allow the accshift CLI" setting. Switching also checks the PIN lock
@@ -304,7 +309,7 @@ lock does and does not protect is covered in the
 Code 7 covers every subcommand, `platforms`, `descriptors` and all of `diag`
 included, and the check runs before the command is handed its arguments, so a
 refused run reads nothing and writes nothing. There is no exemption list: the
-`CLI_GATE_EXEMPT` const in `crates/accshift-cli/src/main.rs` is empty on
+`CLI_GATE_EXEMPT` const in `crates/accshift-cli/src/lib.rs` is empty on
 purpose. Until 1.0.4 the toggle only covered `list`, `switch` and `dry-run`, so
 `diag bundle` still wrote a report carrying the redacted config summary on a
 machine whose owner had switched the CLI off. Diagnostics stay reachable

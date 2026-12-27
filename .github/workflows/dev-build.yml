@@ -88,18 +88,72 @@ jobs:
       - name: Build the installers (unsigned, no updater artifacts)
         run: node crates/accshift-egui/bundle/bundle.mjs --build --no-updater
 
+      # End-to-end check on the shipped release pair: launcher next to
+      # `accshift-gui`, through pipes (Unix: on scratch folders).
+      - name: Smoke test the release launcher and GUI
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const { spawnSync } = require("node:child_process");
+            const ext = process.platform === "win32" ? ".exe" : "";
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accshift-smoke-"));
+            const cfg = path.join(dir, "cfg");
+            fs.mkdirSync(cfg);
+            try {
+              const launcher = path.join(dir, "accshift" + ext);
+              const gui = path.join(dir, "accshift-gui" + ext);
+              fs.copyFileSync(path.join("target", "release", "accshift" + ext), launcher);
+              fs.copyFileSync(path.join("target", "release", "accshift-egui" + ext), gui);
+              const env = process.platform === "win32"
+                ? process.env
+                : { ...process.env, HOME: cfg, XDG_CONFIG_HOME: cfg, XDG_DATA_HOME: cfg, XDG_CACHE_HOME: cfg };
+              const run = (args) => spawnSync(launcher, args, { encoding: "utf8", env });
+
+              const ver = run(["--version"]);
+              if (ver.status !== 0 || !/^accshift \d+\.\d+\.\d+$/.test(ver.stdout.trim())) {
+                throw new Error(`unexpected --version (${ver.status}): ${ver.stdout} ${ver.stderr}`);
+              }
+
+              const help = run(["--help"]);
+              if (help.status !== 0 || !help.stdout.includes("Usage: accshift ")) {
+                throw new Error(`unexpected --help (${help.status}): ${help.stdout} ${help.stderr}`);
+              }
+
+              const plat = run(["platforms", "--json"]);
+              if (plat.status !== 0) {
+                throw new Error(`platforms --json failed (${plat.status}): ${plat.stdout} ${plat.stderr}`);
+              }
+              const parsed = JSON.parse(plat.stdout);
+              if (parsed.schema !== "accshift.v1" || !parsed.ok || parsed.command !== "platforms") {
+                throw new Error(`unexpected platforms JSON: ${plat.stdout}`);
+              }
+
+              const bad = run(["no-such-command"]);
+              if (bad.status !== 2) {
+                throw new Error(`expected clap exit code 2, got ${bad.status}`);
+              }
+              console.log(`release smoke ok: ${ver.stdout.trim()} (${parsed.data.platforms.length} platforms)`);
+            } finally {
+              fs.rmSync(dir, { recursive: true, force: true });
+            }
+          '
+
       # Same floor as release.yml: a newer runner glibc breaks older distros.
       - name: Check the glibc floor
         if: runner.os == 'Linux'
         run: |
           floor="2.35"
-          bin=target/x86_64-unknown-linux-gnu/release/accshift-gui
-          need=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
-          echo "$bin needs glibc $need (floor $floor)"
-          if [ "$(printf '%s\n%s\n' "$floor" "$need" | sort -V | tail -1)" != "$floor" ]; then
-            echo "$bin needs glibc $need, above the $floor floor" >&2
-            exit 1
-          fi
+          for bin in target/x86_64-unknown-linux-gnu/release/accshift-gui target/release/accshift; do
+            need=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+            echo "$bin needs glibc $need (floor $floor)"
+            if [ "$(printf '%s\n%s\n' "$floor" "$need" | sort -V | tail -1)" != "$floor" ]; then
+              echo "$bin needs glibc $need, above the $floor floor" >&2
+              exit 1
+            fi
+          done
 
       - name: Compress macOS .app bundle
         if: matrix.os == 'macos-latest'
