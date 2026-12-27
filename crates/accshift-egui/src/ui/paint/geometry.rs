@@ -18,8 +18,25 @@ pub(crate) fn premul(c: Rgba, opacity: f32) -> [f32; 4] {
 }
 
 pub(crate) fn to_color32(p: [f32; 4]) -> Color32 {
-    let q = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    let q = |v: f32| round_u8(v * 255.0);
     Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))
+}
+
+/// `v.round()` held in a byte. `f32::round` is a library call on x86-64,
+/// four of them per pixel of a gradient.
+pub(super) fn round_u8(v: f32) -> u8 {
+    let v = v.clamp(0.0, 255.0);
+    let floor = v as u8;
+    floor + u8::from(v - f32::from(floor) >= 0.5)
+}
+
+/// `v.rem_euclid(len)`, without its library call for a `v` already inside.
+pub(super) fn wrap(v: f32, len: f32) -> f32 {
+    if (0.0..len).contains(&v) {
+        v
+    } else {
+        v.rem_euclid(len)
+    }
 }
 
 pub(super) fn scale_color(c: Color32, k: f32) -> Color32 {

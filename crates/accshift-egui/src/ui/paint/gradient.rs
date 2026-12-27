@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use egui::{pos2, vec2, Color32, ColorImage, Painter, Pos2, Rect, Vec2};
 
 use super::geometry::{
-    cached_texture, premul, quantize, quarter, scale_color, to_color32, BoxGeometry,
+    cached_texture, premul, quantize, quarter, scale_color, to_color32, wrap, BoxGeometry,
 };
 use super::mesh::fill_rrect;
 use super::types::{ColorStop, Gradient, Length, LinearDirection, RadialShape, RadialSize};
@@ -155,7 +155,7 @@ fn render_gradient(
     // Colour at a point in texture pixels, tiled like background-repeat.
     let at = |q: Vec2| {
         let p = q - tile_origin;
-        let p = vec2(p.x.rem_euclid(w), p.y.rem_euclid(h));
+        let p = vec2(wrap(p.x, w), wrap(p.y, h));
         let t = match &eval {
             Eval::Linear { dir, len } => (p - vec2(w, h) / 2.0).dot(*dir) / len.max(1e-6) + 0.5,
             Eval::Radial { center, radii } => ((p - *center) / *radii).length(),
@@ -165,7 +165,7 @@ fn render_gradient(
     // A pixel cut by a tile seam averages both tiles, as Skia's coverage of
     // each tile does; every other pixel takes its centre.
     let seam = |c: f32, o: f32, len: f32| {
-        let d = (c - o).rem_euclid(len);
+        let d = wrap(c - o, len);
         d < 0.5 || len - d < 0.5
     };
     let mut pixels = Vec::with_capacity(size[0] * size[1]);

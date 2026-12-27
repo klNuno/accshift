@@ -1,6 +1,6 @@
 use egui::{pos2, vec2, Rect, Vec2};
 
-use super::geometry::{BoxGeometry, RRect};
+use super::geometry::{round_u8, wrap, BoxGeometry, RRect};
 use super::gradient::resolve_stops;
 use super::shadow::render_shadow_mask;
 use super::*;
@@ -99,4 +99,22 @@ fn gaussian_mask_is_half_on_the_edge() {
     assert!((edge - 128).abs() <= 4, "edge {edge}");
     assert!(a(50, 50) >= 254);
     assert!(a(5, 50) < 3);
+}
+
+#[test]
+fn the_fast_paths_equal_the_library_calls() {
+    for i in -4096..=(260 * 4096) {
+        let v = i as f32 / 4096.0;
+        assert_eq!(round_u8(v), v.round().clamp(0.0, 255.0) as u8, "{v}");
+    }
+    let below_half = 0.5f32.next_down();
+    for v in [below_half, 254.5, 254.5f32.next_down(), f32::NAN, f32::MAX] {
+        assert_eq!(round_u8(v), v.round().clamp(0.0, 255.0) as u8, "{v}");
+    }
+    for len in [1.0f32, 56.0, 84.25] {
+        for i in -2048..2048 {
+            let v = i as f32 / 8.0;
+            assert_eq!(wrap(v, len).to_bits(), v.rem_euclid(len).to_bits(), "{v}");
+        }
+    }
 }
