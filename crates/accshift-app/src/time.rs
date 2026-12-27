@@ -186,6 +186,16 @@ mod tz_impl {
         if id == TIME_ZONE_ID_INVALID {
             return TimeZone::UTC;
         }
+        zone_from_info(info)
+    }
+
+    /// `SystemTimeToTzSpecificLocalTimeEx` applies the rules of the named key
+    /// even when Windows is told not to adjust for daylight saving time, and
+    /// fails without a name: Windows' clock is at the standard offset then.
+    fn zone_from_info(info: DYNAMIC_TIME_ZONE_INFORMATION) -> TimeZone {
+        if info.DynamicDaylightTimeDisabled || info.TimeZoneKeyName[0] == 0 {
+            return fixed_zone(-info.Bias.saturating_add(info.StandardBias));
+        }
         TimeZone(WinZone::Dynamic(Arc::new(DynamicZone::new(info))))
     }
 
@@ -370,14 +380,11 @@ mod tz_impl {
         #[test]
         fn daylight_saving_switched_off_in_windows_is_followed() {
             let mut info = lookup_windows_key("Romance Standard Time").unwrap().info;
-            let zone = |info| TimeZone(WinZone::Dynamic(Arc::new(DynamicZone::new(info))));
             // 2025-07-09 21:30 UTC.
             let hour = |zone: TimeZone| zone.to_civil(1_752_096_600).unwrap().hour;
-            assert_eq!(hour(zone(info)), 23);
+            assert_eq!(hour(zone_from_info(info)), 23);
             info.DynamicDaylightTimeDisabled = true;
-            info.StandardDate = SYSTEMTIME::default();
-            info.DaylightDate = SYSTEMTIME::default();
-            assert_eq!(hour(zone(info)), 22);
+            assert_eq!(hour(zone_from_info(info)), 22);
         }
 
         #[test]
