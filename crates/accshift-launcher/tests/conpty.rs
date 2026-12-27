@@ -28,18 +28,20 @@ mod win {
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicU64, Ordering};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetHandleInformation, HANDLE, INVALID_HANDLE_VALUE,
+        CloseHandle, GetHandleInformation, HANDLE, INVALID_HANDLE_VALUE, STATUS_CONTROL_C_EXIT,
+        WAIT_OBJECT_0,
     };
-    use windows_sys::Win32::Storage::FileSystem::ReadFile;
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
     use windows_sys::Win32::System::Console::{
-        ClosePseudoConsole, CreatePseudoConsole, GetConsoleMode, GetStdHandle, SetConsoleMode,
-        COORD, ENABLE_ECHO_INPUT, HPCON, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        ClosePseudoConsole, CreatePseudoConsole, GetConsoleMode, GetStdHandle,
+        SetConsoleCtrlHandler, SetConsoleMode, COORD, ENABLE_ECHO_INPUT, HPCON, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
         InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
-        EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+        EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
         PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
 
@@ -54,6 +56,7 @@ mod win {
 
         test_conpty_tty_and_human_output();
         test_conpty_preserves_redirected_stdout();
+        test_pin_prompt_answers_and_ctrl_c();
         ExitCode::SUCCESS
     }
 
@@ -101,6 +104,10 @@ mod win {
         let stdin_tty = is_console(STD_INPUT_HANDLE);
 
         match mode.as_str() {
+            // The real command, as the GUI runs it.
+            "switch" => ExitCode::from(accshift_cli::run(
+                std::iter::once(OsString::from(mode)).chain(args),
+            )),
             "tty-check" => {
                 let echo_ok = test_echo_toggle();
                 println!(
@@ -160,6 +167,14 @@ mod win {
     }
 
     fn run_in_conpty(cmdline_str: &str) -> (u32, String) {
+        run_in_conpty_typing(cmdline_str, None)
+    }
+
+    /// `typed` is a text to wait for on the screen, then the keys to send.
+    fn run_in_conpty_typing(
+        cmdline_str: &str,
+        typed: Option<(&'static str, &'static [u8])>,
+    ) -> (u32, String) {
         let mut pty_in_read: HANDLE = null_mut();
         let mut pty_in_write: HANDLE = null_mut();
         let mut pty_out_read: HANDLE = null_mut();
@@ -198,7 +213,9 @@ mod win {
         }
 
         let out_handle = pty_out_read as usize;
+        let in_handle = pty_in_write as usize;
         let reader = std::thread::spawn(move || {
+            let mut typed = typed;
             let handle = out_handle as HANDLE;
             let mut collected = Vec::new();
             let mut buf = [0u8; 4096];
@@ -217,6 +234,22 @@ mod win {
                     break;
                 }
                 collected.extend_from_slice(&buf[..read as usize]);
+                if let Some((prompt, keys)) = typed {
+                    if String::from_utf8_lossy(&collected).contains(prompt) {
+                        typed = None;
+                        let mut written = 0u32;
+                        let ok = unsafe {
+                            WriteFile(
+                                in_handle as HANDLE,
+                                keys.as_ptr(),
+                                keys.len() as u32,
+                                &mut written,
+                                null_mut(),
+                            )
+                        };
+                        assert_ne!(ok, 0, "write keys to the console");
+                    }
+                }
             }
             unsafe {
                 CloseHandle(handle);
@@ -287,16 +320,18 @@ mod win {
         );
 
         let mut exit_code: u32 = 1;
-        unsafe {
+        let ended = unsafe {
             CloseHandle(pi.hThread);
-            WaitForSingleObject(pi.hProcess, INFINITE);
+            let ended = WaitForSingleObject(pi.hProcess, 60_000);
             GetExitCodeProcess(pi.hProcess, &mut exit_code);
             CloseHandle(pi.hProcess);
             ClosePseudoConsole(hpc);
             CloseHandle(pty_in_write);
-        }
+            ended
+        };
 
         let output = reader.join().expect("reader thread");
+        assert_eq!(ended, WAIT_OBJECT_0, "still running: {output:?}");
         (exit_code, output)
     }
 
@@ -333,5 +368,43 @@ mod win {
             file_text.contains("ACCSHIFT_REDIRECT_OK stdout_tty=false stdin_tty=true utf8=café"),
             "redirected stdout was clobbered or lost: file={file_text:?} pty={pty_output:?}"
         );
+    }
+
+    /// The hidden PIN question of a real `switch`: a wrong PIN is read and
+    /// refused, Ctrl+C ends the command and the launcher with it.
+    fn test_pin_prompt_answers_and_ctrl_c() {
+        let (dir, launcher) = setup_pair("pin");
+        let config = dir.0.join("config");
+        let root = Some(config.clone());
+        let app_dirs = accshift_core::app_dirs::AppDirs::new(accshift_core::app_dirs::BaseDirs {
+            config: root.clone(),
+            data: root.clone(),
+            local_data: root.clone(),
+            cache: root,
+        });
+        let settings = accshift_core::storage::client_store_path(
+            &app_dirs,
+            accshift_core::storage::STORE_SETTINGS,
+        )
+        .expect("settings path");
+        let hash = accshift_core::pin::hash_pin_code("1234").expect("hash");
+        fs::create_dir_all(settings.parent().expect("settings parent")).expect("create config");
+        fs::write(
+            &settings,
+            format!(r#"{{"pinEnabled":true,"pinHash":"{hash}"}}"#),
+        )
+        .expect("write settings");
+        std::env::set_var("ACCSHIFT_CLI_TEST_DIR", &config);
+        // A parent that ignores Ctrl+C passes that on to its children.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+
+        let cmd = format!("\"{}\" switch roblox no-such-account", launcher.display());
+        let (code, output) = run_in_conpty_typing(&cmd, Some(("Enter PIN:", b"0000\r")));
+        assert_eq!(code, 6, "wrong PIN: {output:?}");
+        assert!(output.contains("Incorrect PIN"), "{output:?}");
+        assert!(!output.contains("0000"), "the PIN was shown: {output:?}");
+
+        let (code, output) = run_in_conpty_typing(&cmd, Some(("Enter PIN:", b"\x03")));
+        assert_eq!(code, STATUS_CONTROL_C_EXIT as u32, "Ctrl+C: {output:?}");
     }
 }
