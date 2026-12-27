@@ -14,7 +14,7 @@
 
 use std::mem::ManuallyDrop;
 
-use windows::core::{GUID, PWSTR};
+use windows::core::{w, GUID, PWSTR};
 use windows::Win32::Foundation::{HGLOBAL, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatBmp, GUID_ContainerFormatIco,
@@ -370,52 +370,13 @@ pub fn encode_jpeg_bgr(
 
 /// Configures WIC JPEG quality (`0.01..=1.0`) and 4:4:4 chroma subsampling.
 unsafe fn set_jpeg_options(bag: &IPropertyBag2, quality: u8) -> Result<(), String> {
-    const QUALITY_NAME: &[u16] = &[
-        b'I' as u16,
-        b'm' as u16,
-        b'a' as u16,
-        b'g' as u16,
-        b'e' as u16,
-        b'Q' as u16,
-        b'u' as u16,
-        b'a' as u16,
-        b'l' as u16,
-        b'i' as u16,
-        b't' as u16,
-        b'y' as u16,
-        0,
-    ];
-    const SUBSAMPLING_NAME: &[u16] = &[
-        b'J' as u16,
-        b'p' as u16,
-        b'e' as u16,
-        b'g' as u16,
-        b'Y' as u16,
-        b'C' as u16,
-        b'r' as u16,
-        b'C' as u16,
-        b'b' as u16,
-        b'S' as u16,
-        b'u' as u16,
-        b'b' as u16,
-        b's' as u16,
-        b'a' as u16,
-        b'm' as u16,
-        b'p' as u16,
-        b'l' as u16,
-        b'i' as u16,
-        b'n' as u16,
-        b'g' as u16,
-        0,
-    ];
-
     let props = [
         PROPBAG2 {
-            pstrName: PWSTR(QUALITY_NAME.as_ptr().cast_mut()),
+            pstrName: PWSTR(w!("ImageQuality").as_ptr().cast_mut()),
             ..Default::default()
         },
         PROPBAG2 {
-            pstrName: PWSTR(SUBSAMPLING_NAME.as_ptr().cast_mut()),
+            pstrName: PWSTR(w!("JpegYCrCbSubsampling").as_ptr().cast_mut()),
             ..Default::default()
         },
     ];
