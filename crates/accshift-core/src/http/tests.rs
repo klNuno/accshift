@@ -1185,3 +1185,75 @@ fn a_connection_that_never_opens_gives_up_in_time() {
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
 }
+
+/// HTTP/1.0 style: no length, the server closes to end the body.
+#[test]
+fn a_body_ended_by_the_close_is_whole() {
+    let (addr, server) = spawn_server(1, |req, stream| {
+        assert_eq!(req.header("accept"), Some("*/*"));
+        stream
+            .write_all(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nall of it")
+            .unwrap();
+    });
+    let client = client_builder().no_proxy().build().unwrap();
+    let text = client.get(format!("http://{addr}/")).send().unwrap();
+    assert_eq!(text.text().unwrap(), "all of it");
+    server.join().unwrap();
+}
+
+/// Many requests on one kept connection, then the server closes it without
+/// a word: the next request opens another.
+#[test]
+fn a_kept_connection_is_used_again_and_replaced_when_it_dies() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let conns = Arc::new(Mutex::new(0));
+    let seen = Arc::clone(&conns);
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            *seen.lock().unwrap() += 1;
+            for _ in 0..50 {
+                read_http_request(&mut stream);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .unwrap();
+            }
+        }
+    });
+    let client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    for i in 0..100 {
+        let text = client
+            .get(format!("http://{addr}/{i}"))
+            .send()
+            .and_then(Response::text);
+        assert_eq!(text.unwrap(), "ok", "request {i}");
+    }
+    server.join().unwrap();
+    assert_eq!(*conns.lock().unwrap(), 2);
+}
+
+/// A body that failed once is never read as finished.
+#[test]
+fn a_failed_body_stays_failed() {
+    let (addr, server) = spawn_server(1, |_, stream| {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n")
+            .unwrap();
+        thread::sleep(Duration::from_millis(600));
+    });
+    let client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    let mut response = client.get(format!("http://{addr}/")).send().unwrap();
+    let mut buf = [0u8; 64];
+    while response.read_chunk(&mut buf).is_ok_and(|n| n > 0) {}
+    assert!(response.read_chunk(&mut buf).is_err());
+    server.join().unwrap();
+}

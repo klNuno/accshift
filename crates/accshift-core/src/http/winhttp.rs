@@ -3,19 +3,22 @@
 //! Uses `WINHTTP_FLAG_ASYNC` with one session handle per [`super::Client`] and
 //! a request-scoped `Condvar` waiter so wall-clock total timeouts strictly
 //! bound every phase (DNS, connect, TLS, trickling headers, and body reads).
-//! Dropping [`AsyncRequest`] cancels any in-flight I/O via `WinHttpCloseHandle`
-//! and waits for `WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING` before returning,
-//! guaranteeing WinHTTP never touches caller buffers after cancellation.
+//! Every buffer WinHTTP reads or writes on its own threads lives in
+//! [`AsyncState`], which its callback context keeps alive until
+//! `WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING`. Dropping [`AsyncRequest`] cancels
+//! the I/O and returns at once, however long WinHTTP takes to let go (a DNS,
+//! proxy script or certificate revocation lookup).
 
 use super::proxy::{self, NamedProxy, ProxyResolution};
 use super::{
     is_loopback_host, ClientConfig, Error, Headers, Method, RequestTiming, Response, StatusCode,
 };
 use base64::Engine as _;
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use url::Url;
 use windows_sys::Win32::Foundation::{
@@ -100,70 +103,68 @@ enum AsyncEvent {
     RequestError(u32),
 }
 
-struct AsyncInner {
-    event: Option<AsyncEvent>,
-    closed: bool,
-}
+/// The most one read asks for, as the callers' buffers.
+const CHUNK: usize = 8192;
 
 struct AsyncState {
-    mu: Mutex<AsyncInner>,
+    event: Mutex<Option<AsyncEvent>>,
     cv: Condvar,
+    /// The request body, read by WinHTTP while it sends.
+    body: Box<[u8]>,
+    /// Written by WinHTTP between a read and its `READ_COMPLETE`, touched by
+    /// us only after that event.
+    chunk: UnsafeCell<[u8; CHUNK]>,
 }
 
+// SAFETY: `chunk` is the only field without its own synchronisation. One
+// `AsyncRequest` starts one operation at a time, and reads `chunk` once the
+// event that ends the operation came through the mutex.
+unsafe impl Send for AsyncState {}
+unsafe impl Sync for AsyncState {}
+
 impl AsyncState {
-    fn new() -> Self {
+    fn new(body: &[u8]) -> Self {
         Self {
-            mu: Mutex::new(AsyncInner {
-                event: None,
-                closed: false,
-            }),
+            event: Mutex::new(None),
             cv: Condvar::new(),
+            body: body.into(),
+            chunk: UnsafeCell::new([0; CHUNK]),
         }
     }
 
+    fn slot(&self) -> MutexGuard<'_, Option<AsyncEvent>> {
+        self.event.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn clear_event(&self) {
-        let mut guard = self.mu.lock().unwrap_or_else(|p| p.into_inner());
-        guard.event = None;
+        *self.slot() = None;
     }
 
     fn push(&self, event: AsyncEvent) {
-        let mut guard = self.mu.lock().unwrap_or_else(|p| p.into_inner());
-        guard.event = Some(event);
+        *self.slot() = Some(event);
         self.cv.notify_one();
     }
 
     fn wait_event(&self, timeout: Option<Duration>) -> Result<AsyncEvent, Error> {
-        let mut guard = self.mu.lock().unwrap_or_else(|p| p.into_inner());
-        match timeout {
-            None => loop {
-                if let Some(ev) = guard.event.take() {
-                    return Ok(ev);
-                }
-                if guard.closed {
-                    return Err(Error::send("WinHTTP request closed unexpectedly"));
-                }
-                guard = self.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
-            },
-            Some(limit) => {
-                let deadline = Instant::now() + limit;
-                loop {
-                    if let Some(ev) = guard.event.take() {
-                        return Ok(ev);
-                    }
-                    if guard.closed {
-                        return Err(Error::send("WinHTTP request closed unexpectedly"));
-                    }
-                    let now = Instant::now();
-                    if now >= deadline {
+        let deadline = timeout.map(|limit| Instant::now() + limit);
+        let mut slot = self.slot();
+        loop {
+            if let Some(event) = slot.take() {
+                return Ok(event);
+            }
+            slot = match deadline {
+                None => self.cv.wait(slot).unwrap_or_else(|p| p.into_inner()),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
                         return Err(Error::timeout("request timed out"));
                     }
-                    let (next, _) = self
-                        .cv
-                        .wait_timeout(guard, deadline - now)
-                        .unwrap_or_else(|p| p.into_inner());
-                    guard = next;
+                    self.cv
+                        .wait_timeout(slot, left)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0
                 }
-            }
+            };
         }
     }
 }
@@ -209,11 +210,6 @@ unsafe extern "system" fn winhttp_status_callback(
             state.push(AsyncEvent::RequestError(code));
         }
         WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING => {
-            {
-                let mut guard = state.mu.lock().unwrap_or_else(|p| p.into_inner());
-                guard.closed = true;
-                state.cv.notify_all();
-            }
             // SAFETY: Final callback for this handle; release WinHTTP's `Arc`.
             unsafe {
                 drop(Arc::from_raw(context as *const AsyncState));
@@ -233,11 +229,11 @@ struct AsyncRequest {
 unsafe impl Send for AsyncRequest {}
 
 impl AsyncRequest {
-    fn new(raw: *mut c_void) -> Result<Self, Error> {
+    fn new(raw: *mut c_void, body: &[u8]) -> Result<Self, Error> {
         if raw.is_null() {
             return Err(map_winhttp_error(last_error(), false));
         }
-        let state = Arc::new(AsyncState::new());
+        let state = Arc::new(AsyncState::new(body));
         let context = Arc::into_raw(Arc::clone(&state)) as usize;
 
         // SAFETY: `raw` is a live request handle and `context` is a `usize`.
@@ -294,7 +290,8 @@ impl AsyncRequest {
     }
 
     /// `false` when WinHTTP asks for the request to be sent again.
-    fn send_request(&self, body: &[u8], timeout: Option<Duration>) -> Result<bool, Error> {
+    fn send_request(&self, timeout: Option<Duration>) -> Result<bool, Error> {
+        let body = &self.state.body;
         let body_len =
             u32::try_from(body.len()).map_err(|_| Error::send("request body too large"))?;
         let body_ptr = if body.is_empty() {
@@ -304,8 +301,8 @@ impl AsyncRequest {
         };
 
         self.state.clear_event();
-        // SAFETY: `self.raw` is live; `body_ptr` stays valid until either this
-        // operation completes or `AsyncRequest::drop` waits for `HANDLE_CLOSING`.
+        // SAFETY: `self.raw` is live; `body_ptr` is in `self.state`, which the
+        // callback context keeps alive until `HANDLE_CLOSING`.
         let ok = unsafe {
             WinHttpSendRequest(
                 self.raw,
@@ -357,19 +354,26 @@ impl AsyncRequest {
         }
     }
 
+    /// Reads at most `buf.len()` and [`CHUNK`] bytes.
     fn read_data(&self, buf: &mut [u8], timeout: Option<Duration>) -> Result<usize, Error> {
-        let to_read = buf.len().min(u32::MAX as usize) as u32;
+        let want = buf.len().min(CHUNK);
+        let chunk = self.state.chunk.get().cast::<u8>();
         self.state.clear_event();
         // SAFETY: In `WINHTTP_FLAG_ASYNC` mode, `lpdwNumberOfBytesRead` must be
-        // NULL; caller drops `AsyncRequest` (waiting for `HANDLE_CLOSING`)
-        // before releasing `buf` if this call times out.
-        let ok =
-            unsafe { WinHttpReadData(self.raw, buf.as_mut_ptr().cast(), to_read, ptr::null_mut()) };
+        // NULL; `chunk` holds `want` bytes and lives in `self.state`, which the
+        // callback context keeps alive until `HANDLE_CLOSING`.
+        let ok = unsafe { WinHttpReadData(self.raw, chunk.cast(), want as u32, ptr::null_mut()) };
         if ok == 0 {
             return Err(map_winhttp_error(last_error(), true));
         }
         match self.state.wait_event(timeout)? {
-            AsyncEvent::ReadComplete(n) => Ok(n as usize),
+            AsyncEvent::ReadComplete(n) => {
+                let n = (n as usize).min(want);
+                // SAFETY: the read is complete: WinHTTP no longer writes to
+                // `chunk`, and its first `n` bytes are the answer.
+                unsafe { ptr::copy_nonoverlapping(chunk, buf.as_mut_ptr(), n) };
+                Ok(n)
+            }
             AsyncEvent::RequestError(code) => Err(map_winhttp_error(code, true)),
             _ => Err(Error::body("unexpected WinHTTP read state")),
         }
@@ -379,15 +383,10 @@ impl AsyncRequest {
 impl Drop for AsyncRequest {
     fn drop(&mut self) {
         // SAFETY: `self.raw` is a live WinHTTP request handle owned exclusively
-        // by `self`. Closing it cancels any in-flight async operation and
-        // triggers `WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING` once WinHTTP is
-        // completely done touching all buffers and `self.state`.
-        let ok = unsafe { WinHttpCloseHandle(self.raw) };
-        if ok != 0 {
-            let mut guard = self.state.mu.lock().unwrap_or_else(|p| p.into_inner());
-            while !guard.closed {
-                guard = self.state.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
-            }
+        // by `self`. Closing it cancels any operation in flight; WinHTTP keeps
+        // its own reference to `self.state` until `HANDLE_CLOSING`.
+        unsafe {
+            let _ = WinHttpCloseHandle(self.raw);
         }
     }
 }
@@ -490,7 +489,7 @@ impl BackendClient {
                 flags,
             )
         };
-        let request = AsyncRequest::new(raw_request)?;
+        let request = AsyncRequest::new(raw_request, body)?;
 
         // Disable automatic cookies and redirects so the shared facade enforces
         // cookie/redirect invariants uniformly. Keep WinHTTP authentication
@@ -582,7 +581,7 @@ impl BackendClient {
         let (status, resp_headers) = loop {
             apply_request_timeouts(request.as_ptr(), timing)?;
             let send_timeout = operation_timeout(timing)?;
-            let mut answered = request.send_request(body, send_timeout)?;
+            let mut answered = request.send_request(send_timeout)?;
             if answered {
                 apply_receive_timeout(request.as_ptr(), timing, false)?;
                 let recv_timeout = operation_timeout(timing)?;
@@ -764,8 +763,7 @@ struct RequestSession {
 }
 
 pub(crate) struct BackendBody {
-    // Field declaration order defines drop order: request must be closed (and
-    // finish `HANDLE_CLOSING`) before connect, and connect before session.
+    // Field declaration order defines drop order: request, connect, session.
     request: Option<AsyncRequest>,
     _connect: WinHttpHandle,
     _session: Arc<WinHttpHandle>,
@@ -778,7 +776,7 @@ impl BackendBody {
             return Ok(0);
         }
         let Some(ref request) = self.request else {
-            return Ok(0);
+            return Err(Error::body("the response already failed"));
         };
 
         if self.timing.total_deadline.is_some() {
@@ -789,7 +787,6 @@ impl BackendBody {
         let available = match request.query_data_available(query_timeout) {
             Ok(avail) => avail,
             Err(err) => {
-                // Close and wait for `HANDLE_CLOSING` before returning.
                 self.request = None;
                 return Err(err);
             }
@@ -803,7 +800,6 @@ impl BackendBody {
         match request.read_data(&mut buf[..to_read], read_timeout) {
             Ok(n) => Ok(n),
             Err(err) => {
-                // Close and wait for `HANDLE_CLOSING` BEFORE releasing `buf`.
                 self.request = None;
                 Err(err)
             }
@@ -1132,7 +1128,7 @@ mod tests {
 
         let started = Instant::now();
         drop(response);
-        // WinHTTP's own reference goes just after the wait in `drop` ends.
+        // WinHTTP gives its own reference back a little later.
         while state.strong_count() > 0 {
             assert!(started.elapsed() < Duration::from_secs(5), "leaked");
             std::thread::yield_now();

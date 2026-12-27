@@ -613,11 +613,15 @@ pub struct RequestBuilder<'a> {
 
 impl<'a> RequestBuilder<'a> {
     fn new(client: &'a Client, method: Method, url: Result<Url, Error>) -> Self {
+        let mut headers = client.inner.config.default_headers.clone();
+        if !headers.contains("accept") {
+            headers.insert("Accept", "*/*");
+        }
         Self {
             client,
             method,
             url,
-            headers: client.inner.config.default_headers.clone(),
+            headers,
             body: Vec::new(),
             body_error: None,
             timeout_override: None,
