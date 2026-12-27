@@ -29,17 +29,6 @@ mod tz_impl {
     impl TimeZone {
         pub const UTC: Self = Self(jiff::tz::TimeZone::UTC);
 
-        /// The zone's identifier when it has one (IANA name on Unix).
-        pub fn name(&self) -> Option<&str> {
-            self.0.iana_name()
-        }
-
-        /// Seconds east of UTC at `timestamp_s`, `None` outside jiff's range.
-        pub fn offset_seconds(&self, timestamp_s: i64) -> Option<i32> {
-            let ts = Timestamp::from_second(timestamp_s).ok()?;
-            Some(self.0.to_offset(ts).seconds())
-        }
-
         pub(super) fn to_civil(&self, timestamp_s: i64) -> Option<Civil> {
             let at = self
                 .0
@@ -93,7 +82,7 @@ mod tz_impl {
     };
 
     // Same range jiff's `Offset::from_seconds` accepts (-25:59:59..=+25:59:59).
-    const MAX_FIXED_OFFSET_SECONDS: i32 = 93_599;
+    const MAX_FIXED_OFFSET_SECONDS: u32 = 93_599;
 
     /// A time zone with its DST rules (or a fixed UTC offset).
     #[derive(Clone, PartialEq, Eq)]
@@ -143,36 +132,6 @@ mod tz_impl {
 
     impl TimeZone {
         pub const UTC: Self = Self(WinZone::Fixed(0));
-
-        /// The zone's identifier when it has one (Windows key name, or `"UTC"`).
-        pub fn name(&self) -> Option<&str> {
-            match &self.0 {
-                WinZone::Fixed(0) => Some("UTC"),
-                WinZone::Fixed(_) => None,
-                WinZone::Dynamic(zone) => {
-                    (!zone.key_name.is_empty()).then_some(zone.key_name.as_str())
-                }
-            }
-        }
-
-        /// Seconds east of UTC at `timestamp_s`, `None` outside the supported range.
-        pub fn offset_seconds(&self, timestamp_s: i64) -> Option<i32> {
-            match &self.0 {
-                WinZone::Fixed(offset_s) => Some(*offset_s),
-                WinZone::Dynamic(zone) => {
-                    let local = to_local_systemtime(&zone.info, timestamp_s)?;
-                    let local_as_utc = unix_from_civil(
-                        i64::from(local.wYear),
-                        u32::from(local.wMonth),
-                        u32::from(local.wDay),
-                        u32::from(local.wHour),
-                        u32::from(local.wMinute),
-                        u32::from(local.wSecond),
-                    );
-                    i32::try_from(local_as_utc.checked_sub(timestamp_s)?).ok()
-                }
-            }
-        }
 
         pub(super) fn to_civil(&self, timestamp_s: i64) -> Option<Civil> {
             match &self.0 {
@@ -249,7 +208,7 @@ mod tz_impl {
     /// A zone that is always `utc_offset_minutes` ahead of UTC (UTC+2 is 120).
     pub fn fixed_zone(utc_offset_minutes: i32) -> TimeZone {
         let seconds = utc_offset_minutes.saturating_mul(60);
-        if seconds.abs() <= MAX_FIXED_OFFSET_SECONDS {
+        if seconds.unsigned_abs() <= MAX_FIXED_OFFSET_SECONDS {
             TimeZone(WinZone::Fixed(seconds))
         } else {
             TimeZone::UTC
@@ -402,41 +361,23 @@ mod tz_impl {
         (year, month, day, hour, minute, second, dow)
     }
 
-    /// Inverse of [`civil_from_unix`] using Howard Hinnant's days-from-civil algorithm.
-    fn unix_from_civil(
-        year: i64,
-        month: u32,
-        day: u32,
-        hour: u32,
-        minute: u32,
-        second: u32,
-    ) -> i64 {
-        let y = year - i64::from(month <= 2);
-        let era = y.div_euclid(400);
-        let yoe = (y - era * 400) as u64;
-        let mp = u64::from(if month > 2 { month - 3 } else { month + 9 });
-        let doy = (153 * mp + 2) / 5 + u64::from(day) - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        let days = era * 146_097 + doe as i64 - 719_468;
-        days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second)
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
 
+        /// "Adjust for daylight saving time automatically" switched off in
+        /// Windows: dates follow Windows' clock, one hour behind the rule.
         #[test]
-        fn civil_unix_roundtrip() {
-            for ts in [
-                -62_135_596_800, // 0001-01-01
-                0,               // 1970-01-01
-                1_709_164_800,   // 2024-02-29 (leap day)
-                1_760_000_000,   // 2025-10-09
-                2_234_649_599,   // 2040-10-27
-            ] {
-                let (y, m, d, h, min, s, _) = civil_from_unix(ts);
-                assert_eq!(unix_from_civil(y, m, d, h, min, s), ts);
-            }
+        fn daylight_saving_switched_off_in_windows_is_followed() {
+            let mut info = lookup_windows_key("Romance Standard Time").unwrap().info;
+            let zone = |info| TimeZone(WinZone::Dynamic(Arc::new(DynamicZone::new(info))));
+            // 2025-07-09 21:30 UTC.
+            let hour = |zone: TimeZone| zone.to_civil(1_752_096_600).unwrap().hour;
+            assert_eq!(hour(zone(info)), 23);
+            info.DynamicDaylightTimeDisabled = true;
+            info.StandardDate = SYSTEMTIME::default();
+            info.DaylightDate = SYSTEMTIME::default();
+            assert_eq!(hour(zone(info)), 22);
         }
 
         #[test]

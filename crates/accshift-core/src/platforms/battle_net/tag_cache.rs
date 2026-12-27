@@ -280,6 +280,35 @@ mod tests {
         );
     }
 
+    /// Battle.net running: its last write still sits in the `-wal` file.
+    #[test]
+    fn reads_the_write_ahead_log_of_an_open_writer() {
+        let dir = TempDir::new("wal");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![42_i64, "Fresh#0042"],
+        )
+        .unwrap();
+        assert!(
+            dir.path()
+                .join("CachedData.db-wal")
+                .metadata()
+                .unwrap()
+                .len()
+                > 0
+        );
+
+        assert_eq!(
+            battle_tag_from_cache_db(&db_path, 42).unwrap(),
+            Some("Fresh#0042".to_string())
+        );
+        drop(conn);
+    }
+
     #[test]
     fn reads_database_at_non_ascii_path() {
         let dir = TempDir::new("non-ascii");

@@ -253,14 +253,6 @@ fn absolute_formats_match_node_intl() {
         let zone = named_zone(zone_name).unwrap_or_else(|| panic!("no zone {zone_name}"));
         let locale = locale_of(row["locale"].as_str().unwrap());
         let stamp = row["stamp"].as_f64().unwrap();
-        let offset = zone
-            .offset_seconds(stamp as i64)
-            .unwrap_or_else(|| panic!("no offset for {zone_name} at {stamp}"));
-        assert_eq!(
-            i64::from(offset),
-            row["offset"].as_i64().unwrap() * 60,
-            "offset {row}"
-        );
         assert_eq!(
             format_absolute_date(Some(stamp), locale, &zone),
             row["date"].as_str().unwrap(),
@@ -312,8 +304,7 @@ fn system_zone_loads() {
     let cached = started.elapsed();
     assert_eq!(zone, again);
     eprintln!(
-        "system zone {:?}: first load {} us, cached {} us",
-        zone.name(),
+        "system zone {zone:?}: first load {} us, cached {} us",
         first.as_micros(),
         cached.as_micros()
     );
@@ -425,15 +416,6 @@ mod windows_jiff_parity {
 
         for ts in samples {
             let jiff_ts = jiff::Timestamp::from_second(ts).unwrap();
-            let expected_offset = jiff_zone.to_offset(jiff_ts).seconds();
-            let actual_offset = win_zone
-                .offset_seconds(ts)
-                .unwrap_or_else(|| panic!("{label}: missing offset at {ts}"));
-            assert_eq!(
-                actual_offset, expected_offset,
-                "{label}: offset mismatch at {ts} ({jiff_ts})"
-            );
-
             let expected_wall = expected_zh_datetime(jiff_zone.to_datetime(jiff_ts));
             let actual_wall = format_absolute_date_time(Some(ts as f64), Locale::Zh, win_zone);
             assert_eq!(
@@ -441,13 +423,6 @@ mod windows_jiff_parity {
                 "{label}: wall time mismatch at {ts} ({jiff_ts})"
             );
         }
-    }
-
-    #[test]
-    fn windows_system_zone_matches_jiff_across_dst_transitions() {
-        let win_zone = system_zone();
-        let jiff_zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
-        assert_zone_matches_jiff("system_zone", &win_zone, &jiff_zone);
     }
 
     #[test]
