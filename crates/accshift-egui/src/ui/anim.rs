@@ -559,7 +559,7 @@ pub fn transition<T: Animatable>(ctx: &Context, id: Id, target: T, spec: &Transi
         }
     } else if changed || !state.is_settled_at(&value) {
         // Collapse finished transitions to settled so later idle frames hit the fast path.
-        let settled = TransitionState::settled(value.clone());
+        let settled = TransitionState::settled(state.end_value.clone());
         ctx.data_mut(|d| d.insert_temp(id, settled));
     }
     value

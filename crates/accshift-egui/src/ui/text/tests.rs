@@ -8,7 +8,7 @@ use super::book::{resolve, resolve_fallback};
 use super::faces::FaceMetrics;
 use super::fallback::{fallback_kinds, needs_cjk_faces, Fallback};
 use super::fontconfig;
-use super::layout::char_offsets;
+use super::layout::{char_offsets, trim, MAX_CACHE_ENTRIES};
 use super::style::text_field_device;
 use super::*;
 
@@ -778,4 +778,16 @@ fn a_full_atlas_drops_the_cached_texts() {
         !std::sync::Arc::ptr_eq(&first.galley, &after.galley),
         "a cleared atlas must drop the cached galleys"
     );
+}
+
+#[test]
+fn a_full_cache_keeps_the_texts_of_the_pass_before() {
+    // A list scrolled at 150 %: each pass lays its rows out at new positions.
+    let mut entries = std::collections::HashMap::new();
+    let old = MAX_CACHE_ENTRIES as u64;
+    entries.extend((0..old).map(|key| (key, 9)));
+    entries.extend((old..old + 50).map(|key| (key, 10)));
+    trim(&mut entries, 11, |last_pass| *last_pass);
+    assert_eq!(entries.len(), 50);
+    assert!(entries.values().all(|last_pass| *last_pass == 10));
 }

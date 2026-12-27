@@ -268,7 +268,7 @@ impl Default for TextCache {
 
 type SharedTextCache = Arc<Mutex<TextCache>>;
 
-const MAX_CACHE_ENTRIES: usize = 2048;
+pub(super) const MAX_CACHE_ENTRIES: usize = 2048;
 /// Passes an entry stays after its last use.
 const UNUSED_PASSES: u64 = 120;
 /// Longer texts (pasted ones, edited at every key) are laid out as they come.
@@ -339,10 +339,17 @@ impl TextCache {
     }
 }
 
-fn trim<T>(entries: &mut FastMap<T>, pass: u64, last_pass: impl Fn(&T) -> u64) {
+/// Keeps the entries drawn lately, and when they are too many only those of
+/// the pass before: a list scrolled at a fractional scale adds one entry per
+/// text and position.
+pub(super) fn trim<T, S>(
+    entries: &mut HashMap<u64, T, S>,
+    pass: u64,
+    last_pass: impl Fn(&T) -> u64,
+) {
     entries.retain(|_, e| last_pass(e).saturating_add(UNUSED_PASSES) >= pass);
     if entries.len() > MAX_CACHE_ENTRIES {
-        entries.clear();
+        entries.retain(|_, e| last_pass(e).saturating_add(1) >= pass);
     }
 }
 
