@@ -17,9 +17,9 @@ const TILE_COLORS = {
   discord: "#5865f2",
   ea: "#ff4747",
   rockstar: "#b57a00",
+  chatgpt: "#0d0d0d",
   claude: "#c6613f",
   antigravity: "#1a73e8",
-  chatgpt: "#0d0d0d",
 };
 const DEFAULT_TILE = "#a855f7";
 

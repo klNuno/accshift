@@ -566,6 +566,7 @@ export const PLATFORM_IDS: ReadonlySet<string> = new Set([
   "discord",
   "ea",
   "rockstar",
+  "chatgpt",
   "claude",
   "antigravity",
   "genshin",

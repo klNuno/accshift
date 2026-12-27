@@ -89,7 +89,7 @@ impl AddFlowEntry {
             Some(_)
                 if matches!(
                     self.platform_id.as_str(),
-                    "rockstar" | "claude" | "antigravity"
+                    "rockstar" | "chatgpt" | "claude" | "antigravity"
                 ) && kind == SetupKey::WaitingForLogin =>
             {
                 setup_key(&self.platform_id, kind)

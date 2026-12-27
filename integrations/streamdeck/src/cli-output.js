@@ -36,6 +36,7 @@ export const PLATFORM_NAMES = Object.freeze({
   discord: "Discord",
   ea: "EA app",
   rockstar: "Rockstar Games Launcher",
+  chatgpt: "ChatGPT",
   claude: "Claude",
   antigravity: "Antigravity",
   genshin: "Genshin Impact",
@@ -204,7 +205,7 @@ export function normalizeAccount(platformId, raw) {
     }
     default:
       // Descriptor platforms (epic, gog, ubisoft, jagex, discord, ea,
-      // rockstar, claude, antigravity, the HoYoverse games, user ones).
+      // rockstar, chatgpt, claude, antigravity, the HoYoverse games, user ones).
       id = first(raw, "accountId", "uuid", "id", "userId", "email", "username");
       name = first(raw, "label", "displayName", "personaName", "username");
   }

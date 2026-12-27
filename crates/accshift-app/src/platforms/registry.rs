@@ -55,7 +55,7 @@ pub struct PlatformChrome {
 }
 
 /// The shipped platform ids in display order (`PLATFORM_CHROME` keys).
-pub const CHROME_ORDER: [&str; 17] = [
+pub const CHROME_ORDER: [&str; 18] = [
     "steam",
     "riot",
     "battle-net",
@@ -67,6 +67,7 @@ pub const CHROME_ORDER: [&str; 17] = [
     "discord",
     "ea",
     "rockstar",
+    "chatgpt",
     "claude",
     "antigravity",
     "genshin",
@@ -185,6 +186,8 @@ pub fn chrome(id: &str) -> Option<PlatformChrome> {
             "settings.rockstar",
             Some("settings.rockstarPath"),
         ),
+        // From the Microsoft Store only: there is no path to choose.
+        "chatgpt" => simple("#10a37f", "settings.chatgpt", None),
         "claude" => simple("#d97757", "settings.claude", Some("settings.claudePath")),
         "antigravity" => simple(
             "#4285f4",
