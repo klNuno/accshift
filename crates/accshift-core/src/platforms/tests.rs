@@ -225,6 +225,7 @@ fn require_service_returns_ok_for_known_platforms() {
         "discord",
         "ea",
         "rockstar",
+        "chatgpt",
         "claude",
         "antigravity",
         "genshin",
