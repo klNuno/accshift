@@ -124,12 +124,12 @@ mod bench {
                 }
             }
             if !exe_addrs.is_empty() {
-                let mut child = std::process::Command::new("addr2line")
+                let child = std::process::Command::new("addr2line")
                     .args(["-f", "-C", "-e", "/proc/self/exe"])
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
                     .spawn();
-                if let Ok(ref mut child) = child {
+                if let Ok(mut child) = child {
                     use std::io::Write;
                     if let Some(mut stdin) = child.stdin.take() {
                         for &(off, _) in &exe_addrs {
