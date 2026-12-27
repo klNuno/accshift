@@ -29,8 +29,9 @@
 //! - The 3x1 texture is averaged to one coverage value, `(r + g + b) / 3`
 //!   (`RGBToA8`, 1998-2017); the gamma pre-blend is applied later by the
 //!   software backend (`gamma`).
-//! - Empty bounds: retry aliased (1823-1838); still empty: epaint draws the
-//!   outline itself, as Skia falls back to the path (1840-1843).
+//! - Empty bounds: retry aliased (1823-1838); still empty: nothing is drawn.
+//!   Skia falls back to the path there (1840-1843); no glyph of the app needs
+//!   it, up to the wordmark of the idle screen on the largest displays.
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
@@ -522,36 +523,20 @@ impl FaceRasterizer for Glyphs {
     }
 }
 
-/// Whether faces get a DirectWrite rasterizer (epaint's own instead when
-/// [`epaint_requested`]).
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !epaint_requested(
-            cfg!(debug_assertions),
-            std::env::var_os("ACCSHIFT_GLYPHS_EPAINT").is_some(),
-        )
-    })
-}
-
-/// `ACCSHIFT_GLYPHS_EPAINT` swaps in epaint's rasterizer for comparisons,
-/// in debug builds only: a stray variable must not change a release's text.
-fn epaint_requested(debug_build: bool, variable_set: bool) -> bool {
-    debug_build && variable_set
-}
-
-/// The DirectWrite rasterizer of a face, or `None` when the face cannot be
-/// read. The DirectWrite face itself is opened on the first glyph.
+/// The DirectWrite rasterizer of a face, `None` when DirectWrite cannot draw
+/// it: nothing else would, so the family must do without it. The faces that
+/// need a recent Windows 10 (bundled: 1703, variable: 1709) are opened here
+/// to know, the others on their first glyph.
 pub fn rasterizer(choice: &Choice, data: &[u8]) -> Option<FaceRasterizerRef> {
-    if !enabled() {
-        return None;
-    }
     let index = choice.entry.index;
     let wght_bits = choice.wght.map(f32::to_bits);
     let id = match &choice.entry.source {
         Source::File(path) => FaceId::File(path.clone(), index, wght_bits),
         Source::Bundled(_, bytes) => FaceId::Bundled(bytes.as_ptr() as usize, index, wght_bits),
     };
+    if choice.wght.is_some() || matches!(choice.entry.source, Source::Bundled(..)) {
+        open_face(&id, &choice.entry.source, index, choice.wght)?;
+    }
     Some(FaceRasterizerRef(Arc::new(Glyphs {
         id,
         source: choice.entry.source.clone(),
@@ -567,10 +552,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn epaint_switch_is_debug_only() {
-        assert!(epaint_requested(true, true));
-        assert!(!epaint_requested(false, true), "release builds ignore it");
-        assert!(!epaint_requested(true, false));
+    fn rasterizes_bundled_vt323() {
+        let data = super::super::faces::VT323;
+        let choice = Choice {
+            entry: super::super::faces::Entry {
+                source: Source::Bundled("VT323-Regular.ttf", data),
+                index: 0,
+                weight: 400,
+            },
+            wght: None,
+        };
+        let r = rasterizer(&choice, data).expect("rasterizer");
+        let font = skrifa::FontRef::new(data).unwrap();
+        use skrifa::MetadataProvider as _;
+        let gid = font.charmap().map('A').unwrap().to_u32() as u16;
+        let image =
+            r.0.rasterize(&FaceGlyphRequest {
+                glyph_id: gid,
+                ppem: 24.0,
+                x_offset: 0.0,
+            })
+            .expect("bundled coverage");
+        assert!(image.width >= 6 && image.height >= 10, "{image:?}");
+        assert!(image.coverage.iter().any(|&c| c > 0));
+        // The idle screen's wordmark: 170 px, 1.18 times that at the crest of
+        // its wave, on a display at 100 % to 300 %.
+        for c in "ACSHIFT".chars() {
+            let glyph_id = font.charmap().map(c).unwrap().to_u32() as u16;
+            for ppem in [170.0, 201.0, 301.0, 401.0, 602.0] {
+                for x_offset in [0.0, 0.25, 0.5, 0.75] {
+                    let image = r.0.rasterize(&FaceGlyphRequest {
+                        glyph_id,
+                        ppem,
+                        x_offset,
+                    });
+                    assert!(
+                        image.is_some_and(
+                            |i| i.coverage.contains(&255) && i.height as f32 > ppem * 0.4
+                        ),
+                        "{c} at {ppem} px, {x_offset}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rasterizes_a_variable_face_at_its_weight() {
+        let path = PathBuf::from(r"C:\Windows\Fonts\bahnschrift.ttf");
+        let Ok(data) = std::fs::read(&path) else {
+            return;
+        };
+        use skrifa::MetadataProvider as _;
+        let font = skrifa::FontRef::new(&data).unwrap();
+        let glyph_id = font.charmap().map('H').unwrap().to_u32() as u16;
+        let ink = [400.0, 700.0].map(|wght| {
+            let choice = Choice {
+                entry: super::super::faces::Entry {
+                    source: Source::File(path.clone()),
+                    index: 0,
+                    weight: 400,
+                },
+                wght: Some(wght),
+            };
+            let r = rasterizer(&choice, &data).expect("rasterizer");
+            let image =
+                r.0.rasterize(&FaceGlyphRequest {
+                    glyph_id,
+                    ppem: 40.0,
+                    x_offset: 0.0,
+                })
+                .expect("coverage");
+            image.coverage.iter().map(|&c| u32::from(c)).sum::<u32>()
+        });
+        assert!(ink[1] > ink[0] * 6 / 5, "{ink:?}");
+    }
+
+    #[test]
+    fn a_face_directwrite_cannot_open_has_no_rasterizer() {
+        let data: &'static [u8] = b"not a font";
+        let choice = Choice {
+            entry: super::super::faces::Entry {
+                source: Source::Bundled("Broken.ttf", data),
+                index: 0,
+                weight: 400,
+            },
+            wght: None,
+        };
+        assert!(rasterizer(&choice, data).is_none());
     }
 
     fn segoe_ui() -> Tables {

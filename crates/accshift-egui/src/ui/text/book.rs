@@ -126,7 +126,8 @@ impl Book {
                 m
             }
         };
-        let smooth = metrics.symmetric_smoothing(ppem);
+        // DirectWrite reads `gasp` itself: one egui font per face on Windows.
+        let smooth = cfg!(windows) || metrics.symmetric_smoothing(ppem);
         let key = format!("{base}~{}", if smooth { "s" } else { "a" });
         if self.faces.contains_key(&key) {
             return Some((key, metrics));
@@ -147,11 +148,12 @@ impl Book {
         let mut font = FontData::from_static(data);
         font.index = choice.entry.index;
         font.tweak = tweak;
-        // WebView2's glyph bitmaps come from DirectWrite (`dwrite`); epaint
-        // draws the outline itself when DirectWrite cannot.
+        // WebView2's glyph bitmaps come from DirectWrite (`dwrite`); on
+        // Windows every face rasterizes there, so epaint does not link
+        // vello_cpu or skrifa's outline rasterizer.
         #[cfg(windows)]
-        if let Some(rasterizer) = dwrite::rasterizer(choice, data) {
-            font = font.face_rasterizer(rasterizer);
+        {
+            font = font.face_rasterizer(dwrite::rasterizer(choice, data)?);
         }
         self.faces.insert(key.clone(), Arc::new(font));
         self.dirty = true;
@@ -485,8 +487,8 @@ pub fn install(ctx: &Context, cjk: bool) {
 ///
 /// - on Windows every face carries the DirectWrite rasterizer of
 ///   `dwrite`, so glyphs never reach skrifa (55 to 68 dB against WebView2,
-///   from 29 to 35 dB); the hinting below is only for Linux, macOS and the
-///   fallback: skrifa runs the faces' TrueType instructions, light, with the
+///   from 29 to 35 dB); the hinting below is only for Linux and macOS:
+///   skrifa runs the faces' TrueType instructions, light, with the
 ///   vertical smoothing of each face's `gasp` table at the drawn size;
 /// - sub-pixel binning on: Skia positions glyphs on quarter pixels too (off:
 ///   -2.3 dB), CJK included when DirectWrite rasterizes;
