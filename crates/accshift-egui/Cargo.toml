@@ -65,6 +65,8 @@ rfd = "0.18"
 base64 = "0.23"
 # The onboarding's two looping clips, shipped as animated WebP.
 image-webp = "0.2"
+# Inflates the fonts packed by build.rs.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [target.'cfg(not(windows))'.dependencies]
 egui = { version = "0.37", features = ["default_fonts"] }
@@ -150,6 +152,7 @@ windows = { version = "0.62", default-features = false, features = [
 # by the same crate from the same tauri.conf.json, and compile-time SVG icon
 # parsing into static tiny-skia replay tables.
 [build-dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 serde_json = "1"
 tauri-winres = "0.3"
 usvg = { version = "0.45", default-features = false }

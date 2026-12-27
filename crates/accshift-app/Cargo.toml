@@ -17,6 +17,8 @@ accshift-core = { path = "../accshift-core" }
 accshift-theme = { path = "../accshift-theme" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Inflates the texts packed by build.rs; already in the graph through flate2.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # The OS folders of the legacy storage reader, the deep link handler and the
 # updater cache; the app folders come from `accshift_core::app_dirs`.
 dirs = "7"
@@ -117,6 +119,11 @@ osakit = { version = "0.3", features = ["full"] }
 # `lifecycle::process`: the `CFBundleExecutable` a relaunch starts, as
 # Tauri's `restart_macos_app` reads it.
 plist = "1"
+
+# build.rs packs the texts.
+[build-dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+serde_json = "1"
 
 [dev-dependencies]
 # Integration tests under `tests/` exercise `accshift_app::mock` without

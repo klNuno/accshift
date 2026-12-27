@@ -250,6 +250,7 @@ impl Catalog {
         })
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     fn add(&mut self, family: &str, entry: Entry) {
         let list = self.families.entry(family.to_lowercase()).or_default();
         if !list.contains(&entry) {
@@ -258,28 +259,30 @@ impl Catalog {
     }
 
     fn add_bundled(&mut self) {
-        self.add(
-            "vt323",
-            Entry {
-                source: Source::Bundled("VT323-Regular.ttf", VT323),
+        // Deferred: VT323 is only used by the PIN lock screen (never on the
+        // first frame), and Noto Sans SC Subset is a CJK fallback off Windows.
+        self.defer(&["vt323"], || {
+            vec![Entry {
+                source: Source::Bundled("VT323-Regular.ttf", vt323()),
                 index: 0,
                 weight: 400,
-            },
-        );
+            }]
+        });
         #[cfg(not(windows))]
-        for (name, bytes, weight) in [
-            ("NotoSansSC-Subset-Regular.ttf", NOTO_SC_REGULAR, 400),
-            ("NotoSansSC-Subset-Bold.ttf", NOTO_SC_BOLD, 700),
-        ] {
-            self.add(
-                "noto sans sc subset",
+        self.defer(&["noto sans sc subset"], || {
+            vec![
                 Entry {
-                    source: Source::Bundled(name, bytes),
+                    source: Source::Bundled("NotoSansSC-Subset-Regular.ttf", noto_sc_regular()),
                     index: 0,
-                    weight,
+                    weight: 400,
                 },
-            );
-        }
+                Entry {
+                    source: Source::Bundled("NotoSansSC-Subset-Bold.ttf", noto_sc_bold()),
+                    index: 0,
+                    weight: 700,
+                },
+            ]
+        });
     }
 
     #[cfg(windows)]
@@ -398,7 +401,6 @@ impl Catalog {
     fn add_system(&mut self) {}
 
     /// Registers families whose faces `resolve` finds on their first use.
-    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     fn defer(&mut self, names: &[&str], resolve: impl Fn() -> Vec<Entry> + Send + Sync + 'static) {
         let i = self.deferred.len();
         self.deferred.push(Deferred {
@@ -527,14 +529,46 @@ pub fn parse_registry_name(name: &str) -> Vec<(Option<String>, Option<u16>)> {
         .collect()
 }
 
-/// VT323 (SIL OFL), converted from `public/fonts/VT323-Regular.woff2`.
+const VT323_DEFLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/VT323-Regular.ttf.deflate"));
+
+/// VT323 (SIL OFL), converted from `public/fonts/VT323-Regular.woff2`,
+/// deflated at build time and inflated on first use.
+pub fn vt323() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| miniz_oxide::inflate::decompress_to_vec(VT323_DEFLATE).unwrap_or_default())
+}
+
+/// Raw VT323 bytes kept only for tests that construct synthetic `Source::Bundled` fixtures.
+#[cfg(test)]
 pub const VT323: &[u8] = include_bytes!("../../../assets/fonts/VT323-Regular.ttf");
+
 /// Noto Sans SC cut to the Chinese dictionary (SIL OFL), from `public/fonts`.
 #[cfg(not(windows))]
-pub const NOTO_SC_REGULAR: &[u8] =
-    include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Regular.ttf");
+const NOTO_SC_REGULAR_DEFLATE: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/NotoSansSC-Subset-Regular.ttf.deflate"
+));
 #[cfg(not(windows))]
-pub const NOTO_SC_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Bold.ttf");
+const NOTO_SC_BOLD_DEFLATE: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/NotoSansSC-Subset-Bold.ttf.deflate"
+));
+
+#[cfg(not(windows))]
+pub fn noto_sc_regular() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        miniz_oxide::inflate::decompress_to_vec(NOTO_SC_REGULAR_DEFLATE).unwrap_or_default()
+    })
+}
+
+#[cfg(not(windows))]
+pub fn noto_sc_bold() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        miniz_oxide::inflate::decompress_to_vec(NOTO_SC_BOLD_DEFLATE).unwrap_or_default()
+    })
+}
 
 #[cfg(windows)]
 mod registry {
@@ -717,11 +751,27 @@ mod tests {
 
     #[test]
     fn bundled_metrics() {
-        let m = FaceMetrics::read(VT323, 0).unwrap();
+        let m = FaceMetrics::read(vt323(), 0).unwrap();
         // USE_TYPO_METRICS is set: typo 800 / -200, as Chromium lays it out.
         assert_eq!(
             (m.units_per_em, m.ascent, m.descent),
             (1000.0, 800.0, 200.0)
         );
+    }
+
+    #[test]
+    fn bundled_fonts_inflate_identically() {
+        assert_eq!(vt323(), VT323);
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                noto_sc_regular(),
+                include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Regular.ttf").as_slice()
+            );
+            assert_eq!(
+                noto_sc_bold(),
+                include_bytes!("../../../assets/fonts/NotoSansSC-Subset-Bold.ttf").as_slice()
+            );
+        }
     }
 }
