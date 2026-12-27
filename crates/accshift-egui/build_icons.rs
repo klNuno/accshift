@@ -638,8 +638,11 @@ pub fn generate() {
     let mut match_arms = String::new();
     for (id, d) in &marks {
         let hash = fnv1a(d.as_bytes());
-        if let Some(prev) = seen_hashes.insert(hash, id.as_str()) {
-            panic!("FNV-1a collision between platform marks `{prev}` and `{id}`");
+        match seen_hashes.insert(hash, d) {
+            // Two platforms may share one mark.
+            Some(prev) if prev == d => continue,
+            Some(_) => panic!("the mark of `{id}` hashes like another one"),
+            None => {}
         }
         let raw_svg = fill_path(d);
         let label = format!("platform:{id}");

@@ -415,7 +415,9 @@ mod tests {
 
     #[test]
     fn replay_matches_resvg_pixel_for_pixel_for_every_icon() {
-        let sizes = [12.0_f32, 16.0, 18.0, 20.0, 24.0, 36.0, 48.0];
+        let sizes = [
+            10.0_f32, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 26.0, 36.0, 48.0, 72.0,
+        ];
         let scales = [1.0_f32, 1.25, 1.5, 2.0];
         let mut px_sizes: Vec<f32> = Vec::new();
         for &base in &sizes {
