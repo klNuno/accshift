@@ -62,6 +62,7 @@ use crate::ui::paint::{Gradient, Transform};
 pub(crate) use super::folder_card::GHOST_SHADOW;
 pub(crate) use avatar::{cover_uv, paint_ring_loader};
 pub use measure::height;
+pub(crate) use measure::CardMetrics;
 
 use measure::{Lines, Meta};
 
@@ -243,10 +244,19 @@ struct Card<'a> {
 impl<'a> Card<'a> {
     /// The card over `rect` (top left and width): its height follows its
     /// meta lines.
+    #[cfg(test)]
     fn measure(ctx: &Context, props: &'a AccountCardProps<'a>, rect: Rect) -> Self {
+        Self::measure_with_lines(ctx, props, rect, Lines::new(ctx, props.vars))
+    }
+
+    fn measure_with_lines(
+        ctx: &Context,
+        props: &'a AccountCardProps<'a>,
+        rect: Rect,
+        lines: Lines,
+    ) -> Self {
         let v = props.vars;
         let ppp = ctx.pixels_per_point();
-        let lines = Lines::new(ctx, v);
         let meta = Meta::new(ctx, v, props.item, props.badge.is_some());
         let card_h = measure::content_height(v, &lines, &meta).max(v.grid_card_min_height());
         // The layout box places the content (layout units); the box paints
@@ -330,8 +340,19 @@ impl<'a> Card<'a> {
 /// Draws the card over `rect` (its layout box, top left and width; the
 /// height follows [`height`]) and returns what the user did.
 pub fn account_card(ui: &mut Ui, rect: Rect, props: &AccountCardProps) -> CardOutput {
+    let metrics = CardMetrics::new(ui.ctx(), props.vars);
+    account_card_with_metrics(ui, rect, props, &metrics)
+}
+
+/// Like [`account_card`], reusing precomputed line boxes across a card pass.
+pub(crate) fn account_card_with_metrics(
+    ui: &mut Ui,
+    rect: Rect,
+    props: &AccountCardProps,
+    metrics: &CardMetrics,
+) -> CardOutput {
     let item = props.item;
-    let mut card = Card::measure(ui.ctx(), props, rect);
+    let mut card = Card::measure_with_lines(ui.ctx(), props, rect, metrics.lines);
     let ctx = card.ctx.clone();
     let mut st = state(&ctx, props.id);
     let response = input::sense(ui, &card, st.confirm && !item.dragged);

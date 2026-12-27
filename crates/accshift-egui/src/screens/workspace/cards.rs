@@ -245,6 +245,8 @@ pub(super) fn draw_cards(
         // The viewport in layout coordinates.
         view_rect: Rect::from_min_size(pos2(0.0, f.scroll - PAD_TOP), f.viewport.size()),
         avatar_px: (f.v.grid_card_avatar_size() * f.ppp).round() as u32,
+        metrics: account_card::CardMetrics::new(ctx, f.v),
+        card_colors: HashMap::new(),
         layer,
         kb_focus: ws.kb_focus.clone(),
         kb_press: std::mem::take(&mut ws.kb_press),
@@ -301,6 +303,9 @@ struct CardPass<'p> {
     sections: &'p [(Option<String>, Rect)],
     view_rect: Rect,
     avatar_px: u32,
+    metrics: account_card::CardMetrics,
+    /// The colours [`Self::color`] parsed.
+    card_colors: HashMap<String, Option<Rgba>>,
     layer: LayerId,
     kb_focus: Option<String>,
     kb_press: bool,
@@ -524,8 +529,18 @@ impl CardPass<'_> {
             .collect()
     }
 
+    /// [`card_color`], parsed once per frame for each distinct value.
+    fn color(&mut self, value: &str) -> Option<Rgba> {
+        if let Some(color) = self.card_colors.get(value) {
+            return *color;
+        }
+        let color = card_color(self.f.resolved, self.f.v, value);
+        self.card_colors.insert(value.to_owned(), color);
+        color
+    }
+
     fn draw_header(
-        &self,
+        &mut self,
         ui: &mut Ui,
         screen: Rect,
         id: Id,
@@ -533,13 +548,14 @@ impl CardPass<'_> {
     ) -> Vec<ListEvent> {
         let f = self.f;
         let (folder, label) = header_label(h, f.locale);
+        let color = self.color(&h.card_color);
         let props = SectionHeaderProps {
             vars: f.v,
             id,
             folder,
             label: &label,
             count: h.count,
-            card_color: card_color(f.resolved, f.v, &h.card_color),
+            card_color: color,
             accent: f.accent,
             collapsed: h.collapsed,
             focus_visible: f.focus_visible,
@@ -560,7 +576,7 @@ impl CardPass<'_> {
     }
 
     fn draw_folder(
-        &self,
+        &mut self,
         ui: &mut Ui,
         screen: Rect,
         id: Id,
@@ -568,11 +584,12 @@ impl CardPass<'_> {
     ) -> Vec<ListEvent> {
         let f = self.f;
         let folder = &item.folder;
+        let color = self.color(&item.card_color);
         let props = FolderCardProps {
             vars: f.v,
             id,
             name: &folder.name,
-            card_color: card_color(f.resolved, f.v, &item.card_color),
+            card_color: color,
             accent: f.accent,
             drag_over: f.drag.over_folder.as_deref() == Some(folder.id.as_str()),
             dragged: item.dragged,
@@ -600,6 +617,7 @@ impl CardPass<'_> {
         avatar: Option<AvatarContent>,
     ) -> Vec<ListEvent> {
         let f = self.f;
+        let color = self.color(&a.card_color);
         let account_id = a.account.id.as_str();
         let cs2 = self.input.cs2.card(account_id);
         let flow = &self.input.add_flow;
@@ -625,14 +643,14 @@ impl CardPass<'_> {
         let start = shape_count(&f.ctx, self.layer);
         let _paint = crate::bench::span("card_paint");
         crate::bench::mark_once("cards");
-        let out = account_card::account_card(
+        let out = account_card::account_card_with_metrics(
             ui,
             screen,
             &AccountCardProps {
                 vars: f.v,
                 id,
                 item: a,
-                card_color: card_color(f.resolved, f.v, &a.card_color),
+                card_color: color,
                 avatar: avatar.unwrap_or(AvatarContent::Loading),
                 focus_visible: f.focus_visible,
                 locale: f.locale,
@@ -650,6 +668,7 @@ impl CardPass<'_> {
                 grid_dragging: f.drag.dragging,
                 ghost: false,
             },
+            &self.metrics,
         );
         self.stacks.push(Stack {
             range: start..shape_count(&f.ctx, self.layer),

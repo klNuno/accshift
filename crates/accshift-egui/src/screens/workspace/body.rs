@@ -528,8 +528,9 @@ pub(super) fn lay_grid<'a>(
     let v = f.v;
     let pad = grid_layout(f.inner_w, v.density_scale).map_or(0.0, |l| l.padding_left);
     let card = vec2(v.grid_card_width(), v.grid_card_min_height());
+    let metrics = account_card::CardMetrics::new(&f.ctx, v);
     let size = |item: &DisplayItem| match item {
-        DisplayItem::Account(a) => vec2(card.x, account_card::height(&f.ctx, v, a, false)),
+        DisplayItem::Account(a) => vec2(card.x, metrics.height(v, a, false)),
         _ => card,
     };
     let grid = Grid {

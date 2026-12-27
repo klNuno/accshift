@@ -88,21 +88,28 @@ pub(super) struct Meta {
 
 impl Meta {
     pub fn new(ctx: &Context, v: &Vars, item: &AccountCardItem, badge: bool) -> Self {
+        let mut meta = Self::unmeasured(item, badge);
+        if let Some(width) = &mut meta.username {
+            let w = text::measure(ctx, &item.username, &meta_style(400, 10.0, v.fg_muted))
+                .unwrap_or(0.0);
+            *width = ceil_unit_tolerant(w, ctx.pixels_per_point());
+        }
+        meta
+    }
+
+    /// The same rows with a username width of zero: enough for the card's
+    /// height, which does not depend on it.
+    fn unmeasured(item: &AccountCardItem, badge: bool) -> Self {
         let note = item.note.trim();
         // An account still in setup shows neither its username nor its
         // last login.
         let has_username =
             item.show_username && !item.pending_setup && !item.username.trim().is_empty();
         let row = has_username || badge;
-        let ppp = ctx.pixels_per_point();
         Self {
             session: item.warning.as_ref().and_then(|w| w.session_label()),
             icon: row && !note.is_empty() && !item.show_note_inline,
-            username: has_username.then(|| {
-                let w = text::measure(ctx, &item.username, &meta_style(400, 10.0, v.fg_muted))
-                    .unwrap_or(0.0);
-                ceil_unit_tolerant(w, ppp)
-            }),
+            username: has_username.then_some(0.0),
             badge,
             note: item.show_note_inline && !note.is_empty(),
             last_login: item.show_last_login && !item.pending_setup,
@@ -142,12 +149,30 @@ impl Meta {
     }
 }
 
+/// The line boxes of a card, the same for every card of a frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CardMetrics {
+    pub(super) lines: Lines,
+}
+
+impl CardMetrics {
+    pub fn new(ctx: &Context, v: &Vars) -> Self {
+        Self {
+            lines: Lines::new(ctx, v),
+        }
+    }
+
+    /// The card's height for `item` without measuring its username.
+    pub fn height(&self, v: &Vars, item: &AccountCardItem, badge: bool) -> f32 {
+        let meta = Meta::unmeasured(item, badge);
+        content_height(v, &self.lines, &meta).max(v.grid_card_min_height())
+    }
+}
+
 /// The card's height for `item`: the min height, or its content when the
 /// meta lines need more.
 pub fn height(ctx: &Context, v: &Vars, item: &AccountCardItem, badge: bool) -> f32 {
-    let lines = Lines::new(ctx, v);
-    let meta = Meta::new(ctx, v, item, badge);
-    content_height(v, &lines, &meta).max(v.grid_card_min_height())
+    CardMetrics::new(ctx, v).height(v, item, badge)
 }
 
 pub(super) fn content_height(v: &Vars, lines: &Lines, meta: &Meta) -> f32 {

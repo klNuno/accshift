@@ -61,10 +61,13 @@ pub fn start_with(
     let thread = std::thread::spawn(move || {
         let legacy = read_legacy(&backend);
         let skip_snapshot = legacy_has_settings(legacy.as_ref());
+        crate::bench::mark("legacy_read");
         backend.migrate_config_early();
+        crate::bench::mark("migrated");
         // A panic here is the hook's to log: the boot must still run.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after_migrate(&backend)));
         let _ = tx.send(legacy);
+        crate::bench::mark("session_begun");
         task.run_with(backend.as_ref(), skip_snapshot);
     });
     Session {
