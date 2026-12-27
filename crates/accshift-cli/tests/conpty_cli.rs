@@ -32,7 +32,7 @@ mod win {
         CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
         InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
         EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW,
+        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
 
     const MARKER: &str = "--accshift-cli";
@@ -159,6 +159,9 @@ mod win {
 
         let mut si: STARTUPINFOEXW = unsafe { zeroed() };
         si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        // Keep cargo test's redirected pipes out of the ConPTY child so Windows
+        // binds its standard handles to the pseudo console instead.
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         si.lpAttributeList = attr_ptr;
 
         // `cmd.exe` is a console-subsystem process attached to the ConPTY, and
