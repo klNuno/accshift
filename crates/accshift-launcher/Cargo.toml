@@ -34,6 +34,7 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(windows)'.dev-dependencies]
 # The console attach the GUI does before it runs a command.
 accshift-cli = { path = "../accshift-cli" }
+accshift-core = { path = "../accshift-core" }
 windows-sys = { version = "0.61", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Pipes",
