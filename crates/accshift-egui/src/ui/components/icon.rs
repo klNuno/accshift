@@ -611,7 +611,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 680.0))),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| shell.screen.ui(ui));
+            let mut out = ctx.run_ui(raw, |ui| shell.screen.ui(ui));
+            out.textures_delta.clear();
 
             let entries: Vec<(&'static str, Icon, &'static str, f32, Vec2)> = {
                 let c = cache(&ctx);
