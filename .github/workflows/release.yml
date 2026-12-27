@@ -96,7 +96,7 @@ jobs:
       - name: Build the GUI and the CLI
         env:
           ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}
-        run: cargo build --release --locked -p accshift-egui -p accshift-cli
+        run: cargo build --release --locked -p accshift-egui -p accshift-launcher -p accshift-cli
 
       # Authenticode through SignPath (see "Code signing policy" in the README)
       # once the SIGNPATH_ORGANIZATION_ID variable and the SIGNPATH_API_TOKEN
@@ -114,6 +114,7 @@ jobs:
           path: |
             target/release/accshift-egui.exe
             target/release/accshift.exe
+            target/release/accshift-full.exe
 
       - name: Sign the binaries
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
@@ -134,7 +135,7 @@ jobs:
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         run: |
-          foreach ($name in "accshift-egui.exe", "accshift.exe") {
+          foreach ($name in "accshift-egui.exe", "accshift.exe", "accshift-full.exe") {
             $signed = "signed/binaries/$name"
             if ((Get-AuthenticodeSignature $signed).Status -ne "Valid") {
               throw "$signed has no valid signature"
@@ -216,7 +217,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.release_tag.outputs.version }}"
-          $cli = "target/release/accshift.exe"
+          $cli = "target/release/accshift-full.exe"
           if (-not (Test-Path $cli)) {
             throw "CLI binary not found at $cli"
           }
@@ -307,7 +308,7 @@ jobs:
       - name: Build the GUI and the CLI
         env:
           ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}
-        run: cargo build --release --locked -p accshift-egui -p accshift-cli
+        run: cargo build --release --locked -p accshift-egui -p accshift-launcher -p accshift-cli
 
       - name: Build the bundles
         env:
@@ -321,7 +322,7 @@ jobs:
       - name: Check the glibc floor
         run: |
           floor="2.35"
-          for bin in target/x86_64-unknown-linux-gnu/release/accshift-gui target/release/accshift; do
+          for bin in target/x86_64-unknown-linux-gnu/release/accshift-gui target/release/accshift target/release/accshift-full; do
             need=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
             echo "$bin needs glibc $need (floor $floor)"
             if [ "$(printf '%s\n%s\n' "$floor" "$need" | sort -V | tail -1)" != "$floor" ]; then
@@ -333,7 +334,7 @@ jobs:
       - name: Stage standalone CLI artifact
         run: |
           version="${{ steps.release_tag.outputs.version }}"
-          cli="target/release/accshift"
+          cli="target/release/accshift-full"
           if [ ! -f "$cli" ]; then
             echo "CLI binary not found at $cli" >&2
             exit 1
@@ -390,7 +391,7 @@ jobs:
       - name: Build the GUI and the CLI
         env:
           ACCSHIFT_TELEMETRY_URL: ${{ vars.ACCSHIFT_TELEMETRY_URL }}
-        run: cargo build --release --locked -p accshift-egui -p accshift-cli
+        run: cargo build --release --locked -p accshift-egui -p accshift-launcher -p accshift-cli
 
       # Bundles are signed ad hoc (bundle.mjs checks the signature with
       # codesign) but not with an Apple Developer identity, nor notarized.
@@ -405,7 +406,7 @@ jobs:
       - name: Stage standalone CLI artifact
         run: |
           version="${{ steps.release_tag.outputs.version }}"
-          cli="target/release/accshift"
+          cli="target/release/accshift-full"
           if [ ! -f "$cli" ]; then
             echo "CLI binary not found at $cli" >&2
             exit 1

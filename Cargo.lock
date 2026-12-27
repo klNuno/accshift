@@ -161,6 +161,7 @@ dependencies = [
  "serde_json",
  "tauri-winres",
  "unicode-width",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -195,6 +196,7 @@ name = "accshift-egui"
 version = "2.0.3"
 dependencies = [
  "accshift-app",
+ "accshift-cli",
  "accshift-core",
  "accshift-theme",
  "base64 0.23.1",
@@ -223,6 +225,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "zbus",
+]
+
+[[package]]
+name = "accshift-launcher"
+version = "2.0.3"
+dependencies = [
+ "accshift-cli",
+ "serde_json",
+ "tauri-winres",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

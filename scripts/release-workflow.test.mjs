@@ -59,7 +59,9 @@ test("the signing key is never set while the dependencies compile", () => {
 test("each system compiles, then bundles with the key", () => {
   const { steps } = split(read(".github", "workflows", "release.yml"));
   const at = (pattern) => steps.flatMap((step, i) => (pattern.test(step) ? [i] : []));
-  const compile = at(/run: cargo build --release --locked -p accshift-egui -p accshift-cli$/m);
+  const compile = at(
+    /run: cargo build --release --locked -p accshift-egui -p accshift-launcher -p accshift-cli$/m,
+  );
   const bundle = at(/run: node crates\/accshift-egui\/bundle\/bundle\.mjs$/m);
   assert.equal(compile.length, 3, "Windows, Linux and macOS compile in a step of their own");
   assert.equal(bundle.length, 3, "Windows, Linux and macOS bundle what is already compiled");
