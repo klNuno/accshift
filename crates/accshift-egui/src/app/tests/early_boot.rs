@@ -567,3 +567,21 @@ fn launch_deep_link_to_another_tab_works_with_early_snapshot() {
     });
     assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
 }
+
+#[test]
+fn empty_legacy_read_does_not_skip_early_snapshot() {
+    use accshift_app::legacy_web_storage::LegacyRead;
+
+    assert!(!super::super::session::legacy_has_settings(None));
+    let empty = LegacyRead::default();
+    assert!(!super::super::session::legacy_has_settings(Some(&empty)));
+
+    let mut with_settings = LegacyRead::default();
+    with_settings.storage.insert(
+        "accshift_settings".into(),
+        r#"{"defaultPlatformId":"roblox"}"#.into(),
+    );
+    assert!(super::super::session::legacy_has_settings(Some(
+        &with_settings
+    )));
+}

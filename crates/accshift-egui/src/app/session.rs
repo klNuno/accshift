@@ -60,7 +60,7 @@ pub fn start_with(
     let backend = Arc::clone(backend);
     let thread = std::thread::spawn(move || {
         let legacy = read_legacy(&backend);
-        let skip_snapshot = legacy.is_some();
+        let skip_snapshot = legacy_has_settings(legacy.as_ref());
         backend.migrate_config_early();
         after_migrate(&backend);
         let _ = tx.send(legacy);
@@ -72,4 +72,16 @@ pub fn start_with(
         legacy,
         thread,
     }
+}
+
+/// True only when the legacy WebView read actually carries a settings store
+/// that could change the opening tab after migration.
+pub(crate) fn legacy_has_settings(legacy: Option<&LegacyRead>) -> bool {
+    legacy.is_some_and(|read| {
+        accshift_app::storage::read_legacy_value(
+            accshift_app::storage::CLIENT_STORE_SETTINGS,
+            &read.storage,
+        )
+        .is_some()
+    })
 }

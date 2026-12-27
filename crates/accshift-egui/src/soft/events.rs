@@ -32,7 +32,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         bench::mark("resumed");
 
         let builder = self.viewport.clone().with_visible(false);
-        let window = match egui_winit::create_window(&self.ctx, event_loop, &builder) {
+        let window = match create_window(&self.ctx, event_loop, &builder) {
             Ok(window) => Rc::new(window),
             Err(err) => {
                 eprintln!("window creation failed: {err}");
@@ -304,5 +304,55 @@ impl ApplicationHandler<UserEvent> for Runner {
             Some(when) => event_loop.set_control_flow(ControlFlow::WaitUntil(when)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+fn create_window(
+    ctx: &egui::Context,
+    event_loop: &ActiveEventLoop,
+    builder: &egui::ViewportBuilder,
+) -> Result<winit::window::Window, winit::error::OsError> {
+    #[cfg(not(windows))]
+    {
+        egui_winit::create_window(ctx, event_loop, builder)
+    }
+    #[cfg(windows)]
+    {
+        let attrs = egui_winit::apply_monitor_to_window_attributes(
+            egui_winit::create_winit_window_attributes(ctx, builder.clone()),
+            builder,
+            event_loop,
+        );
+        let window = event_loop.create_window(attrs)?;
+        // `create_winit_window_attributes` already passes size, min/max size
+        // and position in logical units. Only issue follow-up Win32 calls when
+        // the created window actually differs from the target (or for
+        // attributes `CreateWindowExW` cannot set while hidden).
+        if let Some(passthrough) = builder.mouse_passthrough {
+            let _ = window.set_cursor_hittest(!passthrough);
+        }
+        let ppp = egui_winit::pixels_per_point(ctx, &window);
+        if let Some(size) = builder.inner_size {
+            let target = winit::dpi::PhysicalSize::new(
+                (ppp * size.x).round() as u32,
+                (ppp * size.y).round() as u32,
+            );
+            if window.inner_size() != target {
+                let _ = window.request_inner_size(target);
+            }
+        }
+        if let Some(pos) = builder.position {
+            let target = winit::dpi::PhysicalPosition::new(
+                (ppp * pos.x).round() as i32,
+                (ppp * pos.y).round() as i32,
+            );
+            if window.outer_position().ok() != Some(target) {
+                window.set_outer_position(target);
+            }
+        }
+        if let Some(maximized) = builder.maximized {
+            egui_winit::set_maximized(&window, maximized);
+        }
+        Ok(window)
     }
 }
