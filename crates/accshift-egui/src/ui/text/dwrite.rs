@@ -523,17 +523,29 @@ impl FaceRasterizer for Glyphs {
     }
 }
 
+fn face_id(choice: &Choice) -> FaceId {
+    let index = choice.entry.index;
+    let wght_bits = choice.wght.map(f32::to_bits);
+    match &choice.entry.source {
+        Source::File(path) => FaceId::File(path.clone(), index, wght_bits),
+        Source::Bundled(_, bytes) => FaceId::Bundled(bytes.as_ptr() as usize, index, wght_bits),
+    }
+}
+
+/// Initializes the shared DirectWrite factory and caches `choice`'s font face
+/// off the UI thread so the first glyph rasterization pays neither cost.
+pub(super) fn warm_face(choice: &Choice) {
+    let id = face_id(choice);
+    let _ = open_face(&id, &choice.entry.source, choice.entry.index, choice.wght);
+}
+
 /// The DirectWrite rasterizer of a face, `None` when DirectWrite cannot draw
 /// it: nothing else would, so the family must do without it. The faces that
 /// need a recent Windows 10 (bundled: 1703, variable: 1709) are opened here
 /// to know, the others on their first glyph.
 pub fn rasterizer(choice: &Choice, data: &[u8]) -> Option<FaceRasterizerRef> {
     let index = choice.entry.index;
-    let wght_bits = choice.wght.map(f32::to_bits);
-    let id = match &choice.entry.source {
-        Source::File(path) => FaceId::File(path.clone(), index, wght_bits),
-        Source::Bundled(_, bytes) => FaceId::Bundled(bytes.as_ptr() as usize, index, wght_bits),
-    };
+    let id = face_id(choice);
     if choice.wght.is_some() || matches!(choice.entry.source, Source::Bundled(..)) {
         open_face(&id, &choice.entry.source, index, choice.wght)?;
     }

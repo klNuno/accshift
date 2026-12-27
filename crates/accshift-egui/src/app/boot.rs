@@ -399,8 +399,7 @@ impl AppModel {
         });
         // A Chinese UI draws Han from its first frame: load those faces now
         // rather than rebuild the fonts mid frame.
-        let zh = accshift_app::i18n::detect_preferred_locale(&preferred_languages()) == Locale::Zh;
-        crate::ui::text::install(ctx, zh);
+        crate::ui::text::install(ctx, prefers_cjk());
         // A click hits exactly what is under the pointer: no 5 px slop.
         ctx.all_styles_mut(|style| style.interaction.interact_radius = 0.0);
         let overlay_ctx = Context::default();
@@ -702,6 +701,12 @@ impl AppModel {
             attached,
         )
     }
+}
+
+/// Whether the OS UI language prefers Chinese, so Han faces are loaded up front
+/// instead of triggering a mid-frame font rebuild.
+pub fn prefers_cjk() -> bool {
+    accshift_app::i18n::detect_preferred_locale(&preferred_languages()) == Locale::Zh
 }
 
 /// The OS UI languages, most preferred first. Windows has no `LANG` in a
