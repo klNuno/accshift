@@ -55,6 +55,7 @@ The command-line tool, checksums and older versions are on the
 | Discord           |  Beta   |       |       |
 | EA app            |  Beta   |       |       |
 | Rockstar Games    |  Beta   |       |       |
+| ChatGPT           |  Beta   |       |       |
 | Claude            |  Alpha  |       |       |
 | Antigravity       |  Alpha  |       |       |
 | Genshin Impact    |  Alpha  |       |       |

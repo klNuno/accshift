@@ -55,6 +55,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("discord.json", include_str!("descriptors/discord.json")),
     ("ea.json", include_str!("descriptors/ea.json")),
     ("rockstar.json", include_str!("descriptors/rockstar.json")),
+    ("chatgpt.json", include_str!("descriptors/chatgpt.json")),
     ("claude.json", include_str!("descriptors/claude.json")),
     (
         "antigravity.json",
@@ -534,6 +535,7 @@ mod tests {
             (ids::DISCORD, "Discord", "Discord"),
             (ids::EA, "EA", "EA app"),
             (ids::ROCKSTAR, "Rockstar", "Rockstar Games Launcher"),
+            (ids::CHATGPT, "ChatGPT", "ChatGPT"),
             (ids::CLAUDE, "Claude", "Claude"),
             (ids::ANTIGRAVITY, "Antigravity", "Antigravity"),
             (ids::GENSHIN, "Genshin", "Genshin Impact"),
@@ -592,6 +594,7 @@ mod tests {
             "discord",
             "ea",
             "rockstar",
+            "chatgpt",
             "claude",
             "antigravity",
             "genshin",

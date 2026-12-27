@@ -617,6 +617,7 @@ fn classify(error: &accshift_core::error::PlatformError, message: &str) -> (&'st
         || message.contains("Invalid Discord account ID")
         || message.contains("Invalid EA account ID")
         || message.contains("Invalid Rockstar account ID")
+        || message.contains("Invalid ChatGPT account ID")
         || message.contains("Invalid Claude account ID")
         || message.contains("Invalid Antigravity account ID")
         || message.contains("Invalid Genshin account ID")

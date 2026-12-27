@@ -392,6 +392,12 @@ fn real_payloads() -> Vec<RealPayload> {
         ("discord", "d1", "Discord Main", "discord"),
         ("rockstar", "rockstar1", "Rockstar Main", "rockstar"),
         (
+            "chatgpt",
+            "0a0b0c0d-0000-4000-8000-000000000002",
+            "ChatGPT Main",
+            "chatgpt",
+        ),
+        (
             "claude",
             "0a0b0c0d-0000-4000-8000-000000000001",
             "Claude Main",

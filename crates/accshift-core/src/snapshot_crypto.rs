@@ -32,6 +32,7 @@ pub const SNAPSHOT_PLATFORM_IDS: &[&str] = &[
     "discord",
     "ea",
     "rockstar",
+    "chatgpt",
     "claude",
     "antigravity",
     "genshin",

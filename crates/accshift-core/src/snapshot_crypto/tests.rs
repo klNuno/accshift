@@ -399,6 +399,7 @@ fn snapshot_platform_ids_cover_the_snapshot_platforms() {
             "discord",
             "ea",
             "rockstar",
+            "chatgpt",
             "claude",
             "antigravity",
             "genshin",

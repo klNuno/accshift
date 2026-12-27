@@ -1,4 +1,5 @@
-//! The tiles of Settings > Platforms, clicked as a user does.
+//! The tiles of Settings > Platforms, clicked as a user does, and the tab that
+//! each one adds.
 
 use super::palette::{fixture, frame, frame_with, settle};
 use super::*;
@@ -103,4 +104,23 @@ fn a_tile_the_system_cannot_run_stays_off_and_says_why() {
     tree(&mut app, &ctx, vec![key(Key::Space, true)]);
     tree(&mut app, &ctx, vec![key(Key::Space, false)]);
     assert!(!enabled(&app, "riot"));
+}
+
+#[test]
+fn every_shipped_platform_has_something_in_its_own_tab() {
+    let ctx = Context::default();
+    let mut app = opened(&ctx, RuntimeOs::Windows);
+    for def in crate::app::platforms::shipped() {
+        let panel = app.settings_panel.as_mut().unwrap();
+        panel.draft.enabled_platforms = vec![def.id.clone()];
+        panel.platform_paths.insert(def.id.clone(), String::new());
+        panel.tab_bar.select(&format!("platform:{}", def.id));
+        frame(&mut app, &ctx);
+        let shown = tree(&mut app, &ctx, vec![]).nodes;
+        let last_login = shown.iter().any(|(_, node)| {
+            let label = node.label().unwrap_or_default();
+            node.role() == Role::Switch && label.ends_with("last login")
+        });
+        assert!(last_login, "{}", def.id);
+    }
 }
