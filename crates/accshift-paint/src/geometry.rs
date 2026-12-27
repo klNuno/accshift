@@ -6,18 +6,18 @@ use std::sync::{Arc, Mutex};
 
 use egui::{vec2, Color32, ColorImage, Context, Id, Rect, TextureId, TextureOptions, Vec2};
 
-use super::super::snap;
+use super::snap;
 use super::types::{Border, Corners, Sides, Transform};
-use crate::theme::Rgba;
+use super::Rgba;
 
 // ---------------------------------------------------------------- colour
 
-pub(crate) fn premul(c: Rgba, opacity: f32) -> [f32; 4] {
+pub fn premul(c: Rgba, opacity: f32) -> [f32; 4] {
     let a = (c.a * opacity).clamp(0.0, 1.0);
     [c.r / 255.0 * a, c.g / 255.0 * a, c.b / 255.0 * a, a]
 }
 
-pub(crate) fn to_color32(p: [f32; 4]) -> Color32 {
+pub fn to_color32(p: [f32; 4]) -> Color32 {
     let q = |v: f32| round_u8(v * 255.0);
     Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))
 }
@@ -379,11 +379,7 @@ struct Cache {
 
 type SharedCache = Arc<Mutex<Cache>>;
 
-pub(crate) fn cached_texture(
-    ctx: &Context,
-    key: u64,
-    make: impl FnOnce() -> ColorImage,
-) -> TextureId {
+pub fn cached_texture(ctx: &Context, key: u64, make: impl FnOnce() -> ColorImage) -> TextureId {
     let cache = ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<SharedCache>(Id::unique("accshift::paint::textures"))
             .clone()

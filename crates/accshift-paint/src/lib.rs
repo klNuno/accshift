@@ -1,4 +1,9 @@
-//! CSS boxes painted the way Chromium (Skia) paints them.
+//! CSS boxes painted the way Chromium (Skia) paints them, on its device-pixel
+//! grid ([`snap`]), from CSS values ([`css`]), with the liquid glass
+//! ([`liquid`]) and the bitmaps drawn small ([`resample`]).
+//!
+//! A crate of its own because its loops run per pixel: the app is compiled
+//! for size, this for speed (`[profile.release.package.accshift-paint]`).
 //!
 //! A [`BoxStyle`] holds the computed values of one element: background colour
 //! and gradient layers, per-corner `border-radius` in fractional px, borders
@@ -8,7 +13,7 @@
 //! `CornerRadius` and `Shadow` are integer and approximate.
 //!
 //! What follows Chromium:
-//! - Geometry is in device pixels on the grid of [`super::snap`], as
+//! - Geometry is in device pixels on the grid of [`snap`], as
 //!   Chromium lays out at a real device scale factor: the border box has
 //!   each edge rounded half up (`ToPixelSnappedRect`), border widths are
 //!   floored to whole device pixels with a one-pixel minimum, so a 1px border
@@ -33,10 +38,15 @@
 //! clips arbitrary egui shapes to one (`overflow: hidden` with a radius).
 
 mod clip;
+pub mod css;
 mod geometry;
 mod gradient;
+pub mod liquid;
 mod mesh;
+pub mod resample;
+mod rgba;
 mod shadow;
+pub mod snap;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -45,11 +55,12 @@ use egui::{vec2, Color32, Painter, Rect, TextureId, Vec2};
 
 pub use clip::paint_clipped;
 use geometry::BoxGeometry;
-pub(crate) use geometry::{cached_texture, premul, to_color32};
+pub use geometry::{cached_texture, premul, to_color32};
 use gradient::paint_gradient;
 pub use mesh::paint_device_band;
 use mesh::{fill_rrect, paint_border};
-pub(crate) use shadow::blur_grid;
+pub use rgba::Rgba;
+pub use shadow::blur_grid;
 pub use shadow::paint_outside;
 use shadow::paint_shadow;
 pub use types::{

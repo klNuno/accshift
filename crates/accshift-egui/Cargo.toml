@@ -27,6 +27,7 @@ accshift-cli = { path = "../accshift-cli" }
 # the theme engine the Svelte frontend applies.
 accshift-app = { path = "../accshift-app" }
 accshift-theme = { path = "../accshift-theme" }
+accshift-paint = { path = "../accshift-paint" }
 # The window and input layer (egui-winit re-exports winit and
 # accesskit_winit), a CPU rasterizer, a GDI blit.
 egui-winit = { version = "0.37", optional = true, default-features = false, features = [

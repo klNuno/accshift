@@ -6,11 +6,11 @@
 
 use egui::{vec2, Vec2};
 
-use super::paint::{
+use super::Rgba;
+use super::{
     Border, BoxShadow, BoxStyle, ColorStop, Corners, Gradient, Length, LinearDirection,
     LinearGradient, RadialGradient, RadialShape, RadialSize, Sides,
 };
-use crate::theme::Rgba;
 
 /// Split on `sep` outside parentheses.
 pub fn split_top(s: &str, sep: char) -> Vec<&str> {

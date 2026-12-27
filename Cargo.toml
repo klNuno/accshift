@@ -5,6 +5,7 @@ members = [
   "crates/accshift-cli",
   "crates/accshift-launcher",
   "crates/accshift-theme",
+  "crates/accshift-paint",
   "crates/accshift-app",
   "crates/accshift-egui",
 ]
@@ -79,6 +80,9 @@ codegen-units = 1
 lto = "fat"
 opt-level = "z"
 strip = true
+
+[profile.release.package.accshift-paint]
+opt-level = 3
 
 [profile.release.package.egui_software_backend]
 opt-level = 3

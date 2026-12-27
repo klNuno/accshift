@@ -5,7 +5,7 @@ use super::geometry::{
     lerp_color, premul, scale_color, segments_for, to_color32, BoxGeometry, RRect, MAX_SEGS,
 };
 use super::types::{Border, Sides};
-use crate::theme::Rgba;
+use super::Rgba;
 
 struct Builder {
     mesh: Mesh,

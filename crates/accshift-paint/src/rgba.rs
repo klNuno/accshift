@@ -1,5 +1,5 @@
 //! [`Rgba`], the colour the painters work in: CSS's unpremultiplied sRGB
-//! with a float alpha. The theme values come from `accshift-theme`.
+//! with a float alpha.
 
 use egui::Color32;
 

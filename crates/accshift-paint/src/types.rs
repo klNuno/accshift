@@ -1,6 +1,6 @@
 use egui::Vec2;
 
-use crate::theme::Rgba;
+use super::Rgba;
 
 /// Top, right, bottom, left, like CSS.
 #[derive(Clone, Copy, Debug, PartialEq)]

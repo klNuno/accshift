@@ -4,14 +4,14 @@ use std::hash::{Hash, Hasher};
 use egui::epaint::Vertex;
 use egui::{pos2, vec2, Color32, ColorImage, Mesh, Painter, Rect, Shape, Vec2};
 
-use super::super::snap;
 use super::geometry::{cached_texture, hash_rrect, premul, to_color32, BoxGeometry, RRect};
+use super::snap;
 use super::types::{Border, BoxShadow, Corners, Transform};
-use crate::theme::Rgba;
+use super::Rgba;
 
 /// A gaussian blur of `grid` (`w` by `h`, row by row) in place, kernel
 /// radius 3 sigma, nothing outside the grid.
-pub(crate) fn blur_grid(grid: &mut [f32], w: usize, h: usize, sigma: f32) {
+pub fn blur_grid(grid: &mut [f32], w: usize, h: usize, sigma: f32) {
     if sigma <= 0.0 {
         return;
     }
