@@ -186,18 +186,18 @@ pub(super) fn kill_riot_crash_handlers() {
     }
 }
 
-/// Process-wide reqwest client for the Riot local API.
+/// Process-wide HTTP client for the Riot local API.
 ///
-/// Built once and reused: a fresh client per call leaks a connection pool each
+/// Built once and reused: a fresh client per call leaks a session/pool each
 /// time, and (worse) a client with no timeout lets a hung Riot Client socket
 /// block the calling job thread forever, one more on every 1 s setup-status
 /// poll. The connect and request timeouts bound every call so a stuck socket
 /// fails fast.
-pub(super) static RIOT_LOCAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+pub(super) static RIOT_LOCAL_CLIENT: OnceLock<crate::http::Client> = OnceLock::new();
 
 pub(super) fn configure_riot_local_client(
-    builder: reqwest::ClientBuilder,
-) -> reqwest::ClientBuilder {
+    builder: crate::http::ClientBuilder,
+) -> crate::http::ClientBuilder {
     builder
         .no_proxy()
         .danger_accept_invalid_certs(true)
@@ -205,7 +205,7 @@ pub(super) fn configure_riot_local_client(
         .timeout(Duration::from_secs(5))
 }
 
-pub(super) fn riot_local_client() -> &'static reqwest::Client {
+pub(super) fn riot_local_client() -> &'static crate::http::Client {
     RIOT_LOCAL_CLIENT.get_or_init(|| {
         configure_riot_local_client(crate::http::client_builder())
             .build()
@@ -307,18 +307,15 @@ fn request_riot_quit() -> QuitRequest {
     let Ok(access) = read_riot_local_api_access() else {
         return QuitRequest::NoApi;
     };
-    let sent = crate::runtime::block_on(async {
-        let url = format!(
-            "{}://127.0.0.1:{}/process-control/v1/process/quit",
-            access.protocol, access.port
-        );
-        riot_local_client()
-            .post(url)
-            .basic_auth("riot", Some(access.password.as_str()))
-            .send()
-            .await
-            .is_ok()
-    });
+    let url = format!(
+        "{}://127.0.0.1:{}/process-control/v1/process/quit",
+        access.protocol, access.port
+    );
+    let sent = riot_local_client()
+        .post(url)
+        .basic_auth("riot", Some(access.password.as_str()))
+        .send()
+        .is_ok();
     if sent {
         QuitRequest::Sent
     } else {

@@ -93,16 +93,16 @@ impl Locale {
         LOCALES.into_iter().find(|locale| locale.code() == code)
     }
 
-    /// The embedded dictionary JSON.
-    pub fn dictionary_json(self) -> &'static str {
+    /// The deflated packed value table built by `build.rs`.
+    fn packed_values_deflate(self) -> &'static [u8] {
         match self {
-            Locale::En => include_str!("../i18n/en.json"),
-            Locale::Es => include_str!("../i18n/es.json"),
-            Locale::Fr => include_str!("../i18n/fr.json"),
-            Locale::Pt => include_str!("../i18n/pt.json"),
-            Locale::PtBr => include_str!("../i18n/pt-br.json"),
-            Locale::Ru => include_str!("../i18n/ru.json"),
-            Locale::Zh => include_str!("../i18n/zh.json"),
+            Locale::En => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-en.deflate")),
+            Locale::Es => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-es.deflate")),
+            Locale::Fr => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-fr.deflate")),
+            Locale::Pt => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-pt.deflate")),
+            Locale::PtBr => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-pt-br.deflate")),
+            Locale::Ru => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-ru.deflate")),
+            Locale::Zh => include_bytes!(concat!(env!("OUT_DIR"), "/i18n-zh.deflate")),
         }
     }
 }
@@ -172,6 +172,79 @@ pub fn boot_locale<S: AsRef<str>>(stored_settings: Option<&Value>, preferred: &[
 /// A dictionary: message key to template.
 pub type Dictionary = HashMap<String, String>;
 
+const PACKED_KEYS_DEFLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n-keys.deflate"));
+const MISSING_SENTINEL: &str = "\x01";
+
+/// NUL-terminated UTF-8 strings inflated once from a deflated blob.
+struct PackedList {
+    buf: String,
+    /// Start byte offset of each entry, plus `buf.len()` as the trailing bound.
+    starts: Vec<u32>,
+}
+
+impl PackedList {
+    fn inflate(deflated: &[u8]) -> Self {
+        let bytes = miniz_oxide::inflate::decompress_to_vec(deflated).unwrap_or_default();
+        let buf = String::from_utf8(bytes).unwrap_or_default();
+        let mut starts = Vec::new();
+        let mut pos = 0usize;
+        for (i, &b) in buf.as_bytes().iter().enumerate() {
+            if b == 0 {
+                starts.push(pos as u32);
+                pos = i + 1;
+            }
+        }
+        starts.push(pos as u32);
+        Self { buf, starts }
+    }
+
+    fn len(&self) -> usize {
+        self.starts.len().saturating_sub(1)
+    }
+
+    fn get(&self, index: usize) -> Option<&str> {
+        let start = *self.starts.get(index)? as usize;
+        let next = *self.starts.get(index + 1)? as usize;
+        self.buf.get(start..next.checked_sub(1)?)
+    }
+
+    fn index_of(&self, needle: &str) -> Option<usize> {
+        let mut lo = 0usize;
+        let mut hi = self.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.get(mid)?.cmp(needle) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+}
+
+fn packed_keys() -> &'static PackedList {
+    static KEYS: OnceLock<PackedList> = OnceLock::new();
+    KEYS.get_or_init(|| PackedList::inflate(PACKED_KEYS_DEFLATE))
+}
+
+fn packed_values(locale: Locale) -> &'static PackedList {
+    static VALUES: [OnceLock<PackedList>; 7] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    let index = LOCALES
+        .iter()
+        .position(|candidate| *candidate == locale)
+        .unwrap_or(0);
+    VALUES[index].get_or_init(|| PackedList::inflate(LOCALES[index].packed_values_deflate()))
+}
+
 /// The parsed dictionary of `locale`, built once.
 pub fn dictionary(locale: Locale) -> &'static Dictionary {
     static CACHE: [OnceLock<Dictionary>; 7] = [
@@ -188,10 +261,17 @@ pub fn dictionary(locale: Locale) -> &'static Dictionary {
         .position(|candidate| *candidate == locale)
         .unwrap_or(0);
     CACHE[index].get_or_init(|| {
-        // A dictionary that fails to parse is an empty one: every key then
-        // falls back to English. The tests parse each file, so this only
-        // guards a broken export.
-        serde_json::from_str(locale.dictionary_json()).unwrap_or_default()
+        let keys = packed_keys();
+        let vals = packed_values(LOCALES[index]);
+        let mut map = HashMap::with_capacity(keys.len());
+        for i in 0..keys.len() {
+            if let (Some(k), Some(v)) = (keys.get(i), vals.get(i)) {
+                if v != MISSING_SENTINEL {
+                    map.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+        map
     })
 }
 
@@ -294,13 +374,30 @@ pub fn format_template(template: &str, params: Option<&TranslationParams<'_>>) -
 
 /// The template of `key`: the locale's, else English, else the key.
 pub fn template(locale: Locale, key: &str) -> &str {
-    lookup(dictionary(locale), key)
+    lookup_packed(packed_keys(), packed_values(locale), locale, key)
 }
 
-fn lookup<'a>(dict: &'a Dictionary, key: &'a str) -> &'a str {
-    dict.get(key)
-        .or_else(|| dictionary(DEFAULT_LOCALE).get(key))
-        .map_or(key, String::as_str)
+fn lookup_packed<'a>(
+    keys: &PackedList,
+    vals: &'a PackedList,
+    locale: Locale,
+    key: &'a str,
+) -> &'a str {
+    let Some(index) = keys.index_of(key) else {
+        return key;
+    };
+    if let Some(value) = vals.get(index).filter(|&v| v != MISSING_SENTINEL) {
+        return value;
+    }
+    if locale != DEFAULT_LOCALE {
+        if let Some(value) = packed_values(DEFAULT_LOCALE)
+            .get(index)
+            .filter(|&v| v != MISSING_SENTINEL)
+        {
+            return value;
+        }
+    }
+    key
 }
 
 /// The text of `key` in `locale`.
@@ -316,18 +413,54 @@ pub fn translate_with(locale: Locale, key: &str, params: &TranslationParams<'_>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
-    /// A French dictionary without "app.loading": the lookup must serve the
+    /// A French value table without "app.loading": the lookup must serve the
     /// real English string for it, not the key.
     #[test]
     fn falls_back_to_en_for_a_key_missing_from_a_locale() {
-        let mut fr = dictionary(Locale::Fr).clone();
-        fr.remove("app.loading");
-        assert_eq!(lookup(&fr, "app.loading"), "Loading...");
+        let keys = packed_keys();
+        let fr_orig = packed_values(Locale::Fr);
+        let mut raw = Vec::new();
+        for i in 0..keys.len() {
+            let k = keys.get(i).unwrap();
+            let v = if k == "app.loading" {
+                MISSING_SENTINEL
+            } else {
+                fr_orig.get(i).unwrap()
+            };
+            raw.extend_from_slice(v.as_bytes());
+            raw.push(0);
+        }
+        let fr_without = PackedList::inflate(&miniz_oxide::deflate::compress_to_vec(&raw, 6));
         assert_eq!(
-            lookup(&fr, "app.loading"),
+            lookup_packed(keys, &fr_without, Locale::Fr, "app.loading"),
+            "Loading..."
+        );
+        assert_eq!(
+            lookup_packed(keys, &fr_without, Locale::Fr, "app.loading"),
             translate(Locale::En, "app.loading")
         );
-        assert_eq!(lookup(&fr, "common.close"), "Fermer");
+        assert_eq!(
+            lookup_packed(keys, &fr_without, Locale::Fr, "common.close"),
+            "Fermer"
+        );
+    }
+
+    #[test]
+    fn packed_tables_match_source_json_exactly() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("i18n");
+        for locale in LOCALES {
+            let text = std::fs::read_to_string(root.join(format!("{}.json", locale.code())))
+                .expect("read i18n json");
+            let expected: BTreeMap<String, String> =
+                serde_json::from_str(&text).expect("parse i18n json");
+            let dict = dictionary(locale);
+            assert_eq!(dict.len(), expected.len(), "{}", locale.code());
+            for (k, v) in &expected {
+                assert_eq!(template(locale, k), v.as_str(), "{}:{k}", locale.code());
+                assert_eq!(dict.get(k), Some(v), "{}:{k}", locale.code());
+            }
+        }
     }
 }

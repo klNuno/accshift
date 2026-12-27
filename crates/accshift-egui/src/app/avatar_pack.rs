@@ -12,8 +12,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{mpsc, Arc, Mutex};
 
 use egui::{Color32, ColorImage};
 
@@ -27,18 +26,34 @@ pub type Entry = (String, u32, Arc<ColorImage>);
 
 type Loaded = HashMap<(String, u32), Arc<ColorImage>>;
 
-/// The read [`prefetch`] started, for the [`Pack::read`] of that folder.
-static PREFETCH: Mutex<Option<(PathBuf, JoinHandle<Loaded>)>> = Mutex::new(None);
+type PrefetchSlot = (PathBuf, mpsc::Receiver<Loaded>);
 
-/// Starts reading the pack in `dir` on a thread, from `main`: its read and
-/// parse (5 to 8 ms) then overlap the event loop and window creation
-/// instead of delaying the first frame.
-pub fn prefetch(dir: PathBuf) {
-    let at = dir.clone();
-    let read = std::thread::spawn(move || load(&at));
-    if let Ok(mut slot) = PREFETCH.lock() {
-        *slot = Some((dir, read));
+/// The read [`prepare_prefetch`] registered, for the [`Pack::read`] of that
+/// folder.
+static PREFETCH: Mutex<Option<PrefetchSlot>> = Mutex::new(None);
+
+/// Work prepared on the main thread so a shared launch warm-up thread can
+/// read and parse the avatar pack without spawning an extra thread.
+pub struct PackPrefetch {
+    dir: PathBuf,
+    tx: mpsc::Sender<Loaded>,
+}
+
+impl PackPrefetch {
+    /// Reads and parses the pack, sending it to [`Pack::read`].
+    pub fn run(self) {
+        let _ = self.tx.send(load(&self.dir));
     }
+}
+
+/// Registers a prefetch for `dir`, run on the launch warm-up thread so its
+/// read and parse overlap event loop and window creation.
+pub fn prepare_prefetch(dir: PathBuf) -> PackPrefetch {
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut slot) = PREFETCH.lock() {
+        *slot = Some((dir.clone(), rx));
+    }
+    PackPrefetch { dir, tx }
 }
 
 fn load(dir: &Path) -> Loaded {
@@ -63,7 +78,10 @@ impl Pack {
     pub fn read(dir: Option<PathBuf>) -> Pack {
         let prefetched = PREFETCH.lock().ok().and_then(|mut slot| slot.take());
         let loaded = match (dir.as_deref(), prefetched) {
-            (Some(dir), Some((at, read))) if at == dir => read.join().unwrap_or_default(),
+            (Some(dir), Some((at, rx))) if at == dir => {
+                // The warm-up thread may have died before the pack.
+                rx.recv().unwrap_or_else(|_| load(dir))
+            }
             (Some(dir), _) => load(dir),
             (None, _) => Loaded::default(),
         };
@@ -203,6 +221,16 @@ mod tests {
         assert_eq!(back.size, [3, 2]);
         assert_eq!(back.pixels, a.pixels);
         assert_eq!(pack.take("https://a/1.jpg", 68), None, "taken once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prefetch_that_never_ran_still_reads_the_pack() {
+        let dir = dir("dropped");
+        write(&dir, &[("u1".into(), 68, image(1))]).unwrap();
+        drop(prepare_prefetch(dir.clone()));
+        let pack = Pack::read(Some(dir.clone()));
+        assert_eq!(pack.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

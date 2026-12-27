@@ -477,15 +477,15 @@ pub trait AvatarHttp: Send + Sync {
 /// The largest avatar accepted. Steam's full avatars are 184 px JPEGs.
 pub const MAX_AVATAR_BYTES: usize = 4 * 1024 * 1024;
 
-/// [`AvatarHttp`] over a blocking reqwest client.
+/// [`AvatarHttp`] over the blocking HTTP client.
 #[derive(Debug, Clone)]
 pub struct HttpAvatarClient {
-    client: reqwest::blocking::Client,
+    client: accshift_core::http::Client,
 }
 
 impl HttpAvatarClient {
     pub fn new() -> Result<Self, String> {
-        accshift_core::http::blocking_client_builder()
+        accshift_core::http::client_builder()
             .timeout(Duration::from_secs(15))
             .build()
             .map(|client| Self { client })
@@ -501,11 +501,15 @@ impl AvatarHttp for HttpAvatarClient {
             .send()
             .and_then(|response| response.error_for_status())
             .map_err(|error| error.to_string())?;
-        let bytes = response.bytes().map_err(|error| error.to_string())?;
-        if bytes.len() > MAX_AVATAR_BYTES {
-            return Err(format!("avatar too large: {} bytes", bytes.len()));
-        }
-        Ok(bytes.to_vec())
+        response
+            .read_to_vec_capped(MAX_AVATAR_BYTES)
+            .map_err(|error| {
+                if error.is_body_too_large() {
+                    format!("avatar too large: > {MAX_AVATAR_BYTES} bytes")
+                } else {
+                    error.to_string()
+                }
+            })
     }
 }
 
@@ -652,7 +656,7 @@ impl AvatarDiskCache {
 /// Whether `url` is on one of [`AVATAR_CACHE_STABLE_HOSTS`]: its picture
 /// never changes.
 pub fn stable_host(url: &str) -> bool {
-    let Some(host) = reqwest::Url::parse(url)
+    let Some(host) = accshift_core::http::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
     else {

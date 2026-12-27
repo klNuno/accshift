@@ -332,11 +332,21 @@ pub fn take_spans() -> String {
     })
 }
 
+static CARDS_DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once the workspace has drawn an account card in a bench/marks build.
+pub fn cards_drawn() -> bool {
+    CARDS_DRAWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`mark`] the first time only, for a step several places can reach.
 pub fn mark_once(event: &'static str) {
     static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     if !enabled() {
         return;
+    }
+    if event == "cards" {
+        CARDS_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if let Ok(mut seen) = SEEN.lock() {
         if !seen.contains(&event) {

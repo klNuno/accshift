@@ -228,7 +228,11 @@ impl Accounts {
     }
 
     /// The boot wiring: the loader on the active tab over `registry` (see
-    /// [`platform_registry`]), and the first load of the accounts.
+    /// [`platform_registry`]), and the first load of the accounts. When an
+    /// early snapshot for `active_tab` is already in flight, attach it so
+    /// `platform_get_startup_snapshot` is asked once. Returns whether the
+    /// early snapshot was attached.
+    #[allow(clippy::too_many_arguments)]
     pub fn boot(
         jobs: &Jobs,
         stores: &mut ClientStores,
@@ -237,7 +241,13 @@ impl Accounts {
         runtime_os: RuntimeOs,
         clock: Clock,
         mock: bool,
-    ) -> Accounts {
+        early_snapshot: Option<(
+            String,
+            accshift_app::jobs::Pending<
+                accshift_app::error::BackendResult<accshift_app::platforms::StartupSnapshot>,
+            >,
+        )>,
+    ) -> (Accounts, bool) {
         // The mock's avatars are local SVG files; the real backend only
         // trusts http(s).
         let policy = if mock {
@@ -279,8 +289,17 @@ impl Accounts {
         accounts
             .navigation
             .refresh_current_items(stores, active_tab);
-        accounts.load(jobs, stores, active_tab, load_options(false, true));
-        accounts
+        let options = load_options(false, true);
+        let attached = match early_snapshot {
+            Some((platform_id, pending)) if platform_id == active_tab => {
+                accounts.attach_load(jobs, stores, active_tab, options, pending)
+            }
+            _ => false,
+        };
+        if !attached {
+            accounts.load(jobs, stores, active_tab, options);
+        }
+        (accounts, attached)
     }
 
     /// Runs a loading handler on `tab` with the last frame's visible ids.
@@ -317,6 +336,21 @@ impl Accounts {
         self.with_loading(jobs, stores, tab, |loading, ctx| {
             loading.load_accounts(ctx, options)
         });
+    }
+
+    fn attach_load(
+        &mut self,
+        jobs: &Jobs,
+        stores: &mut ClientStores,
+        tab: &str,
+        options: LoadOptions,
+        pending: accshift_app::jobs::Pending<
+            accshift_app::error::BackendResult<accshift_app::platforms::StartupSnapshot>,
+        >,
+    ) -> bool {
+        self.with_loading(jobs, stores, tab, |loading, ctx| {
+            loading.attach_load(ctx, options, pending)
+        })
     }
 
     /// `handleAccountSwitch(account)` on `tab`: false when a persona switch
@@ -541,6 +575,17 @@ impl Accounts {
         tab: &str,
         now: Instant,
     ) -> (Vec<LoadingEvent>, Vec<AddFlowEvent>) {
+        self.land_jobs_with_deadline(jobs, stores, tab, now, None)
+    }
+
+    fn land_jobs_with_deadline(
+        &mut self,
+        jobs: &Jobs,
+        stores: &mut ClientStores,
+        tab: &str,
+        now: Instant,
+        load_deadline: Option<Instant>,
+    ) -> (Vec<LoadingEvent>, Vec<AddFlowEvent>) {
         let visible = std::mem::take(&mut self.lists.visible_account_ids);
         let events = {
             let mut lctx = LoadingContext {
@@ -554,7 +599,8 @@ impl Accounts {
                 clock: &self.clock,
                 now,
             };
-            self.loading.poll(&mut lctx)
+            self.loading
+                .poll_with_load_deadline(&mut lctx, load_deadline)
         };
         self.lists.visible_account_ids = visible;
         let mut rest = Vec::new();
@@ -613,8 +659,9 @@ impl Accounts {
         search_notes: bool,
         locale: Locale,
         now: Instant,
+        load_deadline: Option<Instant>,
     ) -> (Vec<LoadingEvent>, Vec<AddFlowEvent>) {
-        let (events, added) = self.land_jobs(jobs, stores, tab, now);
+        let (events, added) = self.land_jobs_with_deadline(jobs, stores, tab, now, load_deadline);
         let mut checks = Vec::new();
         let mut rest = Vec::new();
         for event in events {

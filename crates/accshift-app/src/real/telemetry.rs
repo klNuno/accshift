@@ -110,7 +110,7 @@ impl Telemetry {
 
     /// The endpoint and the blocking client of each `/forget`, `/export` and
     /// `/consent` call.
-    fn direct_client(&self) -> Result<(String, String, reqwest::blocking::Client), String> {
+    fn direct_client(&self) -> Result<(String, String, accshift_core::http::Client), String> {
         let endpoint = self
             .endpoint
             .clone()
@@ -121,9 +121,9 @@ impl Telemetry {
 }
 
 /// The User-Agent and the client of the calls made outside the queue.
-fn blocking_client() -> Result<(String, reqwest::blocking::Client), String> {
+fn blocking_client() -> Result<(String, accshift_core::http::Client), String> {
     let ua = telemetry::user_agent(app_version());
-    let client = accshift_core::http::blocking_client_builder()
+    let client = accshift_core::http::client_builder()
         .user_agent(ua.clone())
         .build()
         .map_err(|e| format!("client: {e}"))?;
@@ -330,7 +330,7 @@ fn send_pending_forgets(
     c: &dyn AppContext,
     endpoint: &str,
     ua: &str,
-    client: &reqwest::blocking::Client,
+    client: &accshift_core::http::Client,
     pending: &[String],
 ) -> Result<(), String> {
     process_pending_forgets(
@@ -580,7 +580,7 @@ pub(super) fn complete_onboarding(
             }
             let version = app_version();
             let ua = telemetry::user_agent(version);
-            let client = match accshift_core::http::blocking_client_builder()
+            let client = match accshift_core::http::client_builder()
                 .user_agent(ua.clone())
                 .build()
             {

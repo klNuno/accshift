@@ -109,7 +109,7 @@ impl Store {
     /// Runs the save before a switch with `live` in the registry, which
     /// Roblox says belongs to `owner` (`None`: it refuses the cookie).
     fn persist(&self, live: &str, owner: Option<u64>) -> bool {
-        let refused = CookieCheckError::from_status(reqwest::StatusCode::UNAUTHORIZED);
+        let refused = CookieCheckError::from_status(crate::http::StatusCode::UNAUTHORIZED);
         self.persist_checked(live, owner.ok_or(refused)).unwrap()
     }
 
@@ -206,7 +206,7 @@ fn a_live_cookie_already_saved_is_not_sent_to_roblox() {
 
 /// Why Roblox did not name a cookie's account, per HTTP status.
 fn check_failed(status: u16) -> CookieCheckError {
-    CookieCheckError::from_status(reqwest::StatusCode::from_u16(status).unwrap())
+    CookieCheckError::from_status(crate::http::StatusCode::from_u16(status).unwrap())
 }
 
 #[test]

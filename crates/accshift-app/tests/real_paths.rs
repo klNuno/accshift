@@ -99,7 +99,7 @@ fn the_real_backend_builds_on_the_real_dirs_and_its_http_client() {
     // Resolves the directories and builds the HTTP client; writes nothing.
     let real = RealBackend::new().unwrap();
     assert_eq!(real.context().app_config_dir().unwrap(), expected().config);
-    let first: *const reqwest::Client = real.http_client().unwrap();
-    let second: *const reqwest::Client = real.http_client().unwrap();
+    let first: *const accshift_core::http::Client = real.http_client().unwrap();
+    let second: *const accshift_core::http::Client = real.http_client().unwrap();
     assert_eq!(first, second, "one shared client");
 }

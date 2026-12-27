@@ -20,8 +20,7 @@ use crate::window::tray::TrayAction;
 #[cfg(target_os = "linux")]
 use super::platform::edge_press;
 use super::platform::{
-    context_menu_key, frame_interval, geometry, hwnd, is_shortcut_press, is_stray_repeat,
-    take_content_lost,
+    context_menu_key, geometry, is_shortcut_press, is_stray_repeat, take_content_lost,
 };
 use super::present::{backdrop_op, Canvas, Faults};
 use super::window_ops::close_shell;
@@ -33,7 +32,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         bench::mark("resumed");
 
         let builder = self.viewport.clone().with_visible(false);
-        let window = match egui_winit::create_window(&self.ctx, event_loop, &builder) {
+        let window = match create_window(&self.ctx, event_loop, &builder) {
             Ok(window) => Rc::new(window),
             Err(err) => {
                 eprintln!("window creation failed: {err}");
@@ -60,12 +59,14 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
         };
 
+        // Accshift manages its own theme registry, so querying the OS dark/light
+        // theme for egui's unused default visuals is unnecessary before frame 0.
         let mut state = egui_winit::State::new(
             self.ctx.clone(),
             ViewportId::ROOT,
             event_loop,
             Some(window.scale_factor() as f32),
-            window.theme(),
+            None,
             None,
         );
         // Windows builds drop arboard from egui-winit, so our Win32 clipboard
@@ -87,21 +88,6 @@ impl ApplicationHandler<UserEvent> for Runner {
                 });
             }
         });
-
-        self.vblank = hwnd(&window).and_then(|hwnd| {
-            let proxy = self.proxy.clone();
-            crate::vblank::Clock::new(hwnd, move || {
-                let _ = proxy.send_event(UserEvent::VBlank);
-            })
-        });
-        // The monitor's refresh rate; the primary one while the window sits
-        // off screen.
-        self.monitor = window
-            .current_monitor()
-            .or_else(|| event_loop.primary_monitor());
-        if let Some(interval) = frame_interval(self.monitor.as_ref()) {
-            self.frame_interval = interval;
-        }
 
         let mut shell = init(&self.ctx, &window);
         let hotkeys = Mutex::new(self.proxy.clone());
@@ -127,14 +113,13 @@ impl ApplicationHandler<UserEvent> for Runner {
             pointer: None,
             state,
             info,
+            info_fresh: true,
             shell,
             render: EguiSoftwareRender::new(ColorFieldOrder::Bgra)
                 .with_glyph_coverage(crate::ui::text::coverage_tables())
                 .with_backdrop(Box::new(backdrop_op)),
             textures: Default::default(),
-            overlay_render: EguiSoftwareRender::new(ColorFieldOrder::Bgra)
-                .with_glyph_coverage(crate::ui::text::coverage_tables())
-                .with_backdrop(Box::new(backdrop_op)),
+            overlay_render: None,
             overlay_textures: Default::default(),
             overlay_shown: false,
             actions: Vec::new(),
@@ -332,5 +317,55 @@ impl ApplicationHandler<UserEvent> for Runner {
             Some(when) => event_loop.set_control_flow(ControlFlow::WaitUntil(when)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+fn create_window(
+    ctx: &egui::Context,
+    event_loop: &ActiveEventLoop,
+    builder: &egui::ViewportBuilder,
+) -> Result<winit::window::Window, winit::error::OsError> {
+    #[cfg(not(windows))]
+    {
+        egui_winit::create_window(ctx, event_loop, builder)
+    }
+    #[cfg(windows)]
+    {
+        let attrs = egui_winit::apply_monitor_to_window_attributes(
+            egui_winit::create_winit_window_attributes(ctx, builder.clone()),
+            builder,
+            event_loop,
+        );
+        let window = event_loop.create_window(attrs)?;
+        // `create_winit_window_attributes` already passes size, min/max size
+        // and position in logical units. Only issue follow-up Win32 calls when
+        // the created window actually differs from the target (or for
+        // attributes `CreateWindowExW` cannot set while hidden).
+        if let Some(passthrough) = builder.mouse_passthrough {
+            let _ = window.set_cursor_hittest(!passthrough);
+        }
+        let ppp = egui_winit::pixels_per_point(ctx, &window);
+        if let Some(size) = builder.inner_size {
+            let target = winit::dpi::PhysicalSize::new(
+                (ppp * size.x).round() as u32,
+                (ppp * size.y).round() as u32,
+            );
+            if window.inner_size() != target {
+                let _ = window.request_inner_size(target);
+            }
+        }
+        if let Some(pos) = builder.position {
+            let target = winit::dpi::PhysicalPosition::new(
+                (ppp * pos.x).round() as i32,
+                (ppp * pos.y).round() as i32,
+            );
+            if window.outer_position().ok() != Some(target) {
+                window.set_outer_position(target);
+            }
+        }
+        if let Some(maximized) = builder.maximized {
+            egui_winit::set_maximized(&window, maximized);
+        }
+        Ok(window)
     }
 }

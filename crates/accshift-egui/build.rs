@@ -10,6 +10,7 @@ mod build_icons;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     build_icons::generate();
+    pack_font();
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if !(windows && msvc) {
@@ -29,6 +30,7 @@ fn main() {
         "psapi.dll",
         "ws2_32.dll",
         "bcrypt.dll",
+        "winhttp.dll",
     ] {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
     }
@@ -131,3 +133,14 @@ const MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" man
   </dependency>
 </assembly>
 "#;
+
+/// Deflates VT323 (110 to 32 KB); `faces.rs` inflates it on first use.
+fn pack_font() {
+    let src = "assets/fonts/VT323-Regular.ttf";
+    println!("cargo:rerun-if-changed={src}");
+    let raw = std::fs::read(src).unwrap_or_else(|e| panic!("read {src}: {e}"));
+    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let dst = std::path::Path::new(&out).join("VT323-Regular.ttf.deflate");
+    std::fs::write(&dst, miniz_oxide::deflate::compress_to_vec(&raw, 10))
+        .unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
+}

@@ -258,14 +258,14 @@ impl Catalog {
     }
 
     fn add_bundled(&mut self) {
-        self.add(
-            "vt323",
-            Entry {
-                source: Source::Bundled("VT323-Regular.ttf", VT323),
+        // Inflated on first use: only the PIN lock and the streamer mode draw it.
+        self.defer(&["vt323"], || {
+            vec![Entry {
+                source: Source::Bundled("VT323-Regular.ttf", vt323()),
                 index: 0,
                 weight: 400,
-            },
-        );
+            }]
+        });
         #[cfg(not(windows))]
         for (name, bytes, weight) in [
             ("NotoSansSC-Subset-Regular.ttf", NOTO_SC_REGULAR, 400),
@@ -398,7 +398,6 @@ impl Catalog {
     fn add_system(&mut self) {}
 
     /// Registers families whose faces `resolve` finds on their first use.
-    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     fn defer(&mut self, names: &[&str], resolve: impl Fn() -> Vec<Entry> + Send + Sync + 'static) {
         let i = self.deferred.len();
         self.deferred.push(Deferred {
@@ -410,13 +409,16 @@ impl Catalog {
         }
     }
 
+    /// A deferred family comes first: the VT323 in the app wins over one the
+    /// user installed.
     pub(super) fn entries(&self, family: &str) -> Option<&[Entry]> {
-        if let Some(list) = self.families.get(family) {
-            return Some(list);
+        if let Some(deferred) = self.lazy.get(family).and_then(|&i| self.deferred.get(i)) {
+            let list = deferred.entries.get_or_init(|| (deferred.resolve)());
+            if !list.is_empty() {
+                return Some(list);
+            }
         }
-        let deferred = self.deferred.get(*self.lazy.get(family)?)?;
-        let list = deferred.entries.get_or_init(|| (deferred.resolve)());
-        (!list.is_empty()).then_some(list.as_slice())
+        self.families.get(family).map(Vec::as_slice)
     }
 
     pub fn has(&self, family: &str) -> bool {
@@ -527,8 +529,19 @@ pub fn parse_registry_name(name: &str) -> Vec<(Option<String>, Option<u16>)> {
         .collect()
 }
 
-/// VT323 (SIL OFL), converted from `public/fonts/VT323-Regular.woff2`.
+const VT323_DEFLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/VT323-Regular.ttf.deflate"));
+
+/// VT323 (SIL OFL), converted from `public/fonts/VT323-Regular.woff2`,
+/// deflated at build time and inflated on first use.
+pub fn vt323() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| miniz_oxide::inflate::decompress_to_vec(VT323_DEFLATE).unwrap_or_default())
+}
+
+/// Raw VT323 bytes kept only for tests that construct synthetic `Source::Bundled` fixtures.
+#[cfg(test)]
 pub const VT323: &[u8] = include_bytes!("../../../assets/fonts/VT323-Regular.ttf");
+
 /// Noto Sans SC cut to the Chinese dictionary (SIL OFL), from `public/fonts`.
 #[cfg(not(windows))]
 pub const NOTO_SC_REGULAR: &[u8] =
@@ -717,11 +730,32 @@ mod tests {
 
     #[test]
     fn bundled_metrics() {
-        let m = FaceMetrics::read(VT323, 0).unwrap();
+        let m = FaceMetrics::read(vt323(), 0).unwrap();
         // USE_TYPO_METRICS is set: typo 800 / -200, as Chromium lays it out.
         assert_eq!(
             (m.units_per_em, m.ascent, m.descent),
             (1000.0, 800.0, 200.0)
         );
+    }
+
+    #[test]
+    fn the_packed_font_is_the_file() {
+        assert_eq!(vt323(), VT323);
+    }
+
+    #[test]
+    fn the_bundled_font_wins_over_an_installed_one() {
+        let mut catalog = Catalog::default();
+        catalog.add_bundled();
+        catalog.add(
+            "VT323",
+            Entry {
+                source: Source::File(PathBuf::from("installed.ttf")),
+                index: 0,
+                weight: 400,
+            },
+        );
+        let first = &catalog.entries("vt323").unwrap()[0];
+        assert!(matches!(first.source, Source::Bundled(..)));
     }
 }
