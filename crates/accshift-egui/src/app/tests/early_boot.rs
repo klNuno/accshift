@@ -385,8 +385,7 @@ fn early_snapshot_lands_on_frame_zero_and_is_asked_once() {
     assert_eq!(booted.nav.active_tab, "steam");
     assert!(
         matches!(booted.accounts.view.body, DisplayBody::Items { ref items, .. } if !items.is_empty()),
-        "expected cards on frame 0, got {:?}",
-        booted.accounts.view.body,
+        "expected cards on frame 0",
     );
     assert!(!booted.accounts.loading.loader.loading());
     assert!(booted.accounts.view.error.is_none());
@@ -425,8 +424,7 @@ fn early_snapshot_arriving_late_does_not_stall_frame_zero_and_lands_next() {
     let booted = app.booted().unwrap();
     assert!(
         matches!(booted.accounts.view.body, DisplayBody::Loading),
-        "expected Loading fallback on frame 0, got {:?}",
-        booted.accounts.view.body,
+        "expected Loading fallback on frame 0",
     );
     assert!(booted.accounts.loading.loader.loading());
 
@@ -437,8 +435,7 @@ fn early_snapshot_arriving_late_does_not_stall_frame_zero_and_lands_next() {
     let booted = app.booted().unwrap();
     assert!(
         matches!(booted.accounts.view.body, DisplayBody::Items { ref items, .. } if !items.is_empty()),
-        "expected cards after late snapshot landed, got {:?}",
-        booted.accounts.view.body,
+        "expected cards after late snapshot landed",
     );
     assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
 }
@@ -494,10 +491,7 @@ fn early_snapshot_for_another_tab_is_dropped_and_opening_tab_loads() {
         .iter()
         .map(|a| a.id.as_str())
         .collect();
-    assert!(
-        !ids.contains(&"12345"),
-        "wrong tab accounts landed: {ids:?}"
-    );
+    assert!(!ids.contains(&"12345"), "wrong tab accounts landed");
     // One for the mismatched early snapshot + one for Steam's actual load.
     assert_eq!(mock.seen("platform_get_startup_snapshot"), 2);
 }
