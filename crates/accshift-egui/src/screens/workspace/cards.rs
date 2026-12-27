@@ -531,6 +531,9 @@ impl CardPass<'_> {
 
     /// [`card_color`], parsed once per frame for each distinct value.
     fn color(&mut self, value: &str) -> Option<Rgba> {
+        if value.is_empty() {
+            return None;
+        }
         if let Some(color) = self.card_colors.get(value) {
             return *color;
         }

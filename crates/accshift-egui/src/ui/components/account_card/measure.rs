@@ -162,9 +162,14 @@ impl CardMetrics {
         }
     }
 
-    /// The card's height for `item` without measuring its username.
-    pub fn height(&self, v: &Vars, item: &AccountCardItem, badge: bool) -> f32 {
-        let meta = Meta::unmeasured(item, badge);
+    /// The card's height for `item`. Only a username outside ASCII is
+    /// measured: that asks for its fallback font before the card scrolls in.
+    pub fn height(&self, ctx: &Context, v: &Vars, item: &AccountCardItem, badge: bool) -> f32 {
+        let meta = if item.username.is_ascii() {
+            Meta::unmeasured(item, badge)
+        } else {
+            Meta::new(ctx, v, item, badge)
+        };
         content_height(v, &self.lines, &meta).max(v.grid_card_min_height())
     }
 }
@@ -172,7 +177,7 @@ impl CardMetrics {
 /// The card's height for `item`: the min height, or its content when the
 /// meta lines need more.
 pub fn height(ctx: &Context, v: &Vars, item: &AccountCardItem, badge: bool) -> f32 {
-    CardMetrics::new(ctx, v).height(v, item, badge)
+    CardMetrics::new(ctx, v).height(ctx, v, item, badge)
 }
 
 pub(super) fn content_height(v: &Vars, lines: &Lines, meta: &Meta) -> f32 {
