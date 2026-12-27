@@ -178,11 +178,11 @@ fn decode(data_url: &str) -> Option<ColorImage> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         let decoded = accshift_app::wic::decode_jpeg(&bytes).ok()?;
         let pixels = decoded
-            .rgba
-            .as_chunks::<4>()
+            .rgb
+            .as_chunks::<3>()
             .0
             .iter()
-            .map(|&[r, g, b, _]| Color32::from_rgb(r, g, b))
+            .map(|&[r, g, b]| Color32::from_rgb(r, g, b))
             .collect();
         return Some(ColorImage::new(
             [decoded.width as usize, decoded.height as usize],

@@ -268,33 +268,14 @@ fn pick_cover() -> ImagePick {
     }
 }
 
-/// Decodes user-picked cover bytes to straight RGBA8. On Windows, JPEG, BMP
-/// and ICO go through WIC while PNG and WebP stay on `image`.
-#[cfg(windows)]
-fn decode_cover_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
-    use image::ImageFormat;
-    match image::guess_format(bytes).ok()? {
-        ImageFormat::Jpeg => {
-            let decoded = accshift_app::wic::decode_jpeg(bytes).ok()?;
-            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
-        }
-        ImageFormat::Bmp => {
-            let decoded = accshift_app::wic::decode_bmp(bytes).ok()?;
-            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
-        }
-        ImageFormat::Ico => {
-            let decoded = accshift_app::wic::decode_ico(bytes).ok()?;
-            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
-        }
-        ImageFormat::Png | ImageFormat::WebP => image::load_from_memory(bytes)
-            .ok()
-            .map(|img| img.into_rgba8()),
-        _ => None,
+/// Decodes the picked file. On Windows, JPEG goes through WIC.
+fn decode_cover(bytes: &[u8]) -> Option<image::RgbaImage> {
+    #[cfg(windows)]
+    if image::guess_format(bytes).ok()? == image::ImageFormat::Jpeg {
+        let jpeg = accshift_app::wic::decode_jpeg(bytes).ok()?;
+        let rgb = image::RgbImage::from_raw(jpeg.width, jpeg.height, jpeg.rgb)?;
+        return Some(image::DynamicImage::from(rgb).into_rgba8());
     }
-}
-
-#[cfg(not(windows))]
-fn decode_cover_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
@@ -342,7 +323,7 @@ pub fn cover_from_bytes(bytes: &[u8]) -> Option<String> {
     use base64::Engine as _;
     use image::imageops;
 
-    let decoded = decode_cover_rgba(bytes)?;
+    let decoded = decode_cover(bytes)?;
     let (w, h) = decoded.dimensions();
     if w == 0 || h == 0 {
         return None;

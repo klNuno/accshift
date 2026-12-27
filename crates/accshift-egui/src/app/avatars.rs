@@ -366,11 +366,11 @@ fn cover(image: &ColorImage, px: u32) -> ColorImage {
 fn decode_jpeg(bytes: &[u8]) -> Result<ColorImage, String> {
     let decoded = accshift_app::wic::decode_jpeg(bytes)?;
     let pixels = decoded
-        .rgba
-        .as_chunks::<4>()
+        .rgb
+        .as_chunks::<3>()
         .0
         .iter()
-        .map(|&[r, g, b, _]| Color32::from_rgb(r, g, b))
+        .map(|&[r, g, b]| Color32::from_rgb(r, g, b))
         .collect();
     Ok(ColorImage::new(
         [decoded.width as usize, decoded.height as usize],

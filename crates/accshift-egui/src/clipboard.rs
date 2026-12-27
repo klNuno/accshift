@@ -151,6 +151,7 @@ mod win32 {
     use std::time::Duration;
 
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
+    use windows_sys::Win32::Security::{ImpersonateAnonymousToken, RevertToSelf};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
         OpenClipboard, SetClipboardData,
@@ -159,6 +160,7 @@ mod win32 {
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    use windows_sys::Win32::System::Threading::GetCurrentThread;
 
     use super::{decode_utf16_nul, encode_utf16_nul};
 
@@ -187,9 +189,16 @@ mod win32 {
 
     impl Drop for ClipboardGuard {
         fn drop(&mut self) {
-            // SAFETY: this guard is only constructed after OpenClipboard succeeded.
+            // Closing hands this thread's token to other windows: an anonymous
+            // one, as Chromium does (crbug.com/441834).
+            // SAFETY: this guard is only constructed after OpenClipboard
+            // succeeded; the thread takes its own token back at once.
             unsafe {
+                let anonymous = ImpersonateAnonymousToken(GetCurrentThread()) != 0;
                 CloseClipboard();
+                if anonymous {
+                    RevertToSelf();
+                }
             }
         }
     }
@@ -257,13 +266,6 @@ mod win32 {
         let Some(bytes) = units.len().checked_mul(std::mem::size_of::<u16>()) else {
             return false;
         };
-        let Some(_clip) = ClipboardGuard::open() else {
-            return false;
-        };
-        // SAFETY: clipboard is open.
-        if unsafe { EmptyClipboard() } == 0 {
-            return false;
-        }
         // SAFETY: `GMEM_MOVEABLE` allocates movable global memory for
         // `SetClipboardData`.
         let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
@@ -284,16 +286,19 @@ mod win32 {
             copy_nonoverlapping(units.as_ptr(), ptr.cast::<u16>(), units.len());
             GlobalUnlock(hmem);
         }
-        // SAFETY: `hmem` is unlocked and contains NUL-terminated UTF-16.
-        // Once `SetClipboardData` returns non-null, Windows owns `hmem`.
-        if unsafe { SetClipboardData(u32::from(CF_UNICODETEXT), hmem) }.is_null() {
-            // SAFETY: `SetClipboardData` failed, so ownership stays with us.
+        // The text is ready before the old contents go. SAFETY: `hmem` is
+        // unlocked and holds NUL-terminated UTF-16; Windows owns it once
+        // `SetClipboardData` returns non-null.
+        let written = ClipboardGuard::open().is_some_and(|_clip| unsafe {
+            EmptyClipboard() != 0 && !SetClipboardData(u32::from(CF_UNICODETEXT), hmem).is_null()
+        });
+        if !written {
+            // SAFETY: Windows did not take `hmem`, so we still own it.
             unsafe {
                 GlobalFree(hmem);
             }
-            return false;
         }
-        true
+        written
     }
 }
 

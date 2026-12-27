@@ -55,10 +55,8 @@ memmap2 = "0.9"
 # Neither is touched on the normal startup path.
 serde_json = "1"
 png = "0.18"
-# PNG stays here so the first frame draws without loading windowscodecs.dll,
-# and WebP stays because Windows 10 has no built-in WebP WIC codec. On Windows,
-# JPEG, BMP and ICO go through WIC (`accshift_app::wic`) instead.
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+# On Windows, JPEG goes through the system (`accshift_app::wic`) instead.
+image = { version = "0.25", default-features = false, features = ["png", "webp", "bmp", "ico"] }
 # The persona image picker (`<input type="file">`) and its data URL: the
 # versions accshift-app already builds.
 rfd = "0.18"
@@ -71,7 +69,7 @@ egui = { version = "0.37", features = ["default_fonts"] }
 egui-winit = { version = "0.37", optional = true, default-features = false, features = [
   "clipboard",
 ] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "bmp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 # Unix termination signals (window/signal.rs): SIGTERM, SIGINT and SIGHUP run the same
 # orderly shutdown as a normal quit. `libc` is already in the workspace graph.
@@ -123,12 +121,14 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Power",
   "Win32_System_Registry",
+  "Win32_System_Threading",
   "Win32_UI_Accessibility",
   "Win32_UI_Controls_Dialogs",
   "Win32_UI_HiDpi",
@@ -154,5 +154,5 @@ tauri-winres = "0.3"
 accshift-app = { path = "../accshift-app", features = ["mock"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# Reference encoders/decoders for persona_wizard, avatars and wallpaper tests.
-image = { version = "0.25", default-features = false, features = ["jpeg", "bmp", "ico"] }
+# The reference JPEG codec for persona_wizard, avatars and wallpaper tests.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
