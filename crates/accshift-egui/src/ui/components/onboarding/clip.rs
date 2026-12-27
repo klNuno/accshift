@@ -405,15 +405,15 @@ mod tests {
     ];
 
     const TRADE_OFFER_COLOURS: [(usize, usize, [f32; 3]); 3] = [
-        (20, 20, [96.7, 22.7, 190.7]),
-        (60, 180, [181.1, 121.2, 121.8]),
-        (40, 100, [50.0, 30.0, 89.5]),
+        (20, 20, [98.4, 23.6, 192.0]),
+        (60, 180, [182.8, 122.4, 123.3]),
+        (40, 100, [51.7, 30.9, 91.0]),
     ];
 
     const NO_THANKS_COLOURS: [(usize, usize, [f32; 3]); 3] = [
-        (160, 140, [205.5, 134.1, 107.7]),
-        (0, 300, [84.6, 101.4, 58.9]),
-        (220, 160, [125.2, 97.9, 82.8]),
+        (160, 140, [207.1, 135.4, 109.6]),
+        (0, 300, [86.8, 102.4, 60.1]),
+        (220, 160, [127.0, 99.3, 84.3]),
     ];
 
     fn crc32(bytes: &[u8]) -> u32 {
@@ -474,8 +474,10 @@ mod tests {
 
     #[test]
     fn colours_match_the_original_video() {
-        // `ffmpeg -i <clip>.webm -frames:v 1 -vf scale=out_range=full:flags=bilinear
-        // -pix_fmt rgb24`, averaged over 40 px squares.
+        // `ffmpeg -i <clip>.webm -frames:v 1 -vf scale=in_color_matrix=bt601:
+        // out_range=full:flags=bilinear+accurate_rnd+full_chroma_int+full_chroma_inp
+        // -pix_fmt rgb24`, averaged over 40 px squares. Without `accurate_rnd`
+        // ffmpeg is about 1.5 levels too dark.
         for (clip, points) in [
             (Clip::TradeOffer, TRADE_OFFER_COLOURS),
             (Clip::NoThanks, NO_THANKS_COLOURS),
@@ -491,7 +493,7 @@ mod tests {
                         .sum();
                     let got = sum as f32 / 1600.0;
                     assert!(
-                        (got - want).abs() < 1.5,
+                        (got - want).abs() < 0.5,
                         "{clip:?} at {x},{y} channel {c}: {got}, not {want}"
                     );
                 }
@@ -501,15 +503,18 @@ mod tests {
 
     #[test]
     fn a_damaged_frame_keeps_the_last_good_one_until_the_loop() {
-        let raw = Clip::TradeOffer.bytes();
-        let flen = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
-        let mut bad = raw.to_vec();
-        // The second frame loses its marker.
-        bad[16 + flen + 6] = 0;
+        let mut bad = Clip::TradeOffer.bytes().to_vec();
+        let mut third = 10;
+        for _ in 0..2 {
+            let len: [u8; 4] = bad[third + 2..third + 6].try_into().unwrap();
+            third += 6 + u32::from_le_bytes(len) as usize;
+        }
+        // The third frame loses its marker.
+        bad[third + 6] = 0;
         let mut player = Player::new(Clip::TradeOffer).unwrap();
         player.decoder = Vp9Clip::new(Box::leak(bad.into_boxed_slice())).unwrap();
         player.seek(500);
-        assert_eq!(player.index, Some(0));
+        assert_eq!(player.index, Some(1));
         assert_eq!(player.end, 2200, "nothing to draw before the next loop");
         player.seek(2200);
         assert_eq!((player.index, player.end), (Some(0), 100));
