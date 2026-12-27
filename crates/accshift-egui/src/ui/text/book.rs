@@ -147,8 +147,9 @@ impl Book {
         let mut font = FontData::from_static(data);
         font.index = choice.entry.index;
         font.tweak = tweak;
-        // WebView2's glyph bitmaps come from DirectWrite (`dwrite`); epaint
-        // draws the outline itself when DirectWrite cannot.
+        // WebView2's glyph bitmaps come from DirectWrite (`dwrite`); on
+        // Windows every face rasterizes there, so epaint does not link
+        // vello_cpu or skrifa's outline rasterizer.
         #[cfg(windows)]
         if let Some(rasterizer) = dwrite::rasterizer(choice, data) {
             font = font.face_rasterizer(rasterizer);
