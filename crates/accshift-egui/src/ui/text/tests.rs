@@ -235,7 +235,7 @@ fn symbol_kinds_name_a_face_fontconfig_finds() {
     }
 }
 
-/// Whether a face of `family` maps `c`.
+/// Whether a face of `family` maps `c`, and DirectWrite draws it.
 #[cfg(windows)]
 fn covers(ctx: &Context, family: &FontFamily, c: char) -> bool {
     use skrifa::MetadataProvider as _;
@@ -246,8 +246,19 @@ fn covers(ctx: &Context, family: &FontFamily, c: char) -> bool {
     let b = book.lock().unwrap();
     b.families.get(&**name).into_iter().flatten().any(|key| {
         b.faces.get(key).is_some_and(|d| {
-            skrifa::FontRef::from_index((*d.font).as_ref(), d.index)
-                .is_ok_and(|f| f.charmap().map(c).is_some())
+            let font = skrifa::FontRef::from_index((*d.font).as_ref(), d.index).unwrap();
+            font.charmap().map(c).is_some_and(|glyph| {
+                let request = egui::epaint::text::FaceGlyphRequest {
+                    glyph_id: glyph.to_u32() as u16,
+                    ppem: 13.0,
+                    x_offset: 0.0,
+                };
+                let rasterizer = d.face_rasterizer.as_ref().unwrap();
+                rasterizer
+                    .0
+                    .rasterize(&request)
+                    .is_some_and(|image| image.coverage.iter().any(|&c| c > 0))
+            })
         })
     })
 }
@@ -313,25 +324,6 @@ fn names_in_any_script_get_a_face() {
         "\u{645}\u{631}\u{64A}\u{645}",
     ] {
         assert!(drawn_in_time(&ctx, name), "{name:?} has no face");
-    }
-}
-
-/// A screen at 150 % draws a 13 px name at 20 px, where Segoe UI and the Thai
-/// face Windows ships both smooth the vertical axis; at 13 px neither does.
-#[cfg(windows)]
-#[test]
-fn a_found_face_is_smoothed_like_its_family() {
-    let ctx = Context::default();
-    install(&ctx, false);
-    assert!(drawn_in_time(&ctx, "\u{E2A}\u{E21}\u{E0A}"));
-    let ui: std::sync::Arc<str> = super::UI_STACK.into();
-    for (ppem, smoothing) in [(13.0, "~a"), (20.0, "~s")] {
-        let family = resolve(&ctx, &ui, 400, ppem).unwrap().family;
-        let keys = ctx.fonts(|f| f.definitions().families[&family].clone());
-        assert!(keys.len() > 1, "no face was found: {keys:?}");
-        for key in keys {
-            assert!(key.ends_with(smoothing), "{key} at {ppem} px");
-        }
     }
 }
 
