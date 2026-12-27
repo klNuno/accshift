@@ -86,7 +86,7 @@ fn run_fake_gui(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         // Starts a process of its own, says so, then hangs: a switch that
         // launched a game client.
         "hang" => {
-            let child = Command::new(std::env::current_exe().expect("current_exe"))
+            let mut child = Command::new(std::env::current_exe().expect("current_exe"))
                 .args([MARKER, "outlive"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -95,6 +95,7 @@ fn run_fake_gui(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 .expect("spawn grandchild");
             println!("{} {}", std::process::id(), child.id());
             std::thread::sleep(Duration::from_secs(60));
+            let _ = child.wait();
             ExitCode::SUCCESS
         }
         "outlive" => {
