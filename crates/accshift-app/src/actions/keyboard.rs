@@ -6,6 +6,8 @@
 //! a [`KeyHost`] (the app). A command answers [`KeyResult::Pass`] for "not
 //! handled here": the next binding is tried and the event stays untouched.
 
+use std::sync::OnceLock;
+
 use crate::folders::ItemKind;
 use crate::folders::ItemRef;
 
@@ -314,121 +316,152 @@ fn only(scopes: &[KeyScope]) -> Scopes {
     Scopes::Only(scopes.to_vec())
 }
 
+/// The whole table, built once and reused for shortcut lookups.
+fn static_bindings() -> &'static [Binding] {
+    static BINDINGS: OnceLock<Vec<Binding>> = OnceLock::new();
+    BINDINGS.get_or_init(|| {
+        use KeyCommand as C;
+        use KeyScope as S;
+        let all = || Scopes::All;
+        let card_nav = || only(&CARD_NAV_SCOPES);
+        let mut table = vec![
+            // Command palette.
+            Binding::new(
+                "mod+k",
+                only(&[
+                    S::App,
+                    S::Settings,
+                    S::Personas,
+                    S::BulkEdit,
+                    S::ContextMenu,
+                ]),
+                C::OpenPalette,
+            ),
+            Binding::new("mod+k", only(&[S::Palette]), C::ClosePalette).in_input(),
+            // Escape cascade: one layer per press.
+            Binding::new("escape", all(), C::EscapeCancelDrag).in_input(),
+            Binding::new("escape", only(&[S::Palette]), C::ClosePalette).in_input(),
+            Binding::new("escape", only(&[S::Dialog]), C::EscapeCloseDialog).in_input(),
+            Binding::new("escape", only(&[S::ContextMenu]), C::Pass).in_input(),
+            Binding::new("escape", only(&[S::BulkEdit]), C::Pass).in_input(),
+            Binding::new("escape", only(&[S::Settings]), C::Pass).in_input(),
+            Binding::new("escape", only(&[S::Onboarding, S::Locked]), C::Pass).in_input(),
+            Binding::new("escape", only(&[S::Personas]), C::EscapePersonas).in_input(),
+            Binding::new("escape", only(&[S::App]), C::EscapeApp).in_input(),
+            // App-level shortcuts.
+            Binding::new("mod+f", only(&[S::App, S::BulkEdit]), C::FocusSearch),
+            Binding::new("mod+f", only(&[S::Settings]), C::FocusSettingsSearch),
+            Binding::new("mod+n", only(&[S::App]), C::AddAccount),
+            Binding::new("mod+shift+n", only(&[S::App]), C::NewFolder),
+            Binding::new("mod+r", only(&[S::App]), C::Refresh),
+            Binding::new("f5", only(&[S::App]), C::Refresh).in_input(),
+            Binding::new("mod+e", only(&[S::App, S::BulkEdit]), C::ToggleBulkEdit),
+            Binding::new(
+                "mod+,",
+                only(&[S::App, S::Settings, S::Personas]),
+                C::ToggleSettings,
+            ),
+            Binding::new("mod+shift+p", only(&[S::App]), C::OpenPersonas),
+            Binding::new("mod+shift+l", only(&[S::App]), C::ToggleViewMode),
+            Binding::new("mod+tab", only(&[S::App]), C::CycleTab(1)).in_input(),
+            Binding::new("mod+shift+tab", only(&[S::App]), C::CycleTab(-1)).in_input(),
+        ];
+        for index in 0..9 {
+            table.push(Binding::new(
+                format!("mod+digit{}", index + 1),
+                only(&[S::App, S::Settings, S::Personas]),
+                C::TabByIndex(index),
+            ));
+        }
+        table.extend([
+            Binding::new("mod+plus", all(), C::ZoomIn),
+            Binding::new("mod+shift+plus", all(), C::ZoomIn),
+            Binding::new("mod+minus", all(), C::ZoomOut),
+            Binding::new("mod+digit0", all(), C::ResetZoom),
+            Binding::new("alt+arrowleft", only(&[S::App]), C::AltBack).skip_input_on_mac(),
+            Binding::new("backspace", only(&[S::App]), C::BackspaceBack),
+            // Card focus navigation.
+            Binding::new("arrowleft", card_nav(), C::CardMove(Direction::Left)),
+            Binding::new("arrowright", card_nav(), C::CardMove(Direction::Right)),
+            Binding::new("arrowup", card_nav(), C::CardMove(Direction::Up)),
+            Binding::new("arrowdown", card_nav(), C::CardMove(Direction::Down)),
+            Binding::new("enter", card_nav(), C::CardActivate),
+            Binding::new("f2", only(&[S::App]), C::RenameFocused),
+            Binding::new("delete", only(&[S::App]), C::ContextMenuFocused),
+            Binding::new("shift+f10", only(&[S::App]), C::ContextMenuFocused),
+            Binding::new("contextmenu", only(&[S::App]), C::ContextMenuFocused),
+            Binding::new("space", only(&[S::BulkEdit]), C::BulkToggleFocused),
+            // Bulk edit selection, never from inside a text field.
+            Binding::new("mod+a", only(&[S::BulkEdit]), C::BulkSelectAll).skip_input(),
+            Binding::new("mod+d", only(&[S::BulkEdit]), C::BulkDeselectAll).skip_input(),
+        ]);
+        table
+    })
+}
+
 /// The whole table, in match order.
 pub fn app_bindings() -> Vec<Binding> {
-    use KeyCommand as C;
-    use KeyScope as S;
-    let all = || Scopes::All;
-    let card_nav = || only(&CARD_NAV_SCOPES);
-    let mut table = vec![
-        // Command palette.
-        Binding::new(
-            "mod+k",
-            only(&[
-                S::App,
-                S::Settings,
-                S::Personas,
-                S::BulkEdit,
-                S::ContextMenu,
-            ]),
-            C::OpenPalette,
-        ),
-        Binding::new("mod+k", only(&[S::Palette]), C::ClosePalette).in_input(),
-        // Escape cascade: one layer per press.
-        Binding::new("escape", all(), C::EscapeCancelDrag).in_input(),
-        Binding::new("escape", only(&[S::Palette]), C::ClosePalette).in_input(),
-        Binding::new("escape", only(&[S::Dialog]), C::EscapeCloseDialog).in_input(),
-        Binding::new("escape", only(&[S::ContextMenu]), C::Pass).in_input(),
-        Binding::new("escape", only(&[S::BulkEdit]), C::Pass).in_input(),
-        Binding::new("escape", only(&[S::Settings]), C::Pass).in_input(),
-        Binding::new("escape", only(&[S::Onboarding, S::Locked]), C::Pass).in_input(),
-        Binding::new("escape", only(&[S::Personas]), C::EscapePersonas).in_input(),
-        Binding::new("escape", only(&[S::App]), C::EscapeApp).in_input(),
-        // App-level shortcuts.
-        Binding::new("mod+f", only(&[S::App, S::BulkEdit]), C::FocusSearch),
-        Binding::new("mod+f", only(&[S::Settings]), C::FocusSettingsSearch),
-        Binding::new("mod+n", only(&[S::App]), C::AddAccount),
-        Binding::new("mod+shift+n", only(&[S::App]), C::NewFolder),
-        Binding::new("mod+r", only(&[S::App]), C::Refresh),
-        Binding::new("f5", only(&[S::App]), C::Refresh).in_input(),
-        Binding::new("mod+e", only(&[S::App, S::BulkEdit]), C::ToggleBulkEdit),
-        Binding::new(
-            "mod+,",
-            only(&[S::App, S::Settings, S::Personas]),
-            C::ToggleSettings,
-        ),
-        Binding::new("mod+shift+p", only(&[S::App]), C::OpenPersonas),
-        Binding::new("mod+shift+l", only(&[S::App]), C::ToggleViewMode),
-        Binding::new("mod+tab", only(&[S::App]), C::CycleTab(1)).in_input(),
-        Binding::new("mod+shift+tab", only(&[S::App]), C::CycleTab(-1)).in_input(),
-    ];
-    for index in 0..9 {
-        table.push(Binding::new(
-            format!("mod+digit{}", index + 1),
-            only(&[S::App, S::Settings, S::Personas]),
-            C::TabByIndex(index),
-        ));
-    }
-    table.extend([
-        Binding::new("mod+plus", all(), C::ZoomIn),
-        Binding::new("mod+shift+plus", all(), C::ZoomIn),
-        Binding::new("mod+minus", all(), C::ZoomOut),
-        Binding::new("mod+digit0", all(), C::ResetZoom),
-        Binding::new("alt+arrowleft", only(&[S::App]), C::AltBack).skip_input_on_mac(),
-        Binding::new("backspace", only(&[S::App]), C::BackspaceBack),
-        // Card focus navigation.
-        Binding::new("arrowleft", card_nav(), C::CardMove(Direction::Left)),
-        Binding::new("arrowright", card_nav(), C::CardMove(Direction::Right)),
-        Binding::new("arrowup", card_nav(), C::CardMove(Direction::Up)),
-        Binding::new("arrowdown", card_nav(), C::CardMove(Direction::Down)),
-        Binding::new("enter", card_nav(), C::CardActivate),
-        Binding::new("f2", only(&[S::App]), C::RenameFocused),
-        Binding::new("delete", only(&[S::App]), C::ContextMenuFocused),
-        Binding::new("shift+f10", only(&[S::App]), C::ContextMenuFocused),
-        Binding::new("contextmenu", only(&[S::App]), C::ContextMenuFocused),
-        Binding::new("space", only(&[S::BulkEdit]), C::BulkToggleFocused),
-        // Bulk edit selection, never from inside a text field.
-        Binding::new("mod+a", only(&[S::BulkEdit]), C::BulkSelectAll).skip_input(),
-        Binding::new("mod+d", only(&[S::BulkEdit]), C::BulkDeselectAll).skip_input(),
-    ]);
-    table
+    static_bindings().to_vec()
 }
 
 /// A combo as the app writes it: `Ctrl+Shift+N`, `Cmd+Shift+N` on macOS.
 fn combo_label(combo: &str, is_mac: bool) -> String {
-    let parsed = parse_combo(combo);
-    let mut parts = Vec::new();
-    if parsed.mod_key {
-        parts.push(if is_mac { "Cmd" } else { "Ctrl" }.to_string());
+    let mut mod_key = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut last = "";
+    for part in combo.split('+') {
+        last = part;
+        if part.eq_ignore_ascii_case("mod") {
+            mod_key = true;
+        } else if part.eq_ignore_ascii_case("shift") {
+            shift = true;
+        } else if part.eq_ignore_ascii_case("alt") {
+            alt = true;
+        }
     }
-    if parsed.shift {
-        parts.push("Shift".to_string());
+    let mut out = String::with_capacity(16);
+    if mod_key {
+        out.push_str(if is_mac { "Cmd+" } else { "Ctrl+" });
     }
-    if parsed.alt {
-        parts.push(if is_mac { "Option" } else { "Alt" }.to_string());
+    if shift {
+        out.push_str("Shift+");
     }
-    parts.push(match parsed.key.as_str() {
-        "plus" => "+".to_string(),
-        "minus" => "-".to_string(),
-        "arrowleft" => "\u{2190}".to_string(),
-        "arrowright" => "\u{2192}".to_string(),
-        "arrowup" => "\u{2191}".to_string(),
-        "arrowdown" => "\u{2193}".to_string(),
-        "contextmenu" => "Menu".to_string(),
-        key if key.starts_with("digit") => key["digit".len()..].to_string(),
+    if alt {
+        out.push_str(if is_mac { "Option+" } else { "Alt+" });
+    }
+    let key_owned;
+    let key = if last.bytes().all(|b| !b.is_ascii_uppercase()) && last.is_ascii() {
+        last
+    } else {
+        key_owned = last.to_lowercase();
+        key_owned.as_str()
+    };
+    match key {
+        "plus" => out.push('+'),
+        "minus" => out.push('-'),
+        "arrowleft" => out.push('\u{2190}'),
+        "arrowright" => out.push('\u{2192}'),
+        "arrowup" => out.push('\u{2191}'),
+        "arrowdown" => out.push('\u{2193}'),
+        "contextmenu" => out.push_str("Menu"),
+        key if key.starts_with("digit") => out.push_str(&key["digit".len()..]),
         key => {
             let mut chars = key.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
+            if let Some(first) = chars.next() {
+                for c in first.to_uppercase() {
+                    out.push(c);
+                }
+                out.push_str(chars.as_str());
+            }
         }
-    });
-    parts.join("+")
+    }
+    out
 }
 
 /// The first combo that runs `command`, for a tooltip or a hint.
 pub fn shortcut_label(command: KeyCommand, is_mac: bool) -> Option<String> {
-    app_bindings()
+    static_bindings()
         .iter()
         .find(|binding| binding.command == command)
         .map(|binding| combo_label(&binding.combo, is_mac))
@@ -476,7 +509,7 @@ fn command_label_key(command: KeyCommand) -> Option<&'static str> {
 /// its combos.
 pub fn listed_shortcuts(is_mac: bool) -> Vec<(&'static str, String)> {
     let mut rows: Vec<(&'static str, String)> = Vec::new();
-    for binding in app_bindings() {
+    for binding in static_bindings() {
         let Some(key) = command_label_key(binding.command) else {
             continue;
         };

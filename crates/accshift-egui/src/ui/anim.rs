@@ -312,6 +312,9 @@ fn motion_id() -> Id {
 }
 
 pub fn set_motion(ctx: &Context, motion: Motion) {
+    if ctx.data(|d| d.get_temp::<Motion>(motion_id())) == Some(motion) {
+        return;
+    }
     ctx.data_mut(|d| d.insert_temp(motion_id(), motion));
 }
 
@@ -462,6 +465,10 @@ impl<T: Animatable> TransitionState<T> {
         self.start_value.lerp(&self.end_value, eased)
     }
 
+    fn is_settled_at(&self, target: &T) -> bool {
+        self.duration <= 0.0 && self.start_time == f64::NEG_INFINITY && self.end_value == *target
+    }
+
     /// The style change event of CSS Transitions 1, section 3, for a new
     /// target: nothing when it is the current end value, a shortened reverse
     /// when it is the reversing-adjusted start of a running transition, a
@@ -512,28 +519,49 @@ impl<T: Animatable> TransitionState<T> {
 /// The first call for an id shows the target without animating, like an
 /// element's first style. Under [`Motion::Reduced`] the target shows at once.
 pub fn transition<T: Animatable>(ctx: &Context, id: Id, target: T, spec: &Transition) -> T {
-    let now = now(ctx);
-    if motion(ctx) == Motion::Reduced {
+    let (motion, old) = ctx.data(|d| {
+        (
+            d.get_temp::<Motion>(motion_id()).unwrap_or_default(),
+            d.get_temp::<TransitionState<T>>(id),
+        )
+    });
+    if motion == Motion::Reduced {
+        if old.as_ref().is_some_and(|s| s.is_settled_at(&target)) {
+            return target;
+        }
         ctx.data_mut(|d| {
             own::<TransitionState<T>>(d, id);
             d.insert_temp(id, TransitionState::settled(target.clone()));
         });
         return target;
     }
-    let old = ctx.data(|d| d.get_temp::<TransitionState<T>>(id));
-    let first = old.is_none();
-    let mut state = old.unwrap_or_else(|| TransitionState::settled(target.clone()));
-    state.retarget(target, spec, now);
+    let Some(mut state) = old else {
+        ctx.data_mut(|d| {
+            own::<TransitionState<T>>(d, id);
+            d.insert_temp(id, TransitionState::settled(target.clone()));
+        });
+        return target;
+    };
+    // Already settled at target: no clock read and no data write needed.
+    if state.is_settled_at(&target) {
+        return target;
+    }
+    let now = now(ctx);
+    let changed = target != state.end_value;
+    if changed {
+        state.retarget(target, spec, now);
+    }
     let value = state.value(now);
     if state.running(now) {
         request_frame_at(ctx, now, state.start_time);
-    }
-    ctx.data_mut(|d| {
-        if first {
-            own::<TransitionState<T>>(d, id);
+        if changed {
+            ctx.data_mut(|d| d.insert_temp(id, state));
         }
-        d.insert_temp(id, state);
-    });
+    } else if changed || !state.is_settled_at(&value) {
+        // Collapse finished transitions to settled so later idle frames hit the fast path.
+        let settled = TransitionState::settled(value.clone());
+        ctx.data_mut(|d| d.insert_temp(id, settled));
+    }
     value
 }
 
@@ -744,6 +772,9 @@ impl<T: Animatable> Keyframes<T> {
 /// When the animation keyed by `id` started, recorded on its first call.
 fn animation_start(ctx: &Context, id: Id, now: f64) -> f64 {
     let key = id.with("accshift::anim::start");
+    if let Some(start) = ctx.data(|d| d.get_temp::<f64>(key)) {
+        return start;
+    }
     ctx.data_mut(|d| {
         own::<f64>(d, key);
         *d.get_temp_mut_or_insert_with(key, || now)
@@ -982,5 +1013,36 @@ mod tests {
         let b = Rgba::new(255.0, 255.0, 255.0, 1.0);
         let m = Animatable::lerp(&a, &b, 0.5);
         assert!((m.r - 255.0).abs() < 1e-3 && (m.a - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transition_settles_and_retargets_via_context() {
+        let ctx = Context::default();
+        let id = Id::unique("settled-lifecycle");
+        let spec = Transition::new(0.2, Timing::LINEAR);
+        let step = |time: f64, target: f32| {
+            let mut got = 0.0;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    got = transition(ui.ctx(), id, target, &spec);
+                },
+            );
+            got
+        };
+        assert_eq!(step(0.0, 0.0), 0.0);
+        assert_eq!(step(0.5, 0.0), 0.0);
+        assert_eq!(step(1.0, 1.0), 0.0);
+        assert!(close(f64::from(step(1.1, 1.0)), 0.5, 1e-6));
+        // Completion collapses state to settled so idle reads stay exact.
+        assert_eq!(step(1.2, 1.0), 1.0);
+        assert_eq!(step(2.0, 1.0), 1.0);
+        // Retargeting after settling runs the full duration again.
+        assert_eq!(step(3.0, 0.0), 1.0);
+        assert!(close(f64::from(step(3.1, 0.0)), 0.5, 1e-6));
+        assert_eq!(step(3.2, 0.0), 0.0);
     }
 }
