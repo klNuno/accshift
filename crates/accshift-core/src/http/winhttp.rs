@@ -34,9 +34,9 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
     WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
-    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_PROXY,
-    WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_PROXY_INFO,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
 };
 
 struct WinHttpHandle(*mut c_void);
@@ -72,6 +72,7 @@ impl Drop for WinHttpHandle {
 
 pub(crate) struct BackendClient {
     session: Arc<WinHttpHandle>,
+    user_agent: Option<String>,
     no_proxy: bool,
     explicit_proxy: Option<NamedProxy>,
     danger_accept_invalid_certs: bool,
@@ -91,15 +92,20 @@ impl BackendClient {
         let ua_ptr = ua_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
 
         let session = if config.no_proxy {
-            open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NO_PROXY).map_err(|(_, e)| e)?
+            open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NO_PROXY, ptr::null()).map_err(|(_, e)| e)?
+        } else if let Some(ref named) = explicit_proxy {
+            let proxy_wide = to_wide(&named.host_port);
+            open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy_wide.as_ptr())
+                .map_err(|(_, e)| e)?
         } else {
             // `AUTOMATIC_PROXY` follows Windows system proxy / PAC / WPAD on
             // Windows 8.1+. Fall back to `DEFAULT_PROXY` if an older host
             // rejects the flag.
-            match open_session(ua_ptr, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY) {
+            match open_session(ua_ptr, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, ptr::null()) {
                 Ok(handle) => handle,
                 Err((ERROR_INVALID_PARAMETER, _)) => {
-                    open_session(ua_ptr, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY).map_err(|(_, e)| e)?
+                    open_session(ua_ptr, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, ptr::null())
+                        .map_err(|(_, e)| e)?
                 }
                 Err((_, e)) => return Err(e),
             }
@@ -109,6 +115,7 @@ impl BackendClient {
 
         Ok(Self {
             session: Arc::new(session),
+            user_agent: config.user_agent.clone(),
             no_proxy: config.no_proxy,
             explicit_proxy,
             danger_accept_invalid_certs: config.danger_accept_invalid_certs,
@@ -132,28 +139,12 @@ impl BackendClient {
             .port_or_known_default()
             .ok_or_else(|| Error::invalid_url("URL has no port"))?;
 
-        let proxy_resolution = self.resolve_proxy(url);
-        if is_https {
-            // WinHTTP sends `WinHttpAddRequestHeaders` inside the TLS tunnel to
-            // the origin server rather than on the proxy CONNECT request, and
-            // `WINHTTP_DISABLE_AUTHENTICATION` disables automatic 407 retries.
-            // Refuse proxy credentials on HTTPS targets up front so they can
-            // never leak to the origin server.
-            let has_proxy_auth = matches!(
-                &proxy_resolution,
-                ProxyResolution::Named(named) if named.auth.is_some()
-            ) || headers.contains("proxy-authorization");
-            if has_proxy_auth {
-                return Err(Error::config(
-                    "authenticated HTTPS proxies are not supported on Windows",
-                ));
-            }
-        }
+        let (session, proxy_auth) = self.session_and_proxy_auth(url, is_https, headers)?;
 
         let host_wide = to_wide(host);
-        // SAFETY: `self.session` is a live session handle and `host_wide` is NUL-terminated.
+        // SAFETY: `session` is a live session handle and `host_wide` is NUL-terminated.
         let connect = WinHttpHandle::new(unsafe {
-            WinHttpConnect(self.session.as_ptr(), host_wide.as_ptr(), port, 0)
+            WinHttpConnect(session.as_ptr(), host_wide.as_ptr(), port, 0)
         })
         .ok_or_else(|| map_winhttp_error(last_error(), false))?;
 
@@ -195,7 +186,6 @@ impl BackendClient {
             set_dword_option(&request, WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
         }
 
-        let proxy_auth = apply_proxy_resolution(&request, &proxy_resolution)?;
         apply_request_timeouts(&request, timing)?;
 
         for (name, value) in headers.iter() {
@@ -251,70 +241,67 @@ impl BackendClient {
         let backend_body = BackendBody {
             request,
             _connect: connect,
-            _session: Arc::clone(&self.session),
+            _session: session,
             timing,
         };
         Ok(Response::new(status, resp_headers, backend_body))
     }
 
-    fn resolve_proxy(&self, url: &Url) -> ProxyResolution {
-        if self.no_proxy {
-            return ProxyResolution::System;
+    fn session_and_proxy_auth(
+        &self,
+        url: &Url,
+        is_https: bool,
+        headers: &Headers,
+    ) -> Result<(Arc<WinHttpHandle>, Option<(String, String)>), Error> {
+        // Explicit `Proxy-Authorization` headers on HTTPS would be sent inside
+        // the TLS tunnel to the origin server via `WinHttpAddRequestHeaders`.
+        if is_https && headers.contains("proxy-authorization") {
+            return Err(Error::config(
+                "authenticated HTTPS proxies are not supported on Windows",
+            ));
         }
-        if let Some(ref named) = self.explicit_proxy {
-            ProxyResolution::Named(named.clone())
-        } else {
-            proxy::resolve_from_env(url)
-        }
-    }
-}
 
-fn apply_proxy_resolution<'a>(
-    request: &WinHttpHandle,
-    resolution: &'a ProxyResolution,
-) -> Result<Option<&'a (String, String)>, Error> {
-    match resolution {
-        ProxyResolution::System => Ok(None),
-        ProxyResolution::Direct => {
-            let info = WINHTTP_PROXY_INFO {
-                dwAccessType: WINHTTP_ACCESS_TYPE_NO_PROXY,
-                lpszProxy: ptr::null_mut(),
-                lpszProxyBypass: ptr::null_mut(),
-            };
-            // SAFETY: `request` is live and `info` is valid for the duration of the call.
-            let ok = unsafe {
-                WinHttpSetOption(
-                    request.as_ptr(),
-                    WINHTTP_OPTION_PROXY,
-                    (&info as *const WINHTTP_PROXY_INFO).cast(),
-                    size_of::<WINHTTP_PROXY_INFO>() as u32,
-                )
-            };
-            if ok == 0 {
-                return Err(map_winhttp_error(last_error(), false));
-            }
-            Ok(None)
+        if self.no_proxy {
+            return Ok((Arc::clone(&self.session), None));
         }
-        ProxyResolution::Named(named) => {
-            let mut proxy_wide = to_wide(&named.host_port);
-            let info = WINHTTP_PROXY_INFO {
-                dwAccessType: WINHTTP_ACCESS_TYPE_NAMED_PROXY,
-                lpszProxy: proxy_wide.as_mut_ptr(),
-                lpszProxyBypass: ptr::null_mut(),
-            };
-            // SAFETY: `request` is live and `proxy_wide` outlives the `WinHttpSetOption` call.
-            let ok = unsafe {
-                WinHttpSetOption(
-                    request.as_ptr(),
-                    WINHTTP_OPTION_PROXY,
-                    (&info as *const WINHTTP_PROXY_INFO).cast(),
-                    size_of::<WINHTTP_PROXY_INFO>() as u32,
-                )
-            };
-            if ok == 0 {
-                return Err(map_winhttp_error(last_error(), false));
+
+        if let Some(ref named) = self.explicit_proxy {
+            if is_https && named.auth.is_some() {
+                return Err(Error::config(
+                    "authenticated HTTPS proxies are not supported on Windows",
+                ));
             }
-            Ok(named.auth.as_ref())
+            return Ok((Arc::clone(&self.session), named.auth.clone()));
+        }
+
+        // `AUTOMATIC_PROXY` sessions reject per-request `WINHTTP_OPTION_PROXY`
+        // overrides with `ERROR_WINHTTP_OPTION_NOT_SETTABLE` (12011), so env
+        // overrides open a matching request-scoped session instead.
+        match proxy::resolve_from_env(url) {
+            ProxyResolution::System => Ok((Arc::clone(&self.session), None)),
+            ProxyResolution::Direct => {
+                let ua_wide = self.user_agent.as_deref().map(to_wide);
+                let ua_ptr = ua_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+                let session = open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NO_PROXY, ptr::null())
+                    .map_err(|(_, e)| e)?;
+                configure_tls_protocols(&session);
+                Ok((Arc::new(session), None))
+            }
+            ProxyResolution::Named(named) => {
+                if is_https && named.auth.is_some() {
+                    return Err(Error::config(
+                        "authenticated HTTPS proxies are not supported on Windows",
+                    ));
+                }
+                let ua_wide = self.user_agent.as_deref().map(to_wide);
+                let ua_ptr = ua_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+                let proxy_wide = to_wide(&named.host_port);
+                let session =
+                    open_session(ua_ptr, WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy_wide.as_ptr())
+                        .map_err(|(_, e)| e)?;
+                configure_tls_protocols(&session);
+                Ok((Arc::new(session), named.auth))
+            }
         }
     }
 }
@@ -368,9 +355,13 @@ impl BackendBody {
     }
 }
 
-fn open_session(ua_ptr: *const u16, access_type: u32) -> Result<WinHttpHandle, (u32, Error)> {
-    // SAFETY: `ua_ptr` is either NULL or points to a NUL-terminated UTF-16 string.
-    let raw = unsafe { WinHttpOpen(ua_ptr, access_type, ptr::null(), ptr::null(), 0) };
+fn open_session(
+    ua_ptr: *const u16,
+    access_type: u32,
+    proxy_ptr: *const u16,
+) -> Result<WinHttpHandle, (u32, Error)> {
+    // SAFETY: `ua_ptr` and `proxy_ptr` are either NULL or NUL-terminated UTF-16 strings.
+    let raw = unsafe { WinHttpOpen(ua_ptr, access_type, proxy_ptr, ptr::null(), 0) };
     WinHttpHandle::new(raw).ok_or_else(|| {
         let code = last_error();
         (
