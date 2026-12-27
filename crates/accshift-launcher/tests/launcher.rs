@@ -5,10 +5,11 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const MARKER: &str = "--accshift-cli";
 
@@ -82,6 +83,26 @@ fn run_fake_gui(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             println!("{}", exe.file_name().expect("file_name").to_string_lossy());
             ExitCode::SUCCESS
         }
+        // Starts a process of its own, says so, then hangs: a switch that
+        // launched a game client.
+        "hang" => {
+            let child = Command::new(std::env::current_exe().expect("current_exe"))
+                .args([MARKER, "outlive"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn grandchild");
+            println!("{} {}", std::process::id(), child.id());
+            std::thread::sleep(Duration::from_secs(60));
+            ExitCode::SUCCESS
+        }
+        "outlive" => {
+            std::thread::sleep(Duration::from_secs(3));
+            let exe = std::env::current_exe().expect("current_exe");
+            fs::write(exe.with_file_name("outlived"), "").expect("write outlived");
+            ExitCode::SUCCESS
+        }
         other => {
             eprintln!("fake-gui: unknown mode {other}");
             ExitCode::from(2)
@@ -148,8 +169,42 @@ fn run_all_tests() {
     test_piped_stdin_travels_through();
     test_fallback_to_cargo_name_and_gui_preference();
     test_missing_gui_prints_one_stderr_line_and_exits_1();
-    #[cfg(unix)]
-    test_unix_symlink_resolution();
+    test_killing_the_launcher_ends_the_command_only();
+    test_symlink_resolution();
+}
+
+/// A caller that kills `accshift` on a timeout ends the command, whose pipes
+/// then close, but not what the command started.
+fn test_killing_the_launcher_ends_the_command_only() {
+    let (dir, launcher) = setup_pair("kill", Some(GUI_NAME));
+    let mut child = Command::new(&launcher)
+        .arg("hang")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn hang");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout pipe"));
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("read pids");
+    assert_eq!(line.split_whitespace().count(), 2, "got {line:?}");
+
+    child.kill().expect("kill launcher");
+    child.wait().expect("wait launcher");
+    let killed = Instant::now();
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).expect("read to the end");
+    assert!(
+        killed.elapsed() < Duration::from_secs(20),
+        "the command outlived its launcher"
+    );
+
+    let outlived = dir.path().join("outlived");
+    let limit = Instant::now() + Duration::from_secs(20);
+    while !outlived.exists() {
+        assert!(Instant::now() < limit, "the grandchild died too");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Its executable stays locked on Windows until it has exited.
+    std::thread::sleep(Duration::from_millis(500));
 }
 
 fn test_arguments_round_trip_byte_for_byte() {
@@ -300,12 +355,18 @@ fn test_missing_gui_prints_one_stderr_line_and_exits_1() {
     );
 }
 
-#[cfg(unix)]
-fn test_unix_symlink_resolution() {
+fn test_symlink_resolution() {
     let (_real_dir, real_launcher) = setup_pair("symlink-real", Some(GUI_NAME));
     let link_dir = ScratchDir::new("symlink-link");
     let link_path = link_dir.path().join(LAUNCHER_NAME);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&real_launcher, &link_path).expect("create symlink");
+    // Windows refuses it without the developer mode or an elevated token.
+    #[cfg(windows)]
+    if let Err(err) = std::os::windows::fs::symlink_file(&real_launcher, &link_path) {
+        eprintln!("symlink test skipped: {err}");
+        return;
+    }
 
     let out = Command::new(&link_path)
         .args(["echo-args", "through-symlink", "café"])

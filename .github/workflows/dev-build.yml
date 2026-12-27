@@ -89,7 +89,7 @@ jobs:
         run: node crates/accshift-egui/bundle/bundle.mjs --build --no-updater
 
       # End-to-end check on the shipped release pair: launcher next to
-      # `accshift-gui`, through pipes, on a fresh scratch config dir.
+      # `accshift-gui`, through pipes (Unix: on scratch folders).
       - name: Smoke test the release launcher and GUI
         shell: bash
         run: |

@@ -23,19 +23,15 @@ fn main() -> ExitCode {
         }
     };
 
-    // Resolve symlinks on Unix so a link such as `/usr/local/bin/accshift`
-    // pointing into `Accshift.app/Contents/MacOS/accshift` finds the sibling
-    // GUI binary inside the bundle.
-    #[cfg(unix)]
-    let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
-    #[cfg(not(unix))]
-    let resolved = exe;
-
-    let Some(target) = find_gui_binary(&resolved) else {
+    // A symlink such as `/usr/local/bin/accshift` has no GUI beside it: look
+    // again next to what it points to.
+    let target =
+        find_gui_binary(&exe).or_else(|| find_gui_binary(&std::fs::canonicalize(&exe).ok()?));
+    let Some(target) = target else {
         eprintln!(
             "accshift: could not find {} beside {}",
             TARGET_NAMES[0],
-            resolved.display()
+            exe.display()
         );
         return ExitCode::from(1);
     };
@@ -96,24 +92,28 @@ fn launch(target: &Path) -> ExitCode {
 
 #[cfg(windows)]
 fn launch(target: &Path) -> ExitCode {
-    use std::ffi::c_void;
-    use std::mem::{size_of, zeroed};
+    use std::mem::{size_of, size_of_val, zeroed};
     use std::os::windows::ffi::OsStrExt;
-    use std::ptr::{null, null_mut};
+    use std::ptr::{from_ref, null, null_mut};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, GetHandleInformation, SetHandleInformation, ERROR_ELEVATION_REQUIRED, HANDLE,
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::System::Console::{
         GetStdHandle, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE,
         STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
     use windows_sys::Win32::System::Environment::GetCommandLineW;
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-        InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
-        EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+        CreateProcessW, GetExitCodeProcess, InitializeProcThreadAttributeList,
+        UpdateProcThreadAttribute, WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+        PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
 
     // Custom handlers are not inherited by child processes, so the GUI child
@@ -126,18 +126,10 @@ fn launch(target: &Path) -> ExitCode {
         }
     }
 
-    struct AttrList {
-        _storage: Vec<usize>,
-        ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
-    }
-
-    impl Drop for AttrList {
-        fn drop(&mut self) {
-            // SAFETY: initialized by `InitializeProcThreadAttributeList`.
-            unsafe {
-                DeleteProcThreadAttributeList(self.ptr);
-            }
-        }
+    fn fail(what: &str) -> ExitCode {
+        let err = std::io::Error::last_os_error();
+        eprintln!("accshift: {what}: {err}");
+        ExitCode::from(1)
     }
 
     unsafe fn prepare_std_handle(kind: u32, inherit_list: &mut Vec<HANDLE>) -> HANDLE {
@@ -208,96 +200,99 @@ fn launch(target: &Path) -> ExitCode {
         SetConsoleCtrlHandler(Some(ignore_ctrl), 1);
     }
 
-    let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
-
-    let created = if inherit_list.is_empty() {
-        let mut si: STARTUPINFOW = unsafe { zeroed() };
-        si.cb = size_of::<STARTUPINFOW>() as u32;
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = h_in;
-        si.hStdOutput = h_out;
-        si.hStdError = h_err;
-        // SAFETY: all pointers are valid for the duration of the call; no
-        // handles are inherited because `inherit_list` is empty.
-        unsafe {
-            CreateProcessW(
-                target_wide.as_ptr(),
-                cmdline.as_mut_ptr(),
-                null(),
-                null(),
-                0,
-                0,
-                null(),
-                null(),
-                &si,
-                &mut pi,
-            )
-        }
-    } else {
-        let mut attr_size: usize = 0;
-        unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut attr_size);
-        }
-        let words = attr_size.div_ceil(size_of::<usize>());
-        let mut storage = vec![0usize; words];
-        let attr_ptr = storage.as_mut_ptr().cast::<c_void>();
-        if unsafe { InitializeProcThreadAttributeList(attr_ptr, 1, 0, &mut attr_size) } == 0 {
-            let err = std::io::Error::last_os_error();
-            eprintln!("accshift: could not prepare process attributes: {err}");
-            return ExitCode::from(1);
-        }
-        let attr_list = AttrList {
-            _storage: storage,
-            ptr: attr_ptr,
-        };
-        if unsafe {
-            UpdateProcThreadAttribute(
-                attr_list.ptr,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                inherit_list.as_ptr().cast::<c_void>(),
-                inherit_list.len() * size_of::<HANDLE>(),
-                null_mut(),
-                null(),
+    // Killing the launcher (a caller's timeout) must end the command, as when
+    // both were one process: the job ends its members once its only handle,
+    // ours and never inherited, closes. What the command starts itself, a
+    // game launcher above all, stays out of the job and outlives it.
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    // SAFETY: `limits` is the structure this information class expects.
+    if job.is_null()
+        || unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                from_ref(&limits).cast(),
+                size_of_val(&limits) as u32,
             )
         } == 0
-        {
-            let err = std::io::Error::last_os_error();
-            eprintln!("accshift: could not set inherited handles: {err}");
-            return ExitCode::from(1);
-        }
+    {
+        return fail("could not prepare the command's job");
+    }
 
-        let mut si: STARTUPINFOEXW = unsafe { zeroed() };
-        si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = h_in;
-        si.StartupInfo.hStdOutput = h_out;
-        si.StartupInfo.hStdError = h_err;
-        si.lpAttributeList = attr_list.ptr;
-
-        // SAFETY: `attr_list` and `inherit_list` outlive the `CreateProcessW`
-        // call, and only the valid std handles in `inherit_list` are inherited.
-        // The child is deliberately not placed in a job object because `switch`
-        // spawns game launchers that must outlive the CLI command.
-        unsafe {
-            CreateProcessW(
-                target_wide.as_ptr(),
-                cmdline.as_mut_ptr(),
+    let mut attr_size: usize = 0;
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut attr_size);
+    }
+    let mut attrs = vec![0usize; attr_size.div_ceil(size_of::<usize>())];
+    let attr_list = attrs.as_mut_ptr().cast();
+    // SAFETY: the buffer has the size asked for; `job` and `inherit_list`
+    // outlive the `CreateProcessW` call that reads them. An empty handle list
+    // is refused, so it is left out and nothing is inherited.
+    let prepared = unsafe {
+        InitializeProcThreadAttributeList(attr_list, 2, 0, &mut attr_size) != 0
+            && UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                from_ref(&job).cast(),
+                size_of_val(&job),
+                null_mut(),
                 null(),
-                null(),
-                1,
-                EXTENDED_STARTUPINFO_PRESENT,
-                null(),
-                null(),
-                &si.StartupInfo,
-                &mut pi,
-            )
-        }
+            ) != 0
+            && (inherit_list.is_empty()
+                || UpdateProcThreadAttribute(
+                    attr_list,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    inherit_list.as_ptr().cast(),
+                    size_of_val(inherit_list.as_slice()),
+                    null_mut(),
+                    null(),
+                ) != 0)
     };
+    if !prepared {
+        return fail("could not prepare process attributes");
+    }
 
+    let mut si: STARTUPINFOEXW = unsafe { zeroed() };
+    si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    // No busy cursor: Windows shows one when a windowed program starts.
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK;
+    si.StartupInfo.hStdInput = h_in;
+    si.StartupInfo.hStdOutput = h_out;
+    si.StartupInfo.hStdError = h_err;
+    si.lpAttributeList = attr_list;
+
+    let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+    // SAFETY: every pointer is valid for the call, and only the valid std
+    // handles of `inherit_list` are inherited.
+    let created = unsafe {
+        CreateProcessW(
+            target_wide.as_ptr(),
+            cmdline.as_mut_ptr(),
+            null(),
+            null(),
+            i32::from(!inherit_list.is_empty()),
+            EXTENDED_STARTUPINFO_PRESENT,
+            null(),
+            null(),
+            &si.StartupInfo,
+            &mut pi,
+        )
+    };
     if created == 0 {
         let err = std::io::Error::last_os_error();
-        eprintln!("accshift: could not start {}: {err}", target.display());
+        if err.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED as i32) {
+            eprintln!(
+                "accshift: {} is set to always run as administrator: use an elevated terminal, or clear that setting in its properties",
+                target.display()
+            );
+        } else {
+            eprintln!("accshift: could not start {}: {err}", target.display());
+        }
         return ExitCode::from(1);
     }
 
@@ -352,11 +347,5 @@ mod tests {
             r#""a \"quote\"" "" "trail\\" café"#
         );
         assert_eq!(tail("accshift.exe\t\t\"\"  \" \""), "\"\"  \" \"");
-    }
-
-    #[test]
-    fn launcher_build_script_shares_cli_winres() {
-        let build_rs = include_str!("../build.rs");
-        assert!(build_rs.contains("../accshift-cli/build.rs"));
     }
 }

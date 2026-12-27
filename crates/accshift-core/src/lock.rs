@@ -21,6 +21,7 @@
 //! | GUI window geometry after a move | write | 120 s, off the UI thread | the next move or the close saves it |
 //! | GUI window geometry at close | write | what the store writes left of their 120 s | the loss is logged |
 //! | GUI last store writes before an update | exclusive | 2 s | the install fails, the stores stay owed to disk |
+//! | GUI update install, held to its end | exclusive | 2 s | the install fails, the app stays open |
 //! | CLI PIN writes | write | 5 s | the command fails |
 //! | Boot maintenance, per step | write | 2 s | that step is skipped and logged |
 //! | Keyring GC sweep | write | 0 | the sweep is skipped until the next run |

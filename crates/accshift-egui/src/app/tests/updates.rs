@@ -4,7 +4,7 @@
 //! at once and nothing is fetched.
 
 use super::super::settings_panel::{update_row, SettingsAction, UpdateStatus};
-use super::super::updates::{wait_for_operation, Updates};
+use super::super::updates::{hold_operations, Updates};
 use super::*;
 use accshift_app::i18n::{translate, Locale};
 use accshift_app::lifecycle::update_flow::CommandResult;
@@ -160,10 +160,10 @@ fn a_failed_check_runs_again_after_its_delay() {
 }
 
 /// The Windows installer ends every process of the app, a CLI command
-/// included: an install waits for a running switch, and gives up rather
-/// than cut it.
+/// included: an install gives up rather than cut a running switch, and none
+/// starts until it ends.
 #[test]
-fn an_install_waits_for_a_running_switch() {
+fn no_switch_runs_during_an_install() {
     let root = std::env::temp_dir().join(format!("accshift-egui-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let scratch = Arc::new(Scratch { root });
@@ -177,9 +177,14 @@ fn an_install_waits_for_a_running_switch() {
         let _ = end.recv();
     });
     wait.recv().unwrap();
-    assert!(wait_for_operation(&*scratch, Duration::from_millis(50)).is_err());
+    assert!(hold_operations(&*scratch, Duration::from_millis(50)).is_err());
 
     drop(done);
-    assert!(wait_for_operation(&*scratch, Duration::from_secs(5)).is_ok());
+    let install = hold_operations(&*scratch, Duration::from_secs(5)).unwrap();
     switch.join().unwrap();
+    assert!(install.is_some());
+    let switch = || accshift_core::lock::acquire_exclusive(&*scratch, Duration::from_millis(50));
+    assert!(switch().is_err());
+    drop(install);
+    assert!(switch().is_ok());
 }

@@ -32,9 +32,8 @@ mod win {
     };
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
     use windows_sys::Win32::System::Console::{
-        AttachConsole, ClosePseudoConsole, CreatePseudoConsole, GetConsoleMode, GetStdHandle,
-        SetConsoleMode, SetStdHandle, ATTACH_PARENT_PROCESS, COORD, ENABLE_ECHO_INPUT, HPCON,
-        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        ClosePseudoConsole, CreatePseudoConsole, GetConsoleMode, GetStdHandle, SetConsoleMode,
+        COORD, ENABLE_ECHO_INPUT, HPCON, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
@@ -70,25 +69,6 @@ mod win {
         Some(h)
     }
 
-    /// Mirrors `accshift_cli::attach_parent_console` without pulling
-    /// `accshift-cli` into `accshift-launcher`.
-    fn attach_parent_console() {
-        let saved = [
-            (STD_INPUT_HANDLE, valid_std_handle(STD_INPUT_HANDLE)),
-            (STD_OUTPUT_HANDLE, valid_std_handle(STD_OUTPUT_HANDLE)),
-            (STD_ERROR_HANDLE, valid_std_handle(STD_ERROR_HANDLE)),
-        ];
-        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
-            for (kind, handle) in saved {
-                if let Some(handle) = handle {
-                    unsafe {
-                        SetStdHandle(kind, handle);
-                    }
-                }
-            }
-        }
-    }
-
     fn is_console(kind: u32) -> bool {
         let Some(h) = valid_std_handle(kind) else {
             return false;
@@ -112,7 +92,7 @@ mod win {
     }
 
     fn run_gui_child(mut args: impl Iterator<Item = OsString>) -> ExitCode {
-        attach_parent_console();
+        accshift_cli::attach_parent_console();
         let mode = args
             .next()
             .map(|s| s.to_string_lossy().into_owned())

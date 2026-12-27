@@ -26,9 +26,9 @@ use accshift_app::lifecycle::updater::{
     InstallerHost, SystemInstaller, Update, Updater, UpdaterConfig,
 };
 use accshift_app::lifecycle::{process, UPDATE_CHECK_DELAY};
-use accshift_app::real::{RealBackend, CLOSE_LOCK_TIMEOUT};
+use accshift_app::real::LOCK_TIMEOUT;
 use accshift_app::text::Text;
-use accshift_core::lock::{with_exclusive, LockError};
+use accshift_core::lock::{acquire_exclusive, LockError, LockGuard};
 use accshift_core::AppContext;
 use egui::Context;
 
@@ -226,28 +226,27 @@ struct Apply {
     main_tasks: Sender<MainTask>,
     wake: Context,
     marker: Option<PathBuf>,
-    /// `None` in mock and scene runs.
-    backend: Option<Arc<RealBackend>>,
 }
 
-/// Waits for a running account operation, this process's or the CLI's: the
-/// Windows installer ends every `accshift-gui.exe`, which is also what runs
-/// a CLI command.
-pub(super) fn wait_for_operation(ctx: &dyn AppContext, timeout: Duration) -> Result<(), String> {
-    match with_exclusive(ctx, timeout, || ()) {
-        Err(error @ (LockError::Busy | LockError::Contended)) => Err(error.to_string()),
+/// The operation lock, held from here to the end of the install: no switch
+/// runs meanwhile, in this process or in the CLI. The Windows installer ends
+/// every `accshift-gui.exe`, which is also what runs a CLI command. The
+/// session watch that follows a CLI switch holds no lock: an install may cut
+/// it.
+pub(super) fn hold_operations(
+    ctx: &dyn AppContext,
+    timeout: Duration,
+) -> Result<Option<LockGuard>, String> {
+    match acquire_exclusive(ctx, timeout) {
+        Ok(guard) => Ok(Some(guard)),
         // A lock file that cannot be opened must not block every update.
-        Ok(()) | Err(LockError::Io(_)) => Ok(()),
+        Err(LockError::Io(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
 }
 
 impl Apply {
-    fn new(
-        ctx: &Context,
-        main_tasks: Sender<MainTask>,
-        marker: Option<PathBuf>,
-        backend: Option<Arc<RealBackend>>,
-    ) -> Self {
+    fn new(ctx: &Context, main_tasks: Sender<MainTask>, marker: Option<PathBuf>) -> Self {
         let hide = ctx.clone();
         Self {
             installer: SystemInstaller {
@@ -258,7 +257,6 @@ impl Apply {
             main_tasks,
             wake: ctx.clone(),
             marker,
-            backend,
         }
     }
 }
@@ -288,12 +286,10 @@ impl InstallerHost for Apply {
 }
 
 impl ApplyHost for Apply {
-    /// The stores are already flushed, by the UI thread that owns them,
-    /// before the install was handed over ([`AppModel::run_update_command`]).
+    /// Already done on the UI thread, which owns the stores, before the
+    /// install was handed over ([`AppModel::run_update_command`]).
     fn before_relaunch(&self) -> Result<(), String> {
-        self.backend.as_ref().map_or(Ok(()), |real| {
-            wait_for_operation(&**real.context(), CLOSE_LOCK_TIMEOUT)
-        })
+        Ok(())
     }
 
     /// `relaunch()`: start the startup binary again, then exit. Returns
@@ -486,10 +482,19 @@ impl AppModel {
             ctx,
             self.updates.main_tasks.0.clone(),
             self.updates.marker.clone(),
-            self.real_backend.clone(),
         );
+        let backend = matches!(command, UpdateCommand::Install { .. })
+            .then(|| self.real_backend.clone())
+            .flatten();
         std::thread::spawn(move || {
-            let result = update_flow::run_command(&updater, command, &host);
+            let held = backend.map_or(Ok(None), |real| {
+                hold_operations(&**real.context(), LOCK_TIMEOUT)
+            });
+            let result = match &held {
+                Ok(_) => update_flow::run_command(&updater, command, &host),
+                Err(error) => Some(CommandResult::Installed(Err(error.clone()))),
+            };
+            drop(held);
             if tx.send(result).is_ok() {
                 wake.request_repaint();
             }
@@ -578,7 +583,7 @@ mod tests {
     fn updates_post_main_thread_tasks_instead_of_running_them() {
         let ctx = Context::default();
         let (tx, rx) = mpsc::channel();
-        let host = Apply::new(&ctx, tx, None, None);
+        let host = Apply::new(&ctx, tx, None);
         let ran = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ran);
         host.run_on_main_thread(Box::new(move || flag.store(true, Ordering::SeqCst)))
