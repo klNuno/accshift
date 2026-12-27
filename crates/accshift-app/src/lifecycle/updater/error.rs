@@ -29,7 +29,7 @@ pub enum UpdaterError {
     FailedToDetermineExtractPath,
     /// Transparent `url::ParseError`.
     UrlParse(String),
-    /// Transparent `reqwest::Error`.
+    /// Transparent HTTP client error (variant name kept for compatibility).
     Reqwest(String),
     TargetNotFound(String),
     TargetsNotFound(Vec<String>),

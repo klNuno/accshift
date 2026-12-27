@@ -16,11 +16,8 @@ pub(super) fn add_account_by_cookie(
     use accshift_core::error::PlatformError;
     use accshift_core::platforms::{ids, roblox};
     let client = backend.http_client()?.clone();
-    let result = match super::runtime::block_on(roblox::validate_pasted_cookie(
-        cookie.to_string(),
-        client,
-    )) {
-        Ok(pasted) => super::runtime::locked(&backend.ctx, |c| {
+    let result = match roblox::validate_pasted_cookie(cookie.to_string(), client) {
+        Ok(pasted) => super::locked(&backend.ctx, |c| {
             roblox::store_pasted_account(&*c, pasted).map_err(PlatformError::from)
         }),
         Err(e) => Err(PlatformError::from(e)),
@@ -48,7 +45,7 @@ pub(super) fn profile_info(
 ) -> BackendResult<RobloxProfileInfo> {
     use accshift_core::platforms::roblox;
     let client = backend.http_client()?.clone();
-    let info = super::runtime::block_on(roblox::get_profile_info(user_id.to_string(), client))?;
+    let info = roblox::get_profile_info(user_id.to_string(), client)?;
     Ok(RobloxProfileInfo {
         avatar_url: info.avatar_url,
     })
