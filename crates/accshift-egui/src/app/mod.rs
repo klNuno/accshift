@@ -285,9 +285,12 @@ pub struct AppModel {
     clock: Clock,
     boot_job: Option<Pending<BootResult>>,
     /// Set when `boot_job` came from an [`EarlyBoot`] started before the
-    /// window existed: frame 0 waits up to this long for it instead of
-    /// painting a blank hidden frame and sleeping a full frame interval.
+    /// window existed: frame 0 waits up to this long for boot and its early
+    /// account snapshot combined instead of painting an empty frame.
     early_boot_wait: Option<std::time::Duration>,
+    /// Remaining deadline from `early_boot_wait` on frame 0 when an early
+    /// account snapshot was attached, consumed by `update_accounts`.
+    early_snapshot_deadline: Option<std::time::Instant>,
     /// The WebView2 `localStorage` a v0.x install left, read before the log
     /// session began (main.rs), migrated into the stores at boot.
     legacy: Option<LegacyLocalStorage>,

@@ -85,6 +85,7 @@ impl AppModel {
             return;
         };
         let wait = self.early_boot_wait.take().filter(|_| self.frames == 0);
+        let deadline = wait.map(|w| Instant::now() + w);
         let poll = match wait {
             Some(wait) => job.poll_timeout(wait),
             None => job.poll(),
@@ -94,7 +95,7 @@ impl AppModel {
             Poll::Ready(result) => {
                 self.boot_job = None;
                 let _span = crate::bench::span("finish_boot");
-                self.finish_boot(ctx, result);
+                self.finish_boot(ctx, result, deadline);
             }
             Poll::Gone => {
                 self.boot_job = None;
@@ -186,6 +187,7 @@ impl AppModel {
             || b.secure.render_suspended();
         let expanded = b.stores.settings().account_display.expanded_folders;
         let search_notes = b.search_allowed();
+        let load_deadline = self.early_snapshot_deadline.take();
         let _span = crate::bench::span("accounts");
         let (events, flow_events) = b.accounts.update(
             ctx,
@@ -197,6 +199,7 @@ impl AppModel {
             search_notes,
             b.locale,
             Instant::now(),
+            load_deadline,
         );
         self.apply_loading_events(ctx, events);
         self.apply_add_flow_events(flow_events);

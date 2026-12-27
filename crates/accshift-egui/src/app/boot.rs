@@ -2,9 +2,11 @@
 //! fresh install, launcher detection), then the stores hydrated from the
 //! payload's storage snapshot and the UI state built on them.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use accshift_app::accounts::loading::is_platform_usable;
 use accshift_app::actions::dialogs::AppDialogs;
 use accshift_app::actions::keyboard::KeyboardController;
 use accshift_app::actions::toasts::ToastQueue;
@@ -17,9 +19,10 @@ use accshift_app::lifecycle::app_shell::{
 };
 #[cfg(any(test, feature = "harness"))]
 use accshift_app::mock::MockBackend;
-use accshift_app::platforms::PlatformRegistry;
+use accshift_app::platforms::{PlatformAdapter, PlatformRegistry, StartupSnapshot};
 use accshift_app::real::RealBackend;
 use accshift_app::secure::screen::SecureScreen;
+use accshift_app::settings::sanitize_settings;
 use accshift_app::storage::{self, LegacyLocalStorage};
 use accshift_app::stores::{ClientStores, StoreContext};
 use accshift_app::streamer::StreamerModeController;
@@ -41,17 +44,30 @@ use super::{
 use crate::screens::workspace::Workspace;
 use crate::ui::anim;
 
-/// The boot payload and, on a fresh install, what launcher detection found.
+/// The opening tab's startup snapshot, started on the boot thread once the
+/// boot payload has been handed off so a slow launcher never delays boot.
+pub(super) struct EarlySnapshot {
+    platform_id: String,
+    pending: Pending<BackendResult<StartupSnapshot>>,
+}
+
+/// The boot payload, launcher detection on a fresh install, the registries
+/// built from the payload, and any early snapshot for the opening tab.
 pub(super) struct Boot {
     payload: BootPayload,
     detected: Vec<String>,
+    platforms: Vec<PlatformDef>,
+    platform_registry: PlatformRegistry,
+    theme_registry: ThemeRegistry,
+    early_snapshot: Option<EarlySnapshot>,
 }
 
 pub(super) type BootResult = BackendResult<Boot>;
 
-/// How long frame 0 waits for an [`EarlyBoot`] still in flight: long enough
-/// for a payload a few milliseconds late, short enough that a slow disk shows
-/// the window with its loading state instead of a stall.
+/// How long frame 0 waits for an [`EarlyBoot`] and its early snapshot
+/// combined: long enough for a payload or snapshot a few milliseconds late,
+/// short enough that a slow disk or launcher shows the window with its
+/// loading state instead of a stall.
 const EARLY_BOOT_WAIT: Duration = Duration::from_millis(50);
 
 /// What the boot payload hydrates before the UI state is built on it.
@@ -64,6 +80,7 @@ struct Hydrated {
     user_platforms: UserPlatformReport,
     detected: Vec<String>,
     init_error: Option<String>,
+    early_snapshot: Option<EarlySnapshot>,
 }
 
 /// On a first run, once the stores are read: without stored settings, the
@@ -108,7 +125,72 @@ fn load_boot(backend: &dyn Backend) -> BootResult {
     } else {
         Vec::new()
     };
-    Ok(Boot { payload, detected })
+    let loaded: Vec<Value> = payload
+        .user_platforms
+        .loaded
+        .iter()
+        .filter_map(|d| serde_json::to_value(d).ok())
+        .collect();
+    let platforms = platforms::with_user(&loaded);
+    let platform_registry = accounts::platform_registry(&loaded);
+    let custom: Vec<CustomThemePayload> = payload
+        .custom_themes
+        .iter()
+        .filter_map(|t| serde_json::to_value(t).ok())
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    let mut theme_registry = ThemeRegistry::new();
+    theme_registry.apply_custom_theme_payloads(&custom);
+    Ok(Boot {
+        payload,
+        detected,
+        platforms,
+        platform_registry,
+        theme_registry,
+        early_snapshot: None,
+    })
+}
+
+/// Picks the opening tab and its adapter from the boot payload so the boot
+/// thread can fetch its startup snapshot before the window exists.
+fn early_snapshot_target(boot: &Boot) -> Option<(String, Arc<PlatformAdapter>)> {
+    let runtime_os = RuntimeOs::parse(&boot.payload.runtime_os);
+    let raw_settings = boot
+        .payload
+        .storage_snapshot
+        .stores
+        .get(storage::CLIENT_STORE_SETTINGS);
+    let fresh = raw_settings.is_none_or(Value::is_null);
+    let (enabled, default) = if fresh {
+        match first_run_platforms(&boot.detected, &boot.platform_registry, runtime_os).enable {
+            Some(picked) => picked,
+            None => {
+                let mut ctx = StoreContext::shipped();
+                ctx.platform_ids = platforms::store_ids(
+                    &boot.platforms,
+                    boot.payload.user_platforms.incomplete,
+                    raw_settings,
+                );
+                let defaults = sanitize_settings(&Value::Null, &ctx);
+                (defaults.enabled_platforms, defaults.default_platform_id)
+            }
+        }
+    } else {
+        let mut ctx = StoreContext::shipped();
+        ctx.platform_ids = platforms::store_ids(
+            &boot.platforms,
+            boot.payload.user_platforms.incomplete,
+            raw_settings,
+        );
+        let settings = sanitize_settings(raw_settings.unwrap_or(&Value::Null), &ctx);
+        (settings.enabled_platforms, settings.default_platform_id)
+    };
+    let tab = platforms::initial_tab(&boot.platforms, &enabled, &default, runtime_os);
+    if !is_platform_usable(&boot.platform_registry, &tab, runtime_os) {
+        return None;
+    }
+    let adapter = boot.platform_registry.adapter(&tab)?;
+    Some((tab, adapter))
 }
 
 /// The boot job of a normal run, started from `main` before the window
@@ -137,13 +219,76 @@ pub fn early_boot() -> (EarlyBoot, BootTask) {
 }
 
 impl BootTask {
-    /// The boot payload, then a repaint once the model polls for it. A
-    /// result in before the model exists waits for its first frame.
+    /// The boot payload and opening tab's startup snapshot, then a repaint
+    /// once the model polls for them. A result in before the model exists
+    /// waits for its first frame.
     pub fn run(self, backend: &dyn Backend) {
-        if self.tx.send(load_boot(backend)).is_ok() {
-            if let Some(ctx) = self.wake.get() {
-                ctx.request_repaint();
+        self.run_with(backend, false);
+    }
+
+    /// Like [`Self::run`]; `skip_snapshot` skips the early account snapshot
+    /// when a legacy web-storage migration may change the default platform.
+    pub fn run_with(self, backend: &dyn Backend, skip_snapshot: bool) {
+        self.run_inner(backend, skip_snapshot, None);
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_for_tab(self, backend: &dyn Backend, platform_id: &str) {
+        self.run_inner(backend, false, Some(platform_id));
+    }
+
+    fn run_inner(self, backend: &dyn Backend, skip_snapshot: bool, override_tab: Option<&str>) {
+        let mut boot = match load_boot(backend) {
+            Ok(boot) => boot,
+            Err(err) => {
+                if self.tx.send(Err(err)).is_ok() {
+                    if let Some(ctx) = self.wake.get() {
+                        ctx.request_repaint();
+                    }
+                }
+                return;
             }
+        };
+        let target = if let Some(tab) = override_tab {
+            boot.platform_registry
+                .adapter(tab)
+                .map(|adapter| (tab.to_string(), adapter))
+        } else if skip_snapshot {
+            None
+        } else {
+            early_snapshot_target(&boot)
+        };
+        let Some((platform_id, adapter)) = target else {
+            if self.tx.send(Ok(boot)).is_ok() {
+                if let Some(ctx) = self.wake.get() {
+                    ctx.request_repaint();
+                }
+            }
+            return;
+        };
+        let (snap_tx, snap_rx) = mpsc::channel();
+        boot.early_snapshot = Some(EarlySnapshot {
+            platform_id,
+            pending: Pending::from_receiver(snap_rx),
+        });
+        // Hand the boot payload off first so a slow launcher never delays the
+        // window or blocks `poll_boot`.
+        if self.tx.send(Ok(boot)).is_err() {
+            return;
+        }
+        if let Some(ctx) = self.wake.get() {
+            ctx.request_repaint();
+        }
+        match catch_unwind(AssertUnwindSafe(|| adapter.startup_snapshot(backend))) {
+            Ok(snapshot) => {
+                if snap_tx.send(snapshot).is_err() {
+                    return;
+                }
+            }
+            Err(_) => drop(snap_tx),
+        }
+        if let Some(ctx) = self.wake.get() {
+            ctx.request_repaint();
         }
     }
 }
@@ -271,6 +416,7 @@ impl AppModel {
             clock,
             boot_job,
             early_boot_wait,
+            early_snapshot_deadline: None,
             legacy: None,
             boot_error: None,
             booted: None,
@@ -335,7 +481,7 @@ impl AppModel {
             let result = job
                 .wait()
                 .unwrap_or_else(|| Err(BackendError::new("boot job panicked")));
-            self.finish_boot(ctx, result);
+            self.finish_boot(ctx, result, None);
         }
         match (&self.booted, &self.boot_error) {
             (Some(_), _) => Ok(()),
@@ -344,11 +490,20 @@ impl AppModel {
         }
     }
 
-    pub(super) fn finish_boot(&mut self, ctx: &Context, result: BootResult) {
+    pub(super) fn finish_boot(
+        &mut self,
+        ctx: &Context,
+        result: BootResult,
+        deadline: Option<Instant>,
+    ) {
         #[cfg_attr(not(any(test, feature = "harness")), allow(unused_mut))]
         let Boot {
             mut payload,
             detected,
+            platforms,
+            platform_registry,
+            theme_registry,
+            early_snapshot,
         } = match result {
             Ok(boot) => boot,
             Err(error) => {
@@ -367,8 +522,19 @@ impl AppModel {
         // A theme the boot could not read is read again on the next focus,
         // even when the themes folder did not change meanwhile.
         let themes_unread = payload.custom_themes_incomplete;
-        let hydrated = self.hydrate(payload, &detected);
-        self.booted = Some(self.boot_state(ctx, hydrated));
+        let hydrated = self.hydrate(
+            payload,
+            &detected,
+            platforms,
+            platform_registry,
+            theme_registry,
+            early_snapshot,
+        );
+        let (booted, attached) = self.boot_state(ctx, hydrated);
+        self.booted = Some(booted);
+        // Reuse the remaining frame-0 budget for the early snapshot only when
+        // it matched the opening tab.
+        self.early_snapshot_deadline = attached.then_some(deadline).flatten();
         // Mark the window ready synchronously so Host::take_show sees it on
         // this same frame instead of racing the background job pool.
         if let Some(real) = &self.real_backend {
@@ -386,9 +552,17 @@ impl AppModel {
     }
 
     /// The stores from the payload's snapshot (or a legacy install's data),
-    /// the platforms with the user's descriptors, the theme registry with
-    /// the custom themes, then the first-run platform pick.
-    fn hydrate(&mut self, payload: BootPayload, detected: &[String]) -> Hydrated {
+    /// the platforms and registries built on the boot thread, then the
+    /// first-run platform pick.
+    fn hydrate(
+        &mut self,
+        payload: BootPayload,
+        detected: &[String],
+        platforms: Vec<PlatformDef>,
+        platform_registry: PlatformRegistry,
+        registry: ThemeRegistry,
+        early_snapshot: Option<EarlySnapshot>,
+    ) -> Hydrated {
         let runtime_os = RuntimeOs::parse(&payload.runtime_os);
         let legacy = self.legacy.take();
         #[cfg(any(test, feature = "harness"))]
@@ -401,21 +575,6 @@ impl AppModel {
             legacy.as_ref(),
             is_mock,
         );
-        let loaded: Vec<Value> = payload
-            .user_platforms
-            .loaded
-            .iter()
-            .filter_map(|d| serde_json::to_value(d).ok())
-            .collect();
-        let platforms = platforms::with_user(&loaded);
-        let custom: Vec<CustomThemePayload> = payload
-            .custom_themes
-            .iter()
-            .filter_map(|t| serde_json::to_value(t).ok())
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect();
-        let mut registry = ThemeRegistry::new();
-        registry.apply_custom_theme_payloads(&custom);
         let mut store_ctx = StoreContext::shipped();
         // A descriptor still locked (the restart a restore asked for) keeps
         // the platform the stored settings name until it reads.
@@ -427,7 +586,6 @@ impl AppModel {
         store_ctx.theme_ids = registry.all_themes().into_iter().map(|t| t.id).collect();
         store_ctx.preferred_languages = preferred_languages();
         let mut stores = ClientStores::new(storage, store_ctx);
-        let platform_registry = accounts::platform_registry(&loaded);
         let detected = enable_detected_platforms_on_first_run(
             &mut stores,
             detected,
@@ -448,12 +606,14 @@ impl AppModel {
             user_platforms: payload.user_platforms,
             detected,
             init_error: report.load_error,
+            early_snapshot,
         }
     }
 
     /// The UI state on the hydrated stores: the first tab, the theme, the
-    /// accounts' first load, the secure screen and streamer mode.
-    fn boot_state(&self, ctx: &Context, hydrated: Hydrated) -> Booted {
+    /// accounts' first load, the secure screen and streamer mode. Returns
+    /// whether the early snapshot was attached to the opening tab.
+    fn boot_state(&self, ctx: &Context, hydrated: Hydrated) -> (Booted, bool) {
         let Hydrated {
             runtime_os,
             mut stores,
@@ -463,6 +623,7 @@ impl AppModel {
             user_platforms,
             detected,
             init_error,
+            early_snapshot,
         } = hydrated;
         let settings = stores.settings();
         let nav = Navigation {
@@ -493,7 +654,7 @@ impl AppModel {
         };
         #[cfg(not(any(test, feature = "harness")))]
         let (app_clock, is_mock) = (accshift_app::time::Clock::system(), false);
-        let accounts = Accounts::boot(
+        let (accounts, attached) = Accounts::boot(
             &self.jobs,
             &mut stores,
             platform_registry,
@@ -501,6 +662,7 @@ impl AppModel {
             runtime_os,
             app_clock,
             is_mock,
+            early_snapshot.map(|s| (s.platform_id, s.pending)),
         );
         let persona_controller = personas::controller(&stores);
         // One anonymous picture of the settings per launch. The telemetry
@@ -510,32 +672,35 @@ impl AppModel {
             self.jobs
                 .run(move |backend| backend.telemetry_track_settings_snapshot(&snapshot)),
         );
-        Booted {
-            runtime_os,
-            stores,
-            platforms,
-            registry,
-            theme,
-            theme_preview: None,
-            locale,
-            nav,
-            panel,
-            init_error,
-            accounts,
-            workspace: Workspace::new(),
-            secure,
-            streamer,
-            user_platforms: Some(user_platforms),
-            detected_platforms: detected,
-            personas: persona_controller,
-            bulk: Default::default(),
-            bulk_mount: 0,
-            bulk_key: None,
-            drag_held: false,
-            drag_scroll: 0.0,
-            secure_mounted: false,
-            secure_in_settings: false,
-        }
+        (
+            Booted {
+                runtime_os,
+                stores,
+                platforms,
+                registry,
+                theme,
+                theme_preview: None,
+                locale,
+                nav,
+                panel,
+                init_error,
+                accounts,
+                workspace: Workspace::new(),
+                secure,
+                streamer,
+                user_platforms: Some(user_platforms),
+                detected_platforms: detected,
+                personas: persona_controller,
+                bulk: Default::default(),
+                bulk_mount: 0,
+                bulk_key: None,
+                drag_held: false,
+                drag_scroll: 0.0,
+                secure_mounted: false,
+                secure_in_settings: false,
+            },
+            attached,
+        )
     }
 }
 

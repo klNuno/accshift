@@ -60,10 +60,11 @@ pub fn start_with(
     let backend = Arc::clone(backend);
     let thread = std::thread::spawn(move || {
         let legacy = read_legacy(&backend);
+        let skip_snapshot = legacy.is_some();
         backend.migrate_config_early();
         let boot_backend = Arc::clone(&backend);
         let boot_thread = std::thread::spawn(move || {
-            task.run(boot_backend.as_ref());
+            task.run_with(boot_backend.as_ref(), skip_snapshot);
         });
         after_migrate(&backend);
         let _ = tx.send(legacy);

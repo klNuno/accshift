@@ -328,6 +328,9 @@ impl Runner {
                     if show {
                         bench::mark("presented");
                     }
+                    if live.shown && bench::cards_drawn() {
+                        bench::mark_once("cards_shown");
+                    }
                 }
                 Err(err) => {
                     live.faults.fail();
