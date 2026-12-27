@@ -20,8 +20,7 @@ use crate::window::tray::TrayAction;
 #[cfg(target_os = "linux")]
 use super::platform::edge_press;
 use super::platform::{
-    context_menu_key, frame_interval, geometry, hwnd, is_shortcut_press, is_stray_repeat,
-    take_content_lost,
+    context_menu_key, geometry, is_shortcut_press, is_stray_repeat, take_content_lost,
 };
 use super::present::{backdrop_op, Canvas, Faults};
 use super::window_ops::close_shell;
@@ -60,12 +59,14 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
         };
 
+        // Accshift manages its own theme registry, so querying the OS dark/light
+        // theme for egui's unused default visuals is unnecessary before frame 0.
         let mut state = egui_winit::State::new(
             self.ctx.clone(),
             ViewportId::ROOT,
             event_loop,
             Some(window.scale_factor() as f32),
-            window.theme(),
+            None,
             None,
         );
         bench::mark("surface_input");
@@ -82,21 +83,6 @@ impl ApplicationHandler<UserEvent> for Runner {
                 });
             }
         });
-
-        self.vblank = hwnd(&window).and_then(|hwnd| {
-            let proxy = self.proxy.clone();
-            crate::vblank::Clock::new(hwnd, move || {
-                let _ = proxy.send_event(UserEvent::VBlank);
-            })
-        });
-        // The monitor's refresh rate; the primary one while the window sits
-        // off screen.
-        self.monitor = window
-            .current_monitor()
-            .or_else(|| event_loop.primary_monitor());
-        if let Some(interval) = frame_interval(self.monitor.as_ref()) {
-            self.frame_interval = interval;
-        }
 
         let mut shell = init(&self.ctx, &window);
         let hotkeys = Mutex::new(self.proxy.clone());
@@ -122,14 +108,13 @@ impl ApplicationHandler<UserEvent> for Runner {
             pointer: None,
             state,
             info,
+            info_fresh: true,
             shell,
             render: EguiSoftwareRender::new(ColorFieldOrder::Bgra)
                 .with_glyph_coverage(crate::ui::text::coverage_tables())
                 .with_backdrop(Box::new(backdrop_op)),
             textures: Default::default(),
-            overlay_render: EguiSoftwareRender::new(ColorFieldOrder::Bgra)
-                .with_glyph_coverage(crate::ui::text::coverage_tables())
-                .with_backdrop(Box::new(backdrop_op)),
+            overlay_render: None,
             overlay_textures: Default::default(),
             overlay_shown: false,
             actions: Vec::new(),

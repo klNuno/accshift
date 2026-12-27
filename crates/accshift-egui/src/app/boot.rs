@@ -710,16 +710,22 @@ pub fn prefers_cjk() -> bool {
 }
 
 /// The OS UI languages, most preferred first. Windows has no `LANG` in a
-/// normal session, so the OS API answers there.
+/// normal session, so the OS API answers there; cached once per process so
+/// macOS does not spawn `defaults` multiple times during launch.
 pub(super) fn preferred_languages() -> Vec<String> {
-    let posix = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .find_map(|var| std::env::var(var).ok().filter(|v| !v.is_empty()));
-    posix
-        .or_else(accshift_core::telemetry::detect_locale)
-        // `fr_FR.UTF-8` reads as `fr-FR`.
-        .map(|v| vec![v.split('.').next().unwrap_or("").replace('_', "-")])
-        .unwrap_or_default()
+    static LANGUAGES: OnceLock<Vec<String>> = OnceLock::new();
+    LANGUAGES
+        .get_or_init(|| {
+            let posix = ["LC_ALL", "LC_MESSAGES", "LANG"]
+                .iter()
+                .find_map(|var| std::env::var(var).ok().filter(|v| !v.is_empty()));
+            posix
+                .or_else(accshift_core::telemetry::detect_locale)
+                // `fr_FR.UTF-8` reads as `fr-FR`.
+                .map(|v| vec![v.split('.').next().unwrap_or("").replace('_', "-")])
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 /// Whether Windows turned client-area animations off, which asks for

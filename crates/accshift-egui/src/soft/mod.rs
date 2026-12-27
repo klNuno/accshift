@@ -81,6 +81,7 @@ pub fn run(
         frame_interval: Duration::from_secs_f64(1.0 / 60.0),
         vblank: None,
         armed: false,
+        pacing_ready: false,
         tray: None,
         heal_due: Vec::new(),
         monitor: None,
@@ -111,12 +112,15 @@ struct Live {
     pointer: Option<(f64, f64)>,
     state: egui_winit::State,
     info: ViewportInfo,
+    /// `info` was just populated by `resumed`, so frame 0 skips a second query.
+    info_fresh: bool,
     shell: Shell,
     render: EguiSoftwareRender,
     /// Texture changes not rasterized yet (a minimized window has no pixels).
     textures: egui::TexturesDelta,
-    /// Unscaled overlay pass renderer (onboarding, AFK, streamer, PIN lock).
-    overlay_render: EguiSoftwareRender,
+    /// Unscaled overlay pass renderer (onboarding, AFK, streamer, PIN lock),
+    /// built on the first frame an overlay actually draws.
+    overlay_render: Option<EguiSoftwareRender>,
     overlay_textures: egui::TexturesDelta,
     /// Whether the overlay pass drew onto the window buffer last frame.
     overlay_shown: bool,
@@ -178,6 +182,9 @@ struct Runner {
     vblank: Option<crate::vblank::Clock>,
     /// The last frame asked for the next one on the vblank.
     armed: bool,
+    /// Whether the vblank thread and monitor refresh rate have been set up
+    /// (deferred until after the first visible frame is presented).
+    pacing_ready: bool,
     /// The notification-area icon, created on a `--tray` launch or the first
     /// close-to-tray, then kept for the rest of the run.
     tray: Option<Tray>,
