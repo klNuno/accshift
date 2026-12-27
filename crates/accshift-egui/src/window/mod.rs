@@ -308,6 +308,8 @@ impl Host {
         if self.backdrop.as_deref() == Some(key.as_str()) {
             return;
         }
+        #[cfg(windows)]
+        let had_backdrop = self.backdrop.is_some();
         self.backdrop = Some(key);
         #[cfg(windows)]
         if let Some(hwnd) = std::num::NonZeroIsize::new(self.hwnd) {
@@ -323,10 +325,13 @@ impl Host {
                     true
                 }
                 _ => {
-                    // Every effect cleared.
-                    let _ = window_vibrancy::clear_blur(&window);
-                    let _ = window_vibrancy::clear_acrylic(&window);
-                    let _ = window_vibrancy::clear_mica(&window);
+                    // A fresh window has no vibrancy effect yet; only clear
+                    // when switching away from a previously applied backdrop.
+                    if had_backdrop {
+                        let _ = window_vibrancy::clear_blur(&window);
+                        let _ = window_vibrancy::clear_acrylic(&window);
+                        let _ = window_vibrancy::clear_mica(&window);
+                    }
                     false
                 }
             };

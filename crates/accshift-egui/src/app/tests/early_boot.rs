@@ -10,8 +10,18 @@ fn mock() -> Arc<MockBackend> {
 }
 
 fn frame(app: &mut AppModel, ctx: &Context) {
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.frame(ui));
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 600.0),
+        )),
+        ..egui::RawInput::default()
+    };
+    let mut output = ctx.run_ui(raw, |ui| app.frame(ui));
     output.textures_delta.clear();
+    if let Some((_, mut overlay)) = app.take_overlay() {
+        overlay.textures_delta.clear();
+    }
 }
 
 #[test]
@@ -246,6 +256,18 @@ fn the_telemetry_consent_is_read_once_the_release_folder_is_migrated() {
 }
 
 #[test]
+fn a_panic_after_the_migration_does_not_stop_the_boot() {
+    let ctx = Context::default();
+    let dir = release_folder("panic");
+    let backend = Arc::new(RealBackend::with_context(dir.clone()));
+    let session = super::super::session::start_with(&backend, |_| None, |_| panic!("maintenance"));
+    assert!(session.legacy.recv().unwrap().is_none());
+    session.thread.join().unwrap();
+    let mut app = AppModel::from_backend(&ctx, backend, Clock::wall(), Some(session.early));
+    app.wait_boot(&ctx).expect("early boot");
+}
+
+#[test]
 fn the_legacy_read_is_handed_over_once_the_config_is_migrated() {
     let ctx = Context::default();
     let dir = release_folder("order");
@@ -336,4 +358,242 @@ fn session_start_with_runs_hooks_in_order_around_config_migration() {
     let mut app = AppModel::real(&ctx, backend, None, Some(session.early));
     frame(&mut app, &ctx);
     assert!(app.booted().is_some());
+}
+
+// --------------------------------------------------- early account snapshot
+
+fn dev_mock(patch: impl FnOnce(&mut Value)) -> Arc<MockBackend> {
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../../parity/data/dev.json")).unwrap();
+    let commands = &mut data["commands"];
+    let snapshot = &mut commands["get_boot_payload"][0]["result"]["storageSnapshot"];
+    let stores = &mut snapshot["stores"];
+    stores["client.settings"]["enabledPlatforms"] = serde_json::json!(["steam", "roblox"]);
+    stores["client.settings"]["defaultPlatformId"] = serde_json::json!("steam");
+    stores["client.settings"]["animations"] = serde_json::json!("off");
+    commands["platform_get_accounts"][2]["result"] =
+        serde_json::json!([{"userId": "12345", "username": "hiddenstar", "displayName": "main"}]);
+    commands["platform_get_startup_snapshot"][2]["result"]["accounts"] =
+        commands["platform_get_accounts"][2]["result"].clone();
+    patch(&mut data);
+    let snapshot = data["commands"]["get_boot_payload"][0]["result"]["storageSnapshot"].clone();
+    data["commands"]["load_client_storage_snapshot"][0]["result"] = snapshot;
+    Arc::new(MockBackend::from_json(&data.to_string(), None).unwrap())
+}
+
+#[test]
+fn early_snapshot_lands_on_frame_zero_and_is_asked_once() {
+    use accshift_app::display::DisplayBody;
+
+    let ctx = Context::default();
+    let mock = dev_mock(|_| {});
+    let (early, task) = early_boot();
+    task.run(mock.as_ref());
+
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    frame(&mut app, &ctx);
+
+    let booted = app.booted().unwrap();
+    assert_eq!(booted.nav.active_tab, "steam");
+    assert!(
+        matches!(booted.accounts.view.body, DisplayBody::Items { ref items, .. } if !items.is_empty()),
+        "expected cards on frame 0",
+    );
+    assert!(!booted.accounts.loading.loader.loading());
+    assert!(booted.accounts.view.error.is_none());
+
+    // A second frame never asks for the startup snapshot again.
+    frame(&mut app, &ctx);
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+}
+
+#[test]
+fn early_snapshot_arriving_late_does_not_stall_frame_zero_and_lands_next() {
+    use super::held::HeldCommands;
+    use accshift_app::display::DisplayBody;
+
+    let ctx = Context::default();
+    let mock = dev_mock(|_| {});
+    let (early, task) = early_boot();
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    // Short bounded wait so the test finishes quickly while proving frame 0
+    // falls back instead of stalling on a slow launcher.
+    app.early_boot_wait = Some(std::time::Duration::from_millis(20));
+
+    let mut held = HeldCommands::new(&mock);
+    held.hold("platform_get_startup_snapshot");
+    let worker_mock = Arc::clone(&mock);
+    let worker = std::thread::spawn(move || task.run(worker_mock.as_ref()));
+
+    // Wait until boot payload has been handed off and the snapshot is blocked.
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while mock.seen("platform_get_startup_snapshot") == 0 {
+        assert!(Instant::now() < deadline, "early snapshot never started");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    frame(&mut app, &ctx);
+    let booted = app.booted().unwrap();
+    assert!(
+        matches!(booted.accounts.view.body, DisplayBody::Loading),
+        "expected Loading fallback on frame 0",
+    );
+    assert!(booted.accounts.loading.loader.loading());
+
+    held.release("platform_get_startup_snapshot");
+    worker.join().unwrap();
+
+    frame(&mut app, &ctx);
+    let booted = app.booted().unwrap();
+    assert!(
+        matches!(booted.accounts.view.body, DisplayBody::Items { ref items, .. } if !items.is_empty()),
+        "expected cards after late snapshot landed",
+    );
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+}
+
+#[test]
+fn early_snapshot_failure_surfaces_on_frame_zero_like_a_normal_load() {
+    let ctx = Context::default();
+    let mock = dev_mock(|_| {});
+    assert!(mock.fail("platform_get_startup_snapshot", Some("steam unreadable")));
+    let (early, task) = early_boot();
+    task.run(mock.as_ref());
+
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    frame(&mut app, &ctx);
+
+    let booted = app.booted().unwrap();
+    assert!(!booted.accounts.loading.loader.loading());
+    assert!(
+        booted.accounts.view.error.is_some(),
+        "expected load error banner on frame 0"
+    );
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+}
+
+#[test]
+fn early_snapshot_for_another_tab_is_dropped_and_opening_tab_loads() {
+    use accshift_app::display::DisplayBody;
+
+    let ctx = Context::default();
+    let mock = dev_mock(|_| {});
+    let (early, task) = early_boot();
+    // Prefetch roblox while the opening tab is steam.
+    task.run_for_tab(mock.as_ref(), "roblox");
+
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    frame(&mut app, &ctx);
+    pump::until(&mut app, &ctx, frame, |app| {
+        app.booted().unwrap().accounts.settled()
+    });
+
+    let booted = app.booted().unwrap();
+    assert_eq!(booted.nav.active_tab, "steam");
+    assert!(matches!(
+        booted.accounts.view.body,
+        DisplayBody::Items { ref items, .. } if !items.is_empty()
+    ));
+    // None of Roblox's accounts leaked into Steam's loader.
+    let ids: Vec<&str> = booted
+        .accounts
+        .loading
+        .loader
+        .accounts()
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert!(!ids.contains(&"12345"), "wrong tab accounts landed");
+    // One for the mismatched early snapshot + one for Steam's actual load.
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 2);
+}
+
+#[test]
+fn early_snapshot_respects_pin_lock_at_launch() {
+    let ctx = Context::default();
+    let pin_hash = format!("{}:{}", "0".repeat(32), "a".repeat(64));
+    let mock = dev_mock(|data| {
+        let stores = &mut data["commands"]["get_boot_payload"][0]["result"]["storageSnapshot"]
+            ["stores"]["client.settings"];
+        stores["pinEnabled"] = serde_json::json!(true);
+        stores["pinHash"] = serde_json::json!(pin_hash);
+    });
+    let (early, task) = early_boot();
+    task.run(mock.as_ref());
+
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    frame(&mut app, &ctx);
+
+    let booted = app.booted().unwrap();
+    assert!(
+        booted.secure.is_pin_locked(),
+        "PIN lock must hold on frame 0"
+    );
+    assert!(app.overlay_active, "PIN overlay must cover the grid");
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+}
+
+#[test]
+fn legacy_migration_skips_early_snapshot_and_loads_opening_tab_once() {
+    use accshift_app::display::DisplayBody;
+
+    let ctx = Context::default();
+    let mock = dev_mock(|_| {});
+    let (early, task) = early_boot();
+    // `skip_snapshot = true` matches `session::start_with` when legacy web
+    // storage is present and could change the default platform.
+    task.run_with(mock.as_ref(), true);
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 0);
+
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    frame(&mut app, &ctx);
+    pump::until(&mut app, &ctx, frame, |app| {
+        app.booted().unwrap().accounts.settled()
+    });
+
+    let booted = app.booted().unwrap();
+    assert!(matches!(
+        booted.accounts.view.body,
+        DisplayBody::Items { ref items, .. } if !items.is_empty()
+    ));
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+}
+
+#[test]
+fn launch_deep_link_to_another_tab_works_with_early_snapshot() {
+    let ctx = Context::default();
+    let mock = dev_mock(|_| {});
+    let (early, task) = early_boot();
+    task.run(mock.as_ref());
+
+    let mut app = AppModel::from_backend(&ctx, mock.clone(), Clock::wall(), Some(early));
+    app.open_urls(&ctx, &["accshift://switch/roblox/12345".into()]);
+    frame(&mut app, &ctx);
+
+    // Steam's early snapshot was asked once and did not block the deep link.
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+    assert!(app.booted().is_some());
+    // Let the deep link fetch Roblox's accounts and open its confirmation dialog.
+    pump::until(&mut app, &ctx, frame, |app| {
+        app.dialogs().pending_confirm().is_some()
+    });
+    assert_eq!(mock.seen("platform_get_startup_snapshot"), 1);
+}
+
+#[test]
+fn empty_legacy_read_does_not_skip_early_snapshot() {
+    use accshift_app::legacy_web_storage::LegacyRead;
+
+    assert!(!super::super::session::legacy_has_settings(None));
+    let empty = LegacyRead::default();
+    assert!(!super::super::session::legacy_has_settings(Some(&empty)));
+
+    let mut with_settings = LegacyRead::default();
+    with_settings.storage.insert(
+        "accshift_settings".into(),
+        r#"{"defaultPlatformId":"roblox"}"#.into(),
+    );
+    assert!(super::super::session::legacy_has_settings(Some(
+        &with_settings
+    )));
 }

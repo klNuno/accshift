@@ -38,7 +38,7 @@ impl BootState {
 
 /// The shared HTTP client: 10 s per request, 5 s to connect. The caller
 /// gets the error when it cannot be built.
-pub(super) fn build_http_client() -> Result<reqwest::Client, String> {
+pub(super) fn build_http_client() -> Result<accshift_core::http::Client, String> {
     accshift_core::http::client_builder()
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(5))

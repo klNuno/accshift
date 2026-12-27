@@ -39,16 +39,16 @@ pub fn start(
     start_with(backend, before_boot, |_| {})
 }
 
-/// Like [`start`], splitting the work before the model exists into two
-/// phases that keep the startup ordering while overlapping disk I/O:
+/// Like [`start`], keeping startup ordering on one helper thread while
+/// overlapping the window creation:
 /// 1. `read_legacy` (before the panic hook is installed) and
 ///    `migrate_config_early` run first so nothing reads the config
 ///    mid-migration.
-/// 2. The boot payload runs on a helper thread in parallel with
-///    `after_migrate` (log session, panic hook, telemetry, URL schemes, the
-///    keyring index and the maintenance). [`Session::legacy`] is sent only
-///    once `after_migrate` returns, and the UI thread waits for it before it
-///    builds the model: no action can run before that setup is done.
+/// 2. `after_migrate` (log session, panic hook, telemetry, URL schemes,
+///    keyring index and maintenance) runs next, then [`Session::legacy`] is
+///    sent so the UI thread can build the model once the window exists.
+/// 3. The boot payload and opening tab's startup snapshot follow on the same
+///    thread so the launch keeps at most two helper threads running at once.
 pub fn start_with(
     backend: &Arc<RealBackend>,
     read_legacy: impl FnOnce(&RealBackend) -> Option<LegacyRead> + Send + 'static,
@@ -60,14 +60,12 @@ pub fn start_with(
     let backend = Arc::clone(backend);
     let thread = std::thread::spawn(move || {
         let legacy = read_legacy(&backend);
+        let skip_snapshot = legacy_has_settings(legacy.as_ref());
         backend.migrate_config_early();
-        let boot_backend = Arc::clone(&backend);
-        let boot_thread = std::thread::spawn(move || {
-            task.run(boot_backend.as_ref());
-        });
-        after_migrate(&backend);
+        // A panic here is the hook's to log: the boot must still run.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after_migrate(&backend)));
         let _ = tx.send(legacy);
-        let _ = boot_thread.join();
+        task.run_with(backend.as_ref(), skip_snapshot);
     });
     Session {
         saved,
@@ -75,4 +73,16 @@ pub fn start_with(
         legacy,
         thread,
     }
+}
+
+/// True only when the legacy WebView read actually carries a settings store
+/// that could change the opening tab after migration.
+pub(crate) fn legacy_has_settings(legacy: Option<&LegacyRead>) -> bool {
+    legacy.is_some_and(|read| {
+        accshift_app::storage::read_legacy_value(
+            accshift_app::storage::CLIENT_STORE_SETTINGS,
+            &read.storage,
+        )
+        .is_some()
+    })
 }

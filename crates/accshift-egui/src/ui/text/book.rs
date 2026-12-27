@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use egui::epaint::text::{FontTweak, HintingTarget, SmoothHinting, TextOptions, VariationCoords};
 use egui::{Context, FontData, FontDefinitions, FontFamily, Id};
@@ -57,24 +57,30 @@ pub(super) struct Resolved {
 
 type SharedBook = Arc<Mutex<Book>>;
 
+impl Book {
+    fn new(cjk: bool) -> Self {
+        Self {
+            cjk,
+            fallbacks: HashMap::new(),
+            faces: HashMap::new(),
+            metrics: HashMap::new(),
+            families: BTreeMap::new(),
+            resolved: HashMap::new(),
+            proportional: Vec::new(),
+            semibold: Vec::new(),
+            missing: Arc::default(),
+            find: missing::find,
+            found: Vec::new(),
+            drawn_at: HashMap::new(),
+            dirty: false,
+        }
+    }
+}
+
 pub(super) fn book(ctx: &Context) -> SharedBook {
     ctx.data_mut(|d| {
         d.get_temp_mut_or_insert_with(Id::unique("accshift.ui.text.book"), || {
-            Arc::new(Mutex::new(Book {
-                cjk: false,
-                fallbacks: HashMap::new(),
-                faces: HashMap::new(),
-                metrics: HashMap::new(),
-                families: BTreeMap::new(),
-                resolved: HashMap::new(),
-                proportional: Vec::new(),
-                semibold: Vec::new(),
-                missing: Arc::default(),
-                find: missing::find,
-                found: Vec::new(),
-                drawn_at: HashMap::new(),
-                dirty: false,
-            }))
+            Arc::new(Mutex::new(Book::new(false)))
         })
         .clone()
     })
@@ -459,6 +465,95 @@ pub(super) fn need_cjk(ctx: &Context) -> bool {
     true
 }
 
+/// The locale flag the book was built for, the book and its definitions.
+type WarmedBook = (bool, Book, FontDefinitions);
+
+/// Pre-warmed UI font book and definitions built on the launch warm-up thread
+/// while the event loop and window are created.
+static WARMED: Mutex<Option<mpsc::Receiver<WarmedBook>>> = Mutex::new(None);
+
+/// Work prepared on the main thread so the shared launch warm-up thread can
+/// parse the UI font stack ahead of [`install`].
+pub struct WarmUp {
+    cjk: Box<dyn FnOnce() -> bool + Send>,
+    tx: mpsc::Sender<WarmedBook>,
+}
+
+/// Follow-up work that warms the DirectWrite factory and UI font faces after
+/// [`WarmUp::run`] has already handed the font book off to [`install`].
+pub struct DWriteWarmUp {
+    #[cfg(windows)]
+    choices: Vec<Choice>,
+}
+
+/// Registers a one-shot font warm-up channel for [`install`] with locale flag
+/// `cjk`, asked on the thread that runs [`WarmUp::run`]: macOS starts a
+/// process to answer it.
+pub fn prepare_warm_up(cjk: impl FnOnce() -> bool + Send + 'static) -> WarmUp {
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut slot) = WARMED.lock() {
+        *slot = Some(rx);
+    }
+    WarmUp {
+        cjk: Box::new(cjk),
+        tx,
+    }
+}
+
+impl WarmUp {
+    /// Builds the UI font book and `FontDefinitions`, handing them off to
+    /// [`install`] before returning the DirectWrite warm-up handle.
+    pub fn run(self) -> DWriteWarmUp {
+        let cjk = (self.cjk)();
+        let mut book = Book::new(cjk);
+        book.warm();
+        let defs = book.definitions();
+        let _ = self.tx.send((cjk, book, defs));
+        DWriteWarmUp {
+            #[cfg(windows)]
+            choices: ui_choices(cjk),
+        }
+    }
+}
+
+impl DWriteWarmUp {
+    /// Opens the shared DirectWrite factory and UI font faces off the UI
+    /// thread so the first glyph rasterization pays neither cost.
+    pub fn run(self) {
+        #[cfg(windows)]
+        for choice in &self.choices {
+            dwrite::warm_face(choice);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn ui_choices(cjk: bool) -> Vec<Choice> {
+    let catalog = Catalog::system();
+    let mut out = Vec::new();
+    for weight in [400, 600, 700] {
+        let mut primary = false;
+        for name in css::split_top(UI_STACK, ',') {
+            let Some(name) = faces::normalize(name) else {
+                continue;
+            };
+            let is_cjk = faces::CJK_FAMILIES.contains(&name.as_str());
+            if primary && !(is_cjk && cjk) {
+                continue;
+            }
+            if !catalog.has(&name) {
+                continue;
+            }
+            let Some(choice) = catalog.pick(&name, weight, &mut |s| bytes(s)) else {
+                continue;
+            };
+            primary = true;
+            out.push(choice);
+        }
+    }
+    out
+}
+
 /// Installs the faces of the UI stack at 400, 600 and 700 (what the first
 /// frame draws) and the text options. Call before the first frame: fonts set
 /// during a frame only apply from the next one. `cjk` loads the CJK fallback
@@ -466,13 +561,28 @@ pub(super) fn need_cjk(ctx: &Context) -> bool {
 /// kana character.
 pub fn install(ctx: &Context, cjk: bool) {
     let started = std::time::Instant::now();
+    let prewarmed = WARMED
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .and_then(|rx| rx.recv().ok())
+        .filter(|(warmed_cjk, ..)| *warmed_cjk == cjk);
     let book = book(ctx);
     if let Ok(mut b) = book.lock() {
-        b.cjk = cjk;
-        b.resolved.clear();
-        b.fallbacks.clear();
-        b.warm();
-        ctx.set_fonts(b.definitions());
+        let defs = match prewarmed {
+            Some((_, warmed, defs)) => {
+                *b = warmed;
+                defs
+            }
+            None => {
+                b.cjk = cjk;
+                b.resolved.clear();
+                b.fallbacks.clear();
+                b.warm();
+                b.definitions()
+            }
+        };
+        ctx.set_fonts(defs);
         ctx.set_font_providers(vec![b.missing.clone()]);
     }
     let options = text_options();
@@ -504,7 +614,9 @@ pub fn text_options() -> TextOptions {
 }
 
 /// The per-luminance-class coverage tables for the software backend
-/// (`EguiSoftwareRender::with_glyph_coverage`).
+/// (`EguiSoftwareRender::with_glyph_coverage`). Computed once so the launch
+/// warm-up thread can build them before renderer creation.
 pub fn coverage_tables() -> [[u8; 256]; gamma::CLASSES] {
-    gamma::CHROMIUM.tables()
+    static TABLES: OnceLock<[[u8; 256]; gamma::CLASSES]> = OnceLock::new();
+    *TABLES.get_or_init(|| gamma::CHROMIUM.tables())
 }

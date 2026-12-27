@@ -64,16 +64,17 @@ pub struct AvatarTextures {
     ctx: Option<Context>,
 }
 
-/// Starts reading the pack of decoded pictures in the avatar disk cache
-/// `cache` on a thread, for the [`AvatarTextures::new`] of the same cache.
-pub fn prefetch_pack(cache: std::path::PathBuf) {
-    avatar_pack::prefetch(cache.join("decoded"));
+/// Prepares reading the pack of decoded pictures in the avatar disk cache
+/// `cache` for the launch warm-up thread and the matching
+/// [`AvatarTextures::new`].
+pub fn prepare_pack(cache: std::path::PathBuf) -> avatar_pack::PackPrefetch {
+    avatar_pack::prepare_prefetch(cache.join("decoded"))
 }
 
 impl AvatarTextures {
     /// `cache`: the avatar disk cache, whose `decoded` folder holds the
-    /// pack of decoded pictures (read here unless [`prefetch_pack`] started
-    /// it: a few MB).
+    /// pack of decoded pictures (read here unless [`prepare_pack`] ran
+    /// ahead of it: a few MB).
     pub fn new(policy: UrlPolicy, cache: Option<std::path::PathBuf>) -> Self {
         let pack = Pack::read(cache.map(|dir| dir.join("decoded")));
         crate::bench::mark_with("avatar_pack", &format!("\"entries\":{}", pack.len()));

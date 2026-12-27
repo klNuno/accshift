@@ -7,12 +7,38 @@ impl AccountLoading {
     /// Loads the active tab's accounts. False when the tab is not usable or
     /// has no adapter.
     pub fn load_accounts(&mut self, ctx: &mut LoadingContext<'_>, options: LoadOptions) -> bool {
-        if !is_platform_usable(ctx.registry, ctx.active_tab, ctx.runtime_os) {
-            return false;
-        }
-        let Some(adapter) = ctx.adapter() else {
+        let Some((adapter, ticket)) = self.begin_load(ctx, options) else {
             return false;
         };
+        self.spawn_load(ctx, adapter, ticket);
+        true
+    }
+
+    /// Attaches a startup snapshot started before boot finished so it lands
+    /// through the same ticket, events, warnings and error path as
+    /// [`Self::load_accounts`].
+    pub fn attach_load(
+        &mut self,
+        ctx: &mut LoadingContext<'_>,
+        options: LoadOptions,
+        pending: Pending<BackendResult<StartupSnapshot>>,
+    ) -> bool {
+        let Some((_adapter, ticket)) = self.begin_load(ctx, options) else {
+            return false;
+        };
+        self.loads.push((ticket, pending));
+        true
+    }
+
+    fn begin_load(
+        &mut self,
+        ctx: &mut LoadingContext<'_>,
+        options: LoadOptions,
+    ) -> Option<(Arc<PlatformAdapter>, LoadTicket)> {
+        if !is_platform_usable(ctx.registry, ctx.active_tab, ctx.runtime_os) {
+            return None;
+        }
+        let adapter = ctx.adapter()?;
         self.loader.set_adapter(Some(adapter.id().to_string()));
         let caches = Arc::clone(&self.caches);
         let hooks = AdapterHooks {
@@ -22,8 +48,7 @@ impl AccountLoading {
             expiry: self.expiry(ctx),
         };
         let ticket = self.loader.begin_load(&hooks, options);
-        self.spawn_load(ctx, adapter, ticket);
-        true
+        Some((adapter, ticket))
     }
 
     pub(super) fn spawn_load(

@@ -43,7 +43,7 @@ fn reconnect_step(
     step: impl FnOnce(accshift_core::AppCtx) -> Result<(), String>,
 ) -> BackendResult<()> {
     use accshift_core::error::PlatformError;
-    Ok(super::runtime::locked(&backend.ctx, |c| {
+    Ok(super::locked(&backend.ctx, |c| {
         backend.pin.ensure_unlocked(&*c)?;
         step(c).map_err(PlatformError::from)
     })
@@ -57,7 +57,7 @@ fn reconnect_step(
 pub(super) fn capture_profile(backend: &RealBackend, profile_id: &str) -> BackendResult<()> {
     use accshift_core::error::PlatformError;
     use accshift_core::platforms::{ids, riot};
-    let result = super::runtime::locked(&backend.ctx, |c| {
+    let result = super::locked(&backend.ctx, |c| {
         riot::capture_profile(c, profile_id.to_string()).map_err(PlatformError::from)
     });
     backend.track_operation("profile_capture", Some(ids::RIOT), result)
@@ -115,7 +115,7 @@ pub(super) fn switch_and_launch_game(
 ) -> BackendResult<()> {
     use accshift_core::error::PlatformError;
     use accshift_core::platforms::riot;
-    Ok(super::runtime::locked(&backend.ctx, |c| {
+    Ok(super::locked(&backend.ctx, |c| {
         backend.pin.ensure_unlocked(&*c)?;
         riot::switch_profile_and_launch_game(c, profile_id.to_string(), product_id.to_string())
             .map_err(PlatformError::from)

@@ -237,7 +237,7 @@ struct TrackPayload<'a> {
 ///
 /// Short timeouts (~5s) so the background thread is not blocked too long.
 pub fn send_batch(
-    client: &reqwest::blocking::Client,
+    client: &crate::http::Client,
     base_url: &str,
     user_agent: &str,
     mode: Mode,
@@ -294,7 +294,7 @@ pub(super) struct ConsentPayload<'a> {
 /// Increments an aggregate onboarding-choice counter. This intentionally
 /// carries no installation identifier, including when the choice is refusal.
 pub fn record_consent_choice(
-    client: &reqwest::blocking::Client,
+    client: &crate::http::Client,
     base_url: &str,
     user_agent: &str,
     choice: ConsentChoice,
@@ -338,7 +338,7 @@ struct ForgetAnswer {
 
 /// Calls `/forget` to delete data associated with an install_id.
 pub fn forget(
-    client: &reqwest::blocking::Client,
+    client: &crate::http::Client,
     base_url: &str,
     user_agent: &str,
     install_id: &str,
@@ -365,7 +365,7 @@ pub fn forget(
 
 /// Calls `/export` to retrieve raw JSON data for an install_id.
 pub fn export(
-    client: &reqwest::blocking::Client,
+    client: &crate::http::Client,
     base_url: &str,
     user_agent: &str,
     install_id: &str,

@@ -1365,9 +1365,9 @@ fn real_endpoint_manifest_reads() {
     }
     let mut config = UpdaterConfig::accshift();
     config.timeout = Some(Duration::from_secs(30));
-    let manifest: Value = reqwest::blocking::Client::builder()
+    let manifest: Value = accshift_core::http::client_builder()
         .user_agent(UPDATER_USER_AGENT)
-        .timeout(config.timeout)
+        .idle_timeout(config.timeout)
         .build()
         .unwrap()
         .get(config.endpoints[0].clone())
