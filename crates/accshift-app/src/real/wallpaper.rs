@@ -187,26 +187,24 @@ mod capture {
         }
     }
 
-    /// BGRA to RGB in place, JPEG at quality 82, base64 data URL.
+    /// BGRA to BGR in place, JPEG at quality 82 through WIC, base64 data URL.
     pub(super) fn encode(capture: CapturedWallpaper) -> Option<WallpaperSnapshot> {
-        let mut bgra = capture.bgra;
-        let n = bgra.len() / 4;
+        let mut bgr = capture.bgra;
+        let n = bgr.len() / 4;
         for i in 0..n {
-            let (b, g, r) = (bgra[4 * i], bgra[4 * i + 1], bgra[4 * i + 2]);
-            bgra[3 * i] = r;
-            bgra[3 * i + 1] = g;
-            bgra[3 * i + 2] = b;
+            let (b, g, r) = (bgr[4 * i], bgr[4 * i + 1], bgr[4 * i + 2]);
+            bgr[3 * i] = b;
+            bgr[3 * i + 1] = g;
+            bgr[3 * i + 2] = r;
         }
-        bgra.truncate(n * 3);
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82)
-            .encode(
-                &bgra,
-                capture.output_width as u32,
-                capture.output_height as u32,
-                image::ExtendedColorType::Rgb8,
-            )
-            .ok()?;
+        bgr.truncate(n * 3);
+        let jpeg = crate::wic::encode_jpeg_bgr(
+            &bgr,
+            capture.output_width as u32,
+            capture.output_height as u32,
+            82,
+        )
+        .ok()?;
         const PREFIX: &str = "data:image/jpeg;base64,";
         let mut data_url = String::with_capacity(PREFIX.len() + jpeg.len().div_ceil(3) * 4);
         data_url.push_str(PREFIX);

@@ -143,6 +143,7 @@ dependencies = [
  "time",
  "tokio",
  "url",
+ "windows",
  "windows-registry",
  "windows-sys 0.61.2",
  "zbus",

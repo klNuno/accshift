@@ -362,6 +362,25 @@ fn cover(image: &ColorImage, px: u32) -> ColorImage {
 
 /// A baseline or progressive JPEG, as sRGB (Blink applies no profile to a
 /// JPEG that carries none, which is what Steam serves).
+#[cfg(windows)]
+fn decode_jpeg(bytes: &[u8]) -> Result<ColorImage, String> {
+    let decoded = accshift_app::wic::decode_jpeg(bytes)?;
+    let pixels = decoded
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, _]| Color32::from_rgb(r, g, b))
+        .collect();
+    Ok(ColorImage::new(
+        [decoded.width as usize, decoded.height as usize],
+        pixels,
+    ))
+}
+
+/// A baseline or progressive JPEG, as sRGB (Blink applies no profile to a
+/// JPEG that carries none, which is what Steam serves).
+#[cfg(not(windows))]
 fn decode_jpeg(bytes: &[u8]) -> Result<ColorImage, String> {
     let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
         .map_err(|e| e.to_string())?
@@ -502,5 +521,37 @@ mod tests {
             bytes: vec![0xff, 0xd8, 0xff, 0xe0].into(),
         };
         assert!(decode(&broken, 68).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn jpeg_avatar_wic_matches_image_crate() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("parity/avatars/photo.jpg");
+        let bytes = std::fs::read(path).unwrap();
+        let wic = decode_jpeg(&bytes).unwrap();
+        let oracle = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(
+            wic.size,
+            [oracle.width() as usize, oracle.height() as usize]
+        );
+        let max_diff = wic
+            .pixels
+            .iter()
+            .zip(oracle.as_raw().as_chunks::<3>().0)
+            .map(|(a, b)| {
+                a.r()
+                    .abs_diff(b[0])
+                    .max(a.g().abs_diff(b[1]))
+                    .max(a.b().abs_diff(b[2]))
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 3,
+            "photo.jpg WIC vs image max diff {max_diff} > 3"
+        );
     }
 }

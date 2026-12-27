@@ -174,6 +174,21 @@ fn decode(data_url: &str) -> Option<ColorImage> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .ok()?;
+    #[cfg(windows)]
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        let decoded = accshift_app::wic::decode_jpeg(&bytes).ok()?;
+        let pixels = decoded
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, _]| Color32::from_rgb(r, g, b))
+            .collect();
+        return Some(ColorImage::new(
+            [decoded.width as usize, decoded.height as usize],
+            pixels,
+        ));
+    }
     let decoded = image::load_from_memory(&bytes).ok()?.into_rgb8();
     let (w, h) = (decoded.width() as usize, decoded.height() as usize);
     let pixels = decoded
@@ -204,5 +219,21 @@ mod tests {
         assert_eq!(image.size, [3, 2]);
         assert_eq!(image.pixels[0], Color32::from_rgb(10, 20, 30));
         assert!(decode("data:image/png,raw").is_none());
+
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(4, 3, image::Rgb([200, 40, 20]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        let jpeg_url = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&jpeg)
+        );
+        let decoded = decode(&jpeg_url).unwrap();
+        assert_eq!(decoded.size, [4, 3]);
+        let p = decoded.pixels[0];
+        assert!(p.r() > 180 && p.g() < 60 && p.b() < 40, "{p:?}");
     }
 }

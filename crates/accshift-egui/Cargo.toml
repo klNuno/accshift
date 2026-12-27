@@ -30,7 +30,6 @@ accshift-theme = { path = "../accshift-theme" }
 # accesskit_winit), a CPU rasterizer, a GDI blit.
 egui-winit = { version = "0.37", optional = true, default-features = false, features = [
   "accesskit",
-  "clipboard",
 ] }
 softbuffer = { version = "0.4", optional = true, default-features = false }
 egui_software_backend = { path = "vendor/egui_software_backend", optional = true, features = [
@@ -55,11 +54,10 @@ memmap2 = "0.9"
 # Neither is touched on the normal startup path.
 serde_json = "1"
 png = "0.18"
-# Steam's CDN serves avatars as JPEG; the same image build accshift-app
-# already links (zune-jpeg underneath). A persona's custom image is any of
-# these, re-encoded as a JPEG cover; png and image-webp are linked already.
-# `ico` is the bmp and png decoders behind an ICO directory, no new crate.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "ico"] }
+# PNG stays here so the first frame draws without loading windowscodecs.dll,
+# and WebP stays because Windows 10 has no built-in WebP WIC codec. On Windows,
+# JPEG, BMP and ICO go through WIC (`accshift_app::wic`) instead.
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 # The persona image picker (`<input type="file">`) and its data URL: the
 # versions accshift-app already builds.
 rfd = "0.18"
@@ -69,6 +67,10 @@ image-webp = "0.2"
 
 [target.'cfg(not(windows))'.dependencies]
 egui = { version = "0.37", features = ["default_fonts"] }
+egui-winit = { version = "0.37", optional = true, default-features = false, features = [
+  "clipboard",
+] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "bmp", "ico"] }
 
 # Unix termination signals (window/signal.rs): SIGTERM, SIGINT and SIGHUP run the same
 # orderly shutdown as a normal quit. `libc` is already in the workspace graph.
@@ -114,12 +116,16 @@ window-vibrancy = "0.8"
 # composited on screen. UI Automation: warmed up off the UI thread at start.
 # The main window's frame (window/frame.rs): tao's insets, hit test and
 # minimum size, the monitors and their DPI, the auto-hidden taskbar.
+# Text clipboard (`clipboard.rs`): DataExchange, Memory and Ole (CF_UNICODETEXT).
 windows-sys = { version = "0.61", features = [
   "Wdk_Graphics_Direct3D",
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_Power",
   "Win32_System_Registry",
   "Win32_UI_Accessibility",
@@ -145,3 +151,7 @@ tauri-winres = "0.3"
 
 [dev-dependencies]
 accshift-app = { path = "../accshift-app", features = ["mock"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Reference encoders/decoders for persona_wizard, avatars and wallpaper tests.
+image = { version = "0.25", default-features = false, features = ["jpeg", "bmp", "ico"] }

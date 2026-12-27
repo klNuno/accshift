@@ -268,17 +268,81 @@ fn pick_cover() -> ImagePick {
     }
 }
 
+/// Decodes user-picked cover bytes to straight RGBA8. On Windows, JPEG, BMP
+/// and ICO go through WIC while PNG and WebP stay on `image`.
+#[cfg(windows)]
+fn decode_cover_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
+    use image::ImageFormat;
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Jpeg => {
+            let decoded = accshift_app::wic::decode_jpeg(bytes).ok()?;
+            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
+        }
+        ImageFormat::Bmp => {
+            let decoded = accshift_app::wic::decode_bmp(bytes).ok()?;
+            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
+        }
+        ImageFormat::Ico => {
+            let decoded = accshift_app::wic::decode_ico(bytes).ok()?;
+            image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
+        }
+        ImageFormat::Png | ImageFormat::WebP => image::load_from_memory(bytes)
+            .ok()
+            .map(|img| img.into_rgba8()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn decode_cover_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()
+        .map(|img| img.into_rgba8())
+}
+
+/// Flattens transparent pixels onto black (as Chromium's canvas does) and
+/// encodes a `COVER_SIZE` square JPEG at `COVER_QUALITY`.
+#[cfg(windows)]
+fn encode_cover_jpeg(cropped: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut bgr = Vec::with_capacity((COVER_SIZE * COVER_SIZE * 3) as usize);
+    for px in cropped.pixels() {
+        let [r, g, b, a] = px.0;
+        let k = u32::from(a);
+        bgr.push((u32::from(b) * k / 255) as u8);
+        bgr.push((u32::from(g) * k / 255) as u8);
+        bgr.push((u32::from(r) * k / 255) as u8);
+    }
+    accshift_app::wic::encode_jpeg_bgr(&bgr, COVER_SIZE, COVER_SIZE, COVER_QUALITY).ok()
+}
+
+#[cfg(not(windows))]
+fn encode_cover_jpeg(cropped: &image::RgbaImage) -> Option<Vec<u8>> {
+    let rgb: image::RgbImage = image::ImageBuffer::from_fn(COVER_SIZE, COVER_SIZE, |x, y| {
+        let [r, g, b, a] = cropped.get_pixel(x, y).0;
+        let k = u32::from(a);
+        image::Rgb([
+            (u32::from(r) * k / 255) as u8,
+            (u32::from(g) * k / 255) as u8,
+            (u32::from(b) * k / 255) as u8,
+        ])
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, COVER_QUALITY)
+        .encode_image(&rgb)
+        .ok()?;
+    Some(jpeg)
+}
+
 /// The decoded image scaled to cover a 256 px square, centred, as a JPEG
 /// data URL at quality 0.85.
 pub fn cover_from_bytes(bytes: &[u8]) -> Option<String> {
     use base64::Engine as _;
-    use image::{imageops, GenericImageView, ImageReader};
+    use image::imageops;
 
-    let decoded = ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
+    let decoded = decode_cover_rgba(bytes)?;
     let (w, h) = decoded.dimensions();
     if w == 0 || h == 0 {
         return None;
@@ -287,24 +351,12 @@ pub fn cover_from_bytes(bytes: &[u8]) -> Option<String> {
     let scale = (side / w as f64).max(side / h as f64);
     let sw = ((w as f64 * scale).round() as u32).max(COVER_SIZE);
     let sh = ((h as f64 * scale).round() as u32).max(COVER_SIZE);
-    let scaled = imageops::resize(&decoded.to_rgba8(), sw, sh, imageops::FilterType::Triangle);
+    let scaled = imageops::resize(&decoded, sw, sh, imageops::FilterType::Triangle);
     let (x, y) = ((sw - COVER_SIZE) / 2, (sh - COVER_SIZE) / 2);
     let cropped = imageops::crop_imm(&scaled, x, y, COVER_SIZE, COVER_SIZE).to_image();
     // The canvas starts transparent; JPEG has no alpha, so a see-through
     // pixel lands on black, as Chromium's encoder flattens it.
-    let rgb: image::RgbImage = image::ImageBuffer::from_fn(COVER_SIZE, COVER_SIZE, |x, y| {
-        let [r, g, b, a] = cropped.get_pixel(x, y).0;
-        let k = a as u32;
-        image::Rgb([
-            (r as u32 * k / 255) as u8,
-            (g as u32 * k / 255) as u8,
-            (b as u32 * k / 255) as u8,
-        ])
-    });
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, COVER_QUALITY)
-        .encode_image(&rgb)
-        .ok()?;
+    let jpeg = encode_cover_jpeg(&cropped)?;
     Some(format!(
         "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(jpeg)
