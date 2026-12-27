@@ -114,6 +114,7 @@ fn start_boot(jobs: &Jobs) -> Pending<BootResult> {
 
 fn load_boot(backend: &dyn Backend) -> BootResult {
     let payload = backend.get_boot_payload()?;
+    crate::bench::mark("payload_read");
     // The snapshot lists every store, `null` for one that has no file.
     let fresh = payload
         .storage_snapshot
@@ -281,6 +282,7 @@ impl BootTask {
         }
         match catch_unwind(AssertUnwindSafe(|| adapter.startup_snapshot(backend))) {
             Ok(snapshot) => {
+                crate::bench::mark("snapshot_read");
                 if snap_tx.send(snapshot).is_err() {
                     return;
                 }

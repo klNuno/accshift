@@ -425,6 +425,32 @@ fn reconnect_is_visible_without_hover_in_both_layouts() {
     }
 }
 
+/// A username in kana loads its faces while its card is still off screen,
+/// so its first painted frame has them.
+#[test]
+fn a_card_height_asks_for_the_fonts_of_its_username() {
+    use crate::ui::components::account_card;
+    use crate::ui::text;
+    let bench = Bench::new(Vec::new());
+    text::install(&bench.ctx, false);
+    let DisplayItem::Account(mut a) = account("\u{3042}\u{3044}", false, false) else {
+        unreachable!()
+    };
+    a.show_username = true;
+    let mut width = None;
+    for painted in [false, true] {
+        let mut out = bench.ctx.run_ui(RawInput::default(), |ui| {
+            if painted {
+                width = text::measure(ui.ctx(), &a.username, &TextStyle::new(10.0, 400));
+            } else {
+                account_card::height(ui.ctx(), &bench.vars, &a, false);
+            }
+        });
+        out.textures_delta.clear();
+    }
+    assert!(width.is_some());
+}
+
 /// An account in setup keeps its status line even with usernames hidden
 /// (the list has no side panel to show it in), shows no last login line,
 /// and a blank note shows no note block.

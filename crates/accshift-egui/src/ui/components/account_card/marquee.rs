@@ -31,24 +31,26 @@ pub(super) struct NameFit {
 pub(super) fn fit_name(card: &Card, st: &mut State, hover: Hover) -> NameFit {
     let ctx = &card.ctx;
     let item = card.item();
-    let name_key = format!("{}|{}", item.name, item.username);
     let width = ceil_unit_tolerant(
         text::measure(ctx, &item.name, &name_style(card.v())).unwrap_or(0.0),
         card.ppp,
     );
-    if st
-        .measured
-        .as_ref()
-        .is_some_and(|(key, _)| *key != name_key)
-    {
-        st.measured = None;
-        st.overflowing = false;
-    }
-    if hover.entered {
-        let overflow = (width.round() - card.content_w().round()).max(0.0);
-        st.measured = Some((name_key, overflow));
-        st.overflowing = overflow > 2.0;
-        st.marquee_from = ctx.input(|i| i.time);
+    if st.measured.is_some() || hover.entered {
+        let name_key = format!("{}|{}", item.name, item.username);
+        if st
+            .measured
+            .as_ref()
+            .is_some_and(|(key, _)| *key != name_key)
+        {
+            st.measured = None;
+            st.overflowing = false;
+        }
+        if hover.entered {
+            let overflow = (width.round() - card.content_w().round()).max(0.0);
+            st.measured = Some((name_key, overflow));
+            st.overflowing = overflow > 2.0;
+            st.marquee_from = ctx.input(|i| i.time);
+        }
     }
     let overflowing = st.overflowing;
     if !(hover.hovered && overflowing) {
