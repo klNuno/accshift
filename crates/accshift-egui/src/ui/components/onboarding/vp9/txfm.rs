@@ -8,6 +8,7 @@ impl Vp9Decoder {
     // Dequantization, 2D inverse transform and reconstruction (sections 8.6-8.7)
     // -----------------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn reconstruct(
         &mut self,
         hdr: &FrameHeader,
@@ -16,10 +17,11 @@ impl Vp9Decoder {
         y: usize,
         tx_sz: usize,
         tx_type: u8,
+        eob: usize,
     ) {
         let n = (tx_sz + 2) as u32;
         let size = 1usize << n;
-        let dq_denom = if tx_sz == TX_32X32 { 2 } else { 1 };
+        let is_32 = tx_sz == TX_32X32;
         let (dc_delta, ac_delta) = if plane > 0 {
             (hdr.delta_q_uv_dc, hdr.delta_q_uv_ac)
         } else {
@@ -27,31 +29,64 @@ impl Vp9Decoder {
         };
         let dc_q = i32::from(DC_QLOOKUP[(hdr.base_q_idx + dc_delta).clamp(0, 255) as usize]);
         let ac_q = i32::from(AC_QLOOKUP[(hdr.base_q_idx + ac_delta).clamp(0, 255) as usize]);
+        let shift = (n + 2).min(6);
 
-        let total = size * size;
-        for i in 0..total {
-            self.dequant[i] = self.tokens[i].wrapping_mul(ac_q) / dq_denom;
+        // DC-only fast path (exact for 4x4..32x32 DCT_DCT).
+        if eob == 1 && tx_type == DCT_DCT {
+            let tok0 = self.tokens[0];
+            self.tokens[0] = 0;
+            let mut d = tok0.wrapping_mul(dc_q);
+            if is_32 {
+                d /= 2;
+            }
+            let d = round2_i64(i64::from(d) * 11585, 14);
+            let d = round2_i64(i64::from(d) * 11585, 14);
+            let dc = round2(d, shift);
+            if dc != 0 {
+                let (buf, stride) = self.pool[self.curr_slot].plane_mut(plane);
+                for r in 0..size {
+                    let row = &mut buf[(y + r) * stride + x..(y + r) * stride + x + size];
+                    for px in row {
+                        *px = clip_u8(i32::from(*px) + dc);
+                    }
+                }
+            }
+            return;
         }
-        self.dequant[0] = self.tokens[0].wrapping_mul(dc_q) / dq_denom;
 
         let row_is_adst = tx_type == DCT_ADST || tx_type == ADST_ADST;
         let col_is_adst = tx_type == ADST_DCT || tx_type == ADST_ADST;
         let mut t = [0i32; 32];
 
-        // Row transforms.
+        // Dequantize + row transforms while clearing `self.tokens` for the next block.
         for r in 0..size {
             let off = r * size;
-            t[..size].copy_from_slice(&self.dequant[off..off + size]);
-            if row_is_adst {
-                iadst_1d(&mut t, n);
-            } else {
-                idct_1d(&mut t, n);
+            let mut nz = false;
+            for (c, slot) in t.iter_mut().enumerate().take(size) {
+                let tok = self.tokens[off + c];
+                if tok != 0 {
+                    self.tokens[off + c] = 0;
+                    let q = if r == 0 && c == 0 { dc_q } else { ac_q };
+                    let v = tok.wrapping_mul(q);
+                    *slot = if is_32 { v / 2 } else { v };
+                    nz = true;
+                } else {
+                    *slot = 0;
+                }
             }
-            self.dequant[off..off + size].copy_from_slice(&t[..size]);
+            if nz {
+                if row_is_adst {
+                    iadst_1d(&mut t, n);
+                } else {
+                    idct_1d(&mut t, n);
+                }
+                self.dequant[off..off + size].copy_from_slice(&t[..size]);
+            } else {
+                self.dequant[off..off + size].fill(0);
+            }
         }
 
         // Column transforms + final shift and accumulation onto prediction.
-        let shift = (n + 2).min(6);
         let (buf, stride) = self.pool[self.curr_slot].plane_mut(plane);
         for c in 0..size {
             for (r, slot) in t.iter_mut().enumerate().take(size) {
@@ -91,13 +126,9 @@ fn sin64(angle: i32) -> i64 {
     cos64(angle - 32)
 }
 
-fn brev(num_bits: u32, mut x: usize) -> usize {
-    let mut t = 0usize;
-    for _ in 0..num_bits {
-        t = (t << 1) | (x & 1);
-        x >>= 1;
-    }
-    t
+#[inline]
+fn brev(num_bits: u32, x: usize) -> usize {
+    x.reverse_bits() >> (usize::BITS - num_bits)
 }
 
 fn butterfly(t: &mut [i32], a: usize, b: usize, angle: i32, flip: bool) {

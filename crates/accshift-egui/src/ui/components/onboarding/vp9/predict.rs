@@ -303,16 +303,63 @@ impl Vp9Decoder {
         if frac_x == 0 {
             // Vertical-only 8-tap filter directly from reference.
             let fy = &SUBPEL_FILTERS[filt_idx][frac_y - 1];
-            for r in 0..h {
-                let dy = (y + r) * dst_stride + x;
-                for c in 0..w {
-                    let sx = (base_x + c as i32).clamp(0, last_x) as usize;
-                    let mut s = 0i32;
-                    for (t, &tap) in fy.iter().enumerate() {
-                        let sy = (base_y + r as i32 + t as i32 - 3).clamp(0, last_y) as usize;
-                        s += i32::from(tap) * i32::from(src[sy * src_stride + sx]);
+            let x_inside = base_x >= 0 && base_x + (w as i32) <= last_x + 1;
+            let y_inside = base_y >= 3 && base_y + (h as i32) + 4 <= last_y + 1;
+            let (f0, f1, f2, f3, f4, f5, f6, f7) = (
+                i32::from(fy[0]),
+                i32::from(fy[1]),
+                i32::from(fy[2]),
+                i32::from(fy[3]),
+                i32::from(fy[4]),
+                i32::from(fy[5]),
+                i32::from(fy[6]),
+                i32::from(fy[7]),
+            );
+            if x_inside && y_inside {
+                let bx = base_x as usize;
+                let by = (base_y - 3) as usize;
+                for r in 0..h {
+                    let s0 = &src[(by + r) * src_stride + bx..][..w];
+                    let s1 = &src[(by + r + 1) * src_stride + bx..][..w];
+                    let s2 = &src[(by + r + 2) * src_stride + bx..][..w];
+                    let s3 = &src[(by + r + 3) * src_stride + bx..][..w];
+                    let s4 = &src[(by + r + 4) * src_stride + bx..][..w];
+                    let s5 = &src[(by + r + 5) * src_stride + bx..][..w];
+                    let s6 = &src[(by + r + 6) * src_stride + bx..][..w];
+                    let s7 = &src[(by + r + 7) * src_stride + bx..][..w];
+                    let out = &mut dst[(y + r) * dst_stride + x..][..w];
+                    for c in 0..w {
+                        let s = f0 * i32::from(s0[c])
+                            + f1 * i32::from(s1[c])
+                            + f2 * i32::from(s2[c])
+                            + f3 * i32::from(s3[c])
+                            + f4 * i32::from(s4[c])
+                            + f5 * i32::from(s5[c])
+                            + f6 * i32::from(s6[c])
+                            + f7 * i32::from(s7[c]);
+                        out[c] = clip_u8(round2(s, 7));
                     }
-                    dst[dy + c] = clip_u8(round2(s, 7));
+                }
+            } else {
+                for r in 0..h {
+                    let dy = (y + r) * dst_stride + x;
+                    let mut rows = [0usize; 8];
+                    for (t, slot) in rows.iter_mut().enumerate() {
+                        *slot = (base_y + r as i32 + t as i32 - 3).clamp(0, last_y) as usize
+                            * src_stride;
+                    }
+                    for c in 0..w {
+                        let sx = (base_x + c as i32).clamp(0, last_x) as usize;
+                        let s = f0 * i32::from(src[rows[0] + sx])
+                            + f1 * i32::from(src[rows[1] + sx])
+                            + f2 * i32::from(src[rows[2] + sx])
+                            + f3 * i32::from(src[rows[3] + sx])
+                            + f4 * i32::from(src[rows[4] + sx])
+                            + f5 * i32::from(src[rows[5] + sx])
+                            + f6 * i32::from(src[rows[6] + sx])
+                            + f7 * i32::from(src[rows[7] + sx]);
+                        dst[dy + c] = clip_u8(round2(s, 7));
+                    }
                 }
             }
             return;
@@ -320,6 +367,16 @@ impl Vp9Decoder {
 
         // Horizontal 8-tap filter into `inter_tmp` (or directly into `dst` if `frac_y == 0`).
         let fx = &SUBPEL_FILTERS[filt_idx][frac_x - 1];
+        let (h0, h1, h2, h3, h4, h5, h6, h7) = (
+            i32::from(fx[0]),
+            i32::from(fx[1]),
+            i32::from(fx[2]),
+            i32::from(fx[3]),
+            i32::from(fx[4]),
+            i32::from(fx[5]),
+            i32::from(fx[6]),
+            i32::from(fx[7]),
+        );
         let x_inside = base_x >= 3 && base_x + (w as i32) + 4 <= last_x + 1;
         for r in 0..inter_h {
             let sy = (base_y + r as i32 + y_off).clamp(0, last_y) as usize * src_stride;
@@ -332,12 +389,16 @@ impl Vp9Decoder {
             };
             if x_inside {
                 let bx = (base_x - 3) as usize;
+                let srow = &src[sy + bx..sy + bx + w + 7];
                 for (c, out) in out_row.iter_mut().enumerate() {
-                    let p = sy + bx + c;
-                    let mut s = 0i32;
-                    for (t, &tap) in fx.iter().enumerate() {
-                        s += i32::from(tap) * i32::from(src[p + t]);
-                    }
+                    let s = h0 * i32::from(srow[c])
+                        + h1 * i32::from(srow[c + 1])
+                        + h2 * i32::from(srow[c + 2])
+                        + h3 * i32::from(srow[c + 3])
+                        + h4 * i32::from(srow[c + 4])
+                        + h5 * i32::from(srow[c + 5])
+                        + h6 * i32::from(srow[c + 6])
+                        + h7 * i32::from(srow[c + 7]);
                     *out = clip_u8(round2(s, 7));
                 }
             } else {
@@ -354,14 +415,36 @@ impl Vp9Decoder {
 
         if frac_y != 0 {
             let fy = &SUBPEL_FILTERS[filt_idx][frac_y - 1];
+            let (f0, f1, f2, f3, f4, f5, f6, f7) = (
+                i32::from(fy[0]),
+                i32::from(fy[1]),
+                i32::from(fy[2]),
+                i32::from(fy[3]),
+                i32::from(fy[4]),
+                i32::from(fy[5]),
+                i32::from(fy[6]),
+                i32::from(fy[7]),
+            );
             for r in 0..h {
-                let dy = (y + r) * dst_stride + x;
+                let s0 = &self.inter_tmp[r * w..][..w];
+                let s1 = &self.inter_tmp[(r + 1) * w..][..w];
+                let s2 = &self.inter_tmp[(r + 2) * w..][..w];
+                let s3 = &self.inter_tmp[(r + 3) * w..][..w];
+                let s4 = &self.inter_tmp[(r + 4) * w..][..w];
+                let s5 = &self.inter_tmp[(r + 5) * w..][..w];
+                let s6 = &self.inter_tmp[(r + 6) * w..][..w];
+                let s7 = &self.inter_tmp[(r + 7) * w..][..w];
+                let out = &mut dst[(y + r) * dst_stride + x..][..w];
                 for c in 0..w {
-                    let mut s = 0i32;
-                    for (t, &tap) in fy.iter().enumerate() {
-                        s += i32::from(tap) * i32::from(self.inter_tmp[(r + t) * w + c]);
-                    }
-                    dst[dy + c] = clip_u8(round2(s, 7));
+                    let s = f0 * i32::from(s0[c])
+                        + f1 * i32::from(s1[c])
+                        + f2 * i32::from(s2[c])
+                        + f3 * i32::from(s3[c])
+                        + f4 * i32::from(s4[c])
+                        + f5 * i32::from(s5[c])
+                        + f6 * i32::from(s6[c])
+                        + f7 * i32::from(s7[c]);
+                    out[c] = clip_u8(round2(s, 7));
                 }
             }
         }

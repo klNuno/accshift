@@ -73,27 +73,41 @@ impl Vp9Decoder {
         sub_x: usize,
         sub_y: usize,
     ) {
-        let (dx, dy, sub, edge_len) = if pass == 0 {
-            (1isize, 0isize, sub_x, 64usize >> sub_y)
+        let (dx, dy, sub, sub_other, edge_len) = if pass == 0 {
+            (1isize, 0isize, sub_x, sub_y, 64usize >> sub_y)
         } else {
-            (0isize, 1isize, sub_y, 64usize >> sub_x)
+            (0isize, 1isize, sub_y, sub_x, 64usize >> sub_x)
         };
         let (buf, stride) = self.pool[self.curr_slot].plane_mut(plane);
         let step_px = dy * (stride as isize) + dx;
+        let along_step = if pass == 0 { stride as isize } else { 1isize };
+        let seg_px = 8usize >> sub_other;
+        let max_x_px = self.mi_cols * 8;
+        let max_y_px = self.mi_rows * 8;
 
         for edge in 0..(16usize >> sub) {
-            for i in 0..edge_len {
+            let edge_coord = if pass == 0 {
+                col * 8 + edge * (4 << sub_x)
+            } else {
+                row * 8 + edge * (4 << sub_y)
+            };
+            if edge_coord == 0
+                || (pass == 0 && edge_coord >= max_x_px)
+                || (pass == 1 && edge_coord >= max_y_px)
+            {
+                continue;
+            }
+            let is_32_edge = (edge & 7) == 0;
+
+            let mut i0 = 0usize;
+            while i0 < edge_len {
                 let (x, y) = if pass == 0 {
-                    (col * 8 + edge * (4 << sub_x), row * 8 + (i << sub_y))
+                    (edge_coord, row * 8 + (i0 << sub_y))
                 } else {
-                    (col * 8 + (i << sub_x), row * 8 + edge * (4 << sub_y))
+                    (col * 8 + (i0 << sub_x), edge_coord)
                 };
-                if x >= self.mi_cols * 8
-                    || y >= self.mi_rows * 8
-                    || (pass == 0 && x == 0)
-                    || (pass == 1 && y == 0)
-                {
-                    continue;
+                if x >= max_x_px || y >= max_y_px {
+                    break;
                 }
 
                 let loop_col = ((x >> 3) >> sub_x) << sub_x;
@@ -117,72 +131,78 @@ impl Vp9Decoder {
                     mi_size.max(BLOCK_16X16)
                 };
                 let is_block_edge = if pass == 0 {
-                    x % (8 * NUM_8X8_W[sb_size]) == 0
+                    (x & ((8 * NUM_8X8_W[sb_size]) - 1)) == 0
                 } else {
-                    y % (8 * NUM_8X8_H[sb_size]) == 0
+                    (y & ((8 * NUM_8X8_H[sb_size]) - 1)) == 0
                 };
                 let is_tx_edge = if pass == 1
                     && sub_x == 1
                     && (self.mi_cols & 1) != 0
                     && (edge & 1) != 0
-                    && (x + 8) >= self.mi_cols * 8
+                    && (x + 8) >= max_x_px
                 {
                     false
                 } else {
                     (edge & ((1 << tx_sz) - 1)) == 0
                 };
                 let is_intra = m.ref_frame == INTRA_FRAME;
-                if !(is_block_edge || (is_tx_edge && (is_intra || !m.skip))) {
-                    continue;
+                if is_block_edge || (is_tx_edge && (is_intra || !m.skip)) {
+                    let mode_type = usize::from(
+                        m.y_mode == NEARESTMV || m.y_mode == NEARMV || m.y_mode == NEWMV,
+                    );
+                    let lvl = lvl_lookup[usize::from(m.ref_frame)][mode_type];
+                    if lvl != 0 {
+                        let base_size = if tx_sz == TX_4X4 && is_32_edge {
+                            TX_8X8
+                        } else {
+                            tx_sz.min(TX_16X16)
+                        };
+                        let filter_size = if (pass == 0
+                            && sub_x == 1
+                            && base_size == TX_16X16
+                            && (x >> 3) == self.mi_cols - 1)
+                            || (pass == 1
+                                && sub_y == 1
+                                && base_size == TX_16X16
+                                && (y >> 3) == self.mi_rows - 1)
+                        {
+                            TX_8X8
+                        } else {
+                            base_size
+                        };
+
+                        let limit = if sharp > 0 {
+                            (lvl >> sharp_shift).clamp(1, 9 - sharp)
+                        } else {
+                            (lvl >> sharp_shift).max(1)
+                        };
+                        let blimit = 2 * i32::from(lvl + 2) + i32::from(limit);
+                        let thresh = i32::from(lvl >> 4);
+
+                        let px = x >> sub_x;
+                        let py = y >> sub_y;
+                        let mut center = (py * stride + px) as isize;
+                        let rem = if pass == 0 {
+                            (max_y_px - y) >> sub_y
+                        } else {
+                            (max_x_px - x) >> sub_x
+                        };
+                        let count = seg_px.min(rem);
+                        for _ in 0..count {
+                            filter_sample(
+                                buf,
+                                center,
+                                step_px,
+                                i32::from(limit),
+                                blimit,
+                                thresh,
+                                filter_size,
+                            );
+                            center += along_step;
+                        }
+                    }
                 }
-
-                let mode_type =
-                    usize::from(m.y_mode == NEARESTMV || m.y_mode == NEARMV || m.y_mode == NEWMV);
-                let lvl = lvl_lookup[usize::from(m.ref_frame)][mode_type];
-                if lvl == 0 {
-                    continue;
-                }
-
-                let is_32_edge = (edge & 7) == 0;
-                let base_size = if tx_sz == TX_4X4 && is_32_edge {
-                    TX_8X8
-                } else {
-                    tx_sz.min(TX_16X16)
-                };
-                let filter_size = if (pass == 0
-                    && sub_x == 1
-                    && base_size == TX_16X16
-                    && (x >> 3) == self.mi_cols - 1)
-                    || (pass == 1
-                        && sub_y == 1
-                        && base_size == TX_16X16
-                        && (y >> 3) == self.mi_rows - 1)
-                {
-                    TX_8X8
-                } else {
-                    base_size
-                };
-
-                let limit = if sharp > 0 {
-                    (lvl >> sharp_shift).clamp(1, 9 - sharp)
-                } else {
-                    (lvl >> sharp_shift).max(1)
-                };
-                let blimit = 2 * i32::from(lvl + 2) + i32::from(limit);
-                let thresh = i32::from(lvl >> 4);
-
-                let px = x >> sub_x;
-                let py = y >> sub_y;
-                let center = (py * stride + px) as isize;
-                filter_sample(
-                    buf,
-                    center,
-                    step_px,
-                    i32::from(limit),
-                    blimit,
-                    thresh,
-                    filter_size,
-                );
+                i0 += seg_px;
             }
         }
     }
@@ -251,29 +271,87 @@ fn filter_sample(
         return;
     }
 
+    let p4 = if filter_size >= TX_16X16 {
+        at(buf, -5)
+    } else {
+        0
+    };
+    let p5 = if filter_size >= TX_16X16 {
+        at(buf, -6)
+    } else {
+        0
+    };
+    let p6 = if filter_size >= TX_16X16 {
+        at(buf, -7)
+    } else {
+        0
+    };
+    let p7 = if filter_size >= TX_16X16 {
+        at(buf, -8)
+    } else {
+        0
+    };
+    let q4 = if filter_size >= TX_16X16 {
+        at(buf, 4)
+    } else {
+        0
+    };
+    let q5 = if filter_size >= TX_16X16 {
+        at(buf, 5)
+    } else {
+        0
+    };
+    let q6 = if filter_size >= TX_16X16 {
+        at(buf, 6)
+    } else {
+        0
+    };
+    let q7 = if filter_size >= TX_16X16 {
+        at(buf, 7)
+    } else {
+        0
+    };
+
     let flat2 = filter_size >= TX_16X16
-        && (at(buf, -8) - p0).abs() <= 1
-        && (at(buf, 7) - q0).abs() <= 1
-        && (at(buf, -7) - p0).abs() <= 1
-        && (at(buf, 6) - q0).abs() <= 1
-        && (at(buf, -6) - p0).abs() <= 1
-        && (at(buf, 5) - q0).abs() <= 1
-        && (at(buf, -5) - p0).abs() <= 1
-        && (at(buf, 4) - q0).abs() <= 1;
+        && (p7 - p0).abs() <= 1
+        && (q7 - q0).abs() <= 1
+        && (p6 - p0).abs() <= 1
+        && (q6 - q0).abs() <= 1
+        && (p5 - p0).abs() <= 1
+        && (q5 - q0).abs() <= 1
+        && (p4 - p0).abs() <= 1
+        && (q4 - q0).abs() <= 1;
 
     // Wide filter (spec section 8.8.5.3): log2_size = 3 (n = 3) or 4 (n = 7).
-    let log2_size = if flat2 { 4u32 } else { 3u32 };
-    let n = (1isize << (log2_size - 1)) - 1;
+    let (log2_size, n, samples) = if flat2 {
+        (
+            4u32,
+            7isize,
+            [
+                p7, p6, p5, p4, p3, p2, p1, p0, q0, q1, q2, q3, q4, q5, q6, q7,
+            ],
+        )
+    } else {
+        (
+            3u32,
+            3isize,
+            [p3, p2, p1, p0, q0, q1, q2, q3, 0, 0, 0, 0, 0, 0, 0, 0],
+        )
+    };
+    let len = (2 * n) as usize;
+    let hi = (len + 1) as isize;
     let mut out = [0u8; 14];
-    for (idx, i) in (-n..n).enumerate() {
-        let mut t = at(buf, i);
+    for (idx, dst) in out.iter_mut().enumerate().take(len) {
+        let i = idx as isize + 1;
+        let mut t = samples[i as usize];
         for j in -n..=n {
-            let p = (i + j).clamp(-(n + 1), n);
-            t += at(buf, p);
+            let p = (i + j).clamp(0, hi) as usize;
+            t += samples[p];
         }
-        out[idx] = round2(t, log2_size) as u8;
+        *dst = round2(t, log2_size) as u8;
     }
-    for (idx, i) in (-n..n).enumerate() {
-        buf[(center + i * step) as usize] = out[idx];
+    for (idx, &val) in out.iter().enumerate().take(len) {
+        let off = idx as isize - n;
+        buf[(center + off * step) as usize] = val;
     }
 }

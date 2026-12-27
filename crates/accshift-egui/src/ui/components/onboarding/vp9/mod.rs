@@ -419,6 +419,7 @@ impl<'a> BoolDecoder<'a> {
         Ok(bd)
     }
 
+    #[inline]
     fn read_bool(&mut self, prob: u8) -> u8 {
         let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
         let bit = if self.value >= split {
@@ -795,6 +796,7 @@ impl Vp9Decoder {
         self.probs.reset();
         self.lf_ref_deltas = [1, 0, -1, -1];
         self.lf_mode_deltas = [0, 0];
+        self.tokens.fill(0);
     }
 
     fn current_frame(&self) -> &YuvPlaneBuf {
@@ -862,6 +864,7 @@ impl Vp9Decoder {
     // Uncompressed and compressed headers (spec sections 6.2 and 6.3)
     // -----------------------------------------------------------------------
 
+    #[inline(never)]
     fn parse_headers<'a>(
         &mut self,
         data: &'a [u8],
@@ -1324,7 +1327,8 @@ impl<'a> Vp9Clip<'a> {
             return Err(DecodeError::Container);
         }
         let f = self.decoder.current_frame();
-        let cw = self.width.div_ceil(2);
+        let w = self.width;
+        let cw = w.div_ceil(2);
         let ch = self.height.div_ceil(2);
 
         for y in 0..self.height {
@@ -1334,39 +1338,41 @@ impl<'a> Vp9Clip<'a> {
             } else {
                 (cy + 1).min(ch - 1)
             };
-            let y_row = y * f.stride_y;
-            let uv_row0 = cy * f.stride_uv;
-            let uv_row1 = cy2 * f.stride_uv;
-            let out_row = y * self.width * 3;
+            let y_s = &f.y[y * f.stride_y..][..w];
+            let u0 = &f.u[cy * f.stride_uv..][..cw];
+            let u1 = &f.u[cy2 * f.stride_uv..][..cw];
+            let v0 = &f.v[cy * f.stride_uv..][..cw];
+            let v1 = &f.v[cy2 * f.stride_uv..][..cw];
+            let out = &mut rgb[y * w * 3..][..w * 3];
 
-            for x in 0..self.width {
+            for (x, &yv) in y_s.iter().enumerate() {
                 let cx = x >> 1;
                 let cx2 = if (x & 1) == 0 {
                     cx.saturating_sub(1)
                 } else {
                     (cx + 1).min(cw - 1)
                 };
-                let u = (9 * i32::from(f.u[uv_row0 + cx])
-                    + 3 * i32::from(f.u[uv_row0 + cx2])
-                    + 3 * i32::from(f.u[uv_row1 + cx])
-                    + i32::from(f.u[uv_row1 + cx2])
+                let u = (9 * i32::from(u0[cx])
+                    + 3 * i32::from(u0[cx2])
+                    + 3 * i32::from(u1[cx])
+                    + i32::from(u1[cx2])
                     + 8)
                     >> 4;
-                let v = (9 * i32::from(f.v[uv_row0 + cx])
-                    + 3 * i32::from(f.v[uv_row0 + cx2])
-                    + 3 * i32::from(f.v[uv_row1 + cx])
-                    + i32::from(f.v[uv_row1 + cx2])
+                let v = (9 * i32::from(v0[cx])
+                    + 3 * i32::from(v0[cx2])
+                    + 3 * i32::from(v1[cx])
+                    + i32::from(v1[cx2])
                     + 8)
                     >> 4;
 
-                let c = i32::from(f.y[y_row + x]) - 16;
+                let c = i32::from(yv) - 16;
                 let d = u - 128;
                 let e = v - 128;
                 let c298 = 298 * c + 128;
-                let off = out_row + x * 3;
-                rgb[off] = clip_u8((c298 + 409 * e) >> 8);
-                rgb[off + 1] = clip_u8((c298 - 100 * d - 208 * e) >> 8);
-                rgb[off + 2] = clip_u8((c298 + 516 * d) >> 8);
+                let off = x * 3;
+                out[off] = clip_u8((c298 + 409 * e) >> 8);
+                out[off + 1] = clip_u8((c298 - 100 * d - 208 * e) >> 8);
+                out[off + 2] = clip_u8((c298 + 516 * d) >> 8);
             }
         }
         Ok(())

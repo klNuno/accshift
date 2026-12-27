@@ -504,7 +504,7 @@ impl Vp9Decoder {
                             if eob > 0 {
                                 nonzero = 1;
                                 eob_total += 1;
-                                self.reconstruct(hdr, plane, start_x, start_y, tx_sz, tx_type);
+                                self.reconstruct(hdr, plane, start_x, start_y, tx_sz, tx_type, eob);
                             }
                         }
                     }
@@ -829,26 +829,33 @@ impl Vp9Decoder {
             DCT_ADST => 2,
             _ => 0,
         };
+        let shift_n = tx_sz + 2;
+        let mask_n = n - 1;
+        let (scan_u8, scan_u16): (&[u8], &[u16]) = match tx_sz {
+            TX_4X4 => (&SCAN_4[scan_kind], &[]),
+            TX_8X8 => (&SCAN_8[scan_kind], &[]),
+            TX_16X16 => (&SCAN_16[scan_kind], &[]),
+            _ => (&[], &SCAN_32),
+        };
         let coef_base = ((tx_sz * 2 + sub) * 2 + usize::from(is_inter)) * 6 * 18;
         let mut check_eob = true;
         let mut c = 0usize;
 
         while c < seg_eob {
-            let pos = match tx_sz {
-                TX_4X4 => usize::from(SCAN_4[scan_kind][c]),
-                TX_8X8 => usize::from(SCAN_8[scan_kind][c]),
-                TX_16X16 => usize::from(SCAN_16[scan_kind][c]),
-                _ => usize::from(SCAN_32[c]),
+            let pos = if tx_sz == TX_32X32 {
+                usize::from(scan_u16[c])
+            } else {
+                usize::from(scan_u8[c])
             };
             let band = coef_band(tx_sz, c);
             let ctx = if c == 0 {
                 dc_ctx
             } else {
-                let row = pos / n;
-                let col = pos % n;
+                let row = pos >> shift_n;
+                let col = pos & mask_n;
                 let (nb0, nb1) = if row > 0 && col > 0 {
-                    let a = (row - 1) * n + col;
-                    let a2 = row * n + col - 1;
+                    let a = pos - n;
+                    let a2 = pos - 1;
                     if tx_type == DCT_ADST {
                         (a, a)
                     } else if tx_type == ADST_DCT {
@@ -857,10 +864,10 @@ impl Vp9Decoder {
                         (a, a2)
                     }
                 } else if row > 0 {
-                    let a = (row - 1) * n + col;
+                    let a = pos - n;
                     (a, a)
                 } else {
-                    let a2 = row * n + col - 1;
+                    let a2 = pos - 1;
                     (a2, a2)
                 };
                 usize::from(1 + self.token_cache[nb0] + self.token_cache[nb1]) >> 1
@@ -892,7 +899,6 @@ impl Vp9Decoder {
 
             self.token_cache[pos] = ENERGY_CLASS[token];
             if token == 0 {
-                self.tokens[pos] = 0;
                 check_eob = false;
             } else {
                 let (cat, num_extra, mut coef) = EXTRA_BITS[token];
@@ -906,18 +912,6 @@ impl Vp9Decoder {
                 check_eob = true;
             }
             c += 1;
-        }
-
-        if c > 0 {
-            for i in c..seg_eob {
-                let pos = match tx_sz {
-                    TX_4X4 => usize::from(SCAN_4[scan_kind][i]),
-                    TX_8X8 => usize::from(SCAN_8[scan_kind][i]),
-                    TX_16X16 => usize::from(SCAN_16[scan_kind][i]),
-                    _ => usize::from(SCAN_32[i]),
-                };
-                self.tokens[pos] = 0;
-            }
         }
         c
     }
