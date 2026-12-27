@@ -523,17 +523,88 @@ impl FaceRasterizer for Glyphs {
     }
 }
 
+fn face_id(choice: &Choice) -> FaceId {
+    let index = choice.entry.index;
+    let wght_bits = choice.wght.map(f32::to_bits);
+    match &choice.entry.source {
+        Source::File(path) => FaceId::File(path.clone(), index, wght_bits),
+        Source::Bundled(_, bytes) => FaceId::Bundled(bytes.as_ptr() as usize, index, wght_bits),
+    }
+}
+
+/// Runs one small ASCII glyph through DirectWrite's ClearType rasterizer so
+/// its one-time pipeline init runs on the warmup thread instead of frame 0.
+fn warm_rasterizer(face: &IDWriteFontFace) {
+    static WARMED: OnceLock<()> = OnceLock::new();
+    if WARMED.set(()).is_err() {
+        return;
+    }
+    let Some(f) = factory() else { return };
+    let codepoint = u32::from('A');
+    let mut glyph_id: u16 = 0;
+    if unsafe { face.GetGlyphIndices(&codepoint, 1, &mut glyph_id) }.is_err() || glyph_id == 0 {
+        return;
+    }
+    let advance = 0.0f32;
+    let offset = DWRITE_GLYPH_OFFSET::default();
+    let run = DWRITE_GLYPH_RUN {
+        fontFace: ManuallyDrop::new(Some(face.clone())),
+        fontEmSize: 14.0,
+        glyphCount: 1,
+        glyphIndices: &glyph_id,
+        glyphAdvances: &advance,
+        glyphOffsets: &offset,
+        isSideways: false.into(),
+        bidiLevel: 0,
+    };
+    let analysis = unsafe {
+        f.v1.CreateGlyphRunAnalysis(
+            &run,
+            1.0,
+            None,
+            DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+            DWRITE_MEASURING_MODE_NATURAL,
+            0.0,
+            0.0,
+        )
+    };
+    drop(ManuallyDrop::into_inner(run.fontFace));
+    let Ok(analysis) = analysis else { return };
+    let Ok(bounds) = (unsafe { analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1) })
+    else {
+        return;
+    };
+    let (Ok(w), Ok(h)) = (
+        usize::try_from(bounds.right - bounds.left),
+        usize::try_from(bounds.bottom - bounds.top),
+    ) else {
+        return;
+    };
+    if w == 0 || h == 0 || w * h > 4096 {
+        return;
+    }
+    let mut bits = vec![0u8; w * h * 3];
+    let _ =
+        unsafe { analysis.CreateAlphaTexture(DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds, &mut bits) };
+}
+
+/// Initializes the shared DirectWrite factory, caches `choice`'s font face,
+/// and primes the glyph rasterizer off the UI thread so frame 0 pays none of
+/// those one-time costs.
+pub(super) fn warm_face(choice: &Choice) {
+    let id = face_id(choice);
+    if let Some(face) = open_face(&id, &choice.entry.source, choice.entry.index, choice.wght) {
+        warm_rasterizer(&face);
+    }
+}
+
 /// The DirectWrite rasterizer of a face, `None` when DirectWrite cannot draw
 /// it: nothing else would, so the family must do without it. The faces that
 /// need a recent Windows 10 (bundled: 1703, variable: 1709) are opened here
 /// to know, the others on their first glyph.
 pub fn rasterizer(choice: &Choice, data: &[u8]) -> Option<FaceRasterizerRef> {
     let index = choice.entry.index;
-    let wght_bits = choice.wght.map(f32::to_bits);
-    let id = match &choice.entry.source {
-        Source::File(path) => FaceId::File(path.clone(), index, wght_bits),
-        Source::Bundled(_, bytes) => FaceId::Bundled(bytes.as_ptr() as usize, index, wght_bits),
-    };
+    let id = face_id(choice);
     if choice.wght.is_some() || matches!(choice.entry.source, Source::Bundled(..)) {
         open_face(&id, &choice.entry.source, index, choice.wght)?;
     }

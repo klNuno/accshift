@@ -82,12 +82,6 @@ fn main() {
         });
     }
 
-    // AccessKit initializes UI Automation on the UI thread before the window
-    // may show (about 4 ms here). Doing it first on another thread overlaps
-    // that with the event loop and window creation.
-    #[cfg(windows)]
-    std::thread::spawn(warm_ui_automation);
-
     if bench_build {
         // The core is called directly, no IPC: read the real Steam login
         // list (read-only) off the UI thread, to time the link.
@@ -127,10 +121,28 @@ fn main() {
             }
         }
     });
-    // The decoded avatars the first frame shows, read while the window builds.
-    if let Some(cache) = real.as_ref().and_then(|backend| backend.avatar_cache_dir()) {
-        accshift_egui::app::avatars::prefetch_pack(cache);
-    }
+    // One warm-up helper thread (with the session thread, at most two helper
+    // threads run at once) overlaps CPU-only work with the event loop and
+    // window creation, in the order the UI thread reaches each piece:
+    // coverage tables -> UI Automation -> UI font book -> avatar pack ->
+    // DirectWrite factory and faces.
+    let text_warm = accshift_egui::ui::text::prepare_warm_up(move || {
+        !scene_mode && accshift_egui::app::prefers_cjk()
+    });
+    let pack_warm = real
+        .as_ref()
+        .and_then(|backend| backend.avatar_cache_dir())
+        .map(accshift_egui::app::avatars::prepare_pack);
+    std::thread::spawn(move || {
+        let _ = accshift_egui::ui::text::coverage_tables();
+        #[cfg(windows)]
+        warm_ui_automation();
+        let dwrite = text_warm.run();
+        if let Some(pack) = pack_warm {
+            pack.run();
+        }
+        dwrite.run();
+    });
     // The log rotation, "App setup started" and the panic hook, on a thread
     // while the window builds, waited for before anything else logs.
     // The `localStorage` of a v0.x install is read first, before the hook: a

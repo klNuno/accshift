@@ -4,17 +4,17 @@ use std::num::NonZeroU32;
 use std::time::Instant;
 
 use egui::{ViewportEvent, ViewportId};
-use egui_software_backend::BufferMutRef;
+use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use egui_winit::winit::event_loop::ActiveEventLoop;
 
 use crate::bench;
 
 #[cfg(target_os = "linux")]
 use super::platform::resize_edge;
-use super::platform::{os_wants_full_paint, show_window};
-use super::present::{frame_buffer, holds_last_frame, read_pixels};
+use super::platform::{frame_interval, hwnd, os_wants_full_paint, show_window};
+use super::present::{backdrop_op, frame_buffer, holds_last_frame, read_pixels};
 use super::window_ops::{take_minimize, Away};
-use super::{Live, Runner, HIDDEN_FRAME_INTERVAL};
+use super::{Live, Runner, UserEvent, HIDDEN_FRAME_INTERVAL};
 
 impl Runner {
     pub(super) fn repaint_at(&mut self, when: Instant) {
@@ -39,7 +39,9 @@ impl Runner {
         self.heal_due.retain(|due| *due > now);
         let Some(live) = &mut self.live else { return };
 
-        egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
+        if !std::mem::take(&mut live.info_fresh) {
+            egui_winit::update_viewport_info(&mut live.info, &ctx, &live.window, false);
+        }
         // In the tray: egui knows no hidden window, only a covered one.
         live.info.occluded = Some(live.in_tray());
         let mut raw = live.state.take_egui_input(&live.window);
@@ -256,7 +258,12 @@ impl Runner {
                     }
                     root => root,
                 };
-                live.overlay_render.render_overlay(
+                let overlay_render = live.overlay_render.get_or_insert_with(|| {
+                    EguiSoftwareRender::new(ColorFieldOrder::Bgra)
+                        .with_glyph_coverage(crate::ui::text::coverage_tables())
+                        .with_backdrop(Box::new(backdrop_op))
+                });
+                overlay_render.render_overlay(
                     pixels,
                     backdrop_root,
                     window_px[0],
@@ -271,7 +278,9 @@ impl Runner {
                 }
             }
             if live.overlay_shown && !overlay_active {
-                live.overlay_render.forget_overlay_backdrops();
+                if let Some(overlay_render) = &mut live.overlay_render {
+                    overlay_render.forget_overlay_backdrops();
+                }
                 live.overlay_backdrop = Vec::new();
             }
             live.overlay_shown = overlay_active;
@@ -331,6 +340,9 @@ impl Runner {
                     #[cfg(feature = "startup-bench")]
                     if show {
                         bench::mark("presented");
+                    }
+                    if live.shown && bench::cards_drawn() {
+                        bench::mark_once("cards_shown");
                     }
                 }
                 Err(err) => {
@@ -430,6 +442,22 @@ impl Runner {
                         .as_ref()
                         .is_some_and(|h| h.focuses_on_show()),
                 );
+            }
+        }
+        if live.shown && !self.pacing_ready {
+            self.pacing_ready = true;
+            self.vblank = hwnd(&live.window).and_then(|hwnd| {
+                let proxy = self.proxy.clone();
+                crate::vblank::Clock::new(hwnd, move || {
+                    let _ = proxy.send_event(UserEvent::VBlank);
+                })
+            });
+            self.monitor = live
+                .window
+                .current_monitor()
+                .or_else(|| event_loop.primary_monitor());
+            if let Some(interval) = frame_interval(self.monitor.as_ref()) {
+                self.frame_interval = interval;
             }
         }
         // An animation's next frame starts on the vblank that shows this one.

@@ -36,7 +36,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 
-pub use book::{coverage_tables, install, text_options};
+pub use book::{coverage_tables, install, prepare_warm_up, text_options, DWriteWarmUp, WarmUp};
 pub use layout::{layout, measure, offsets, paint, ready, TextLayout};
 pub(crate) use layout::{set_transform, transform};
 pub use style::{LineBox, LineHeight, TextAlign, TextStyle, TextTransform};

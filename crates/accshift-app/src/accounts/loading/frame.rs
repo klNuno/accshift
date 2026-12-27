@@ -6,12 +6,23 @@ impl AccountLoading {
     /// Applies every finished job, runs the deferred work and the priming
     /// timer, then flushes the avatar states. Call once per frame.
     pub fn poll(&mut self, ctx: &mut LoadingContext<'_>) -> Vec<LoadingEvent> {
+        self.poll_with_load_deadline(ctx, None)
+    }
+
+    /// Like [`Self::poll`], waiting up to `load_deadline` for an in-flight
+    /// startup load so an early snapshot finishing a few milliseconds late
+    /// still lands on the first frame.
+    pub fn poll_with_load_deadline(
+        &mut self,
+        ctx: &mut LoadingContext<'_>,
+        load_deadline: Option<Instant>,
+    ) -> Vec<LoadingEvent> {
         let mut events: Vec<LoadingEvent> = std::mem::take(&mut self.notices)
             .into_iter()
             .map(LoadingEvent::Toast)
             .collect();
         self.run_deferred(ctx, &mut events);
-        self.poll_loads(ctx, &mut events);
+        self.poll_loads(ctx, &mut events, load_deadline);
         self.poll_switches(ctx, &mut events);
         self.poll_adds(ctx, &mut events);
         self.poll_profiles(ctx);
@@ -272,10 +283,19 @@ impl AccountLoading {
         self.loader.finish_refresh_warnings(ticket, load.warnings);
     }
 
-    fn poll_loads(&mut self, ctx: &mut LoadingContext<'_>, events: &mut Vec<LoadingEvent>) {
+    fn poll_loads(
+        &mut self,
+        ctx: &mut LoadingContext<'_>,
+        events: &mut Vec<LoadingEvent>,
+        load_deadline: Option<Instant>,
+    ) {
         let mut waiting = Vec::new();
         for (ticket, mut pending) in std::mem::take(&mut self.loads) {
-            let result = match pending.poll() {
+            let poll = match load_deadline.and_then(|d| d.checked_duration_since(Instant::now())) {
+                Some(wait) if !wait.is_zero() => pending.poll_timeout(wait),
+                _ => pending.poll(),
+            };
+            let result = match poll {
                 Poll::Waiting => {
                     waiting.push((ticket, pending));
                     continue;
