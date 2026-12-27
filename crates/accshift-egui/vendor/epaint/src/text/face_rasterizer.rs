@@ -3,7 +3,8 @@
 //! it does:
 //!
 //! - `FontFace::rasterize_glyph` asks it for the glyph coverage first and
-//!   falls back to skrifa plus `vello_cpu` when it returns `None`;
+//!   falls back to skrifa plus `vello_cpu` when it returns `None`, except on
+//!   Windows, where neither is linked and the glyph is not drawn;
 //! - CJK glyphs get sub-pixel bins like every other glyph (Skia bins them
 //!   all), instead of being rounded to a whole pixel;
 //! - its `advance` replaces the linear advance of a shaped glyph when it
@@ -77,7 +78,7 @@ impl FaceGlyphImage {
 /// `vello_cpu`.
 pub trait FaceRasterizer: Send + Sync {
     /// The coverage of a glyph; an empty image for a glyph with no ink,
-    /// `None` to fall back to epaint's own rasterizer.
+    /// `None` to fall back to epaint's own rasterizer (not on Windows).
     fn rasterize(&self, request: &FaceGlyphRequest) -> Option<FaceGlyphImage>;
 
     /// The advance of a glyph at `ppem` device px, in device px, when it is
