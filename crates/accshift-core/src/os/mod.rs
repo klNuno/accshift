@@ -27,6 +27,8 @@ mod unix;
 mod unsupported;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+pub(crate) mod winsqlite;
 
 #[cfg(target_os = "linux")]
 use linux as imp;

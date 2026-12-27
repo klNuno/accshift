@@ -14,7 +14,6 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 thiserror = { workspace = true }
-rusqlite = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true }
 sysinfo = { workspace = true }
@@ -39,3 +38,8 @@ windows-sys = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 keyring = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Builds real SQLite fixture databases to test `os::winsqlite` and the
+# Battle.net tag cache reader against System32's `winsqlite3.dll`.
+rusqlite = { workspace = true }

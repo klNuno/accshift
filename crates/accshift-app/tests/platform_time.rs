@@ -254,8 +254,8 @@ fn absolute_formats_match_node_intl() {
         let locale = locale_of(row["locale"].as_str().unwrap());
         let stamp = row["stamp"].as_f64().unwrap();
         let offset = zone
-            .to_offset(jiff::Timestamp::from_second(stamp as i64).unwrap())
-            .seconds();
+            .offset_seconds(stamp as i64)
+            .unwrap_or_else(|| panic!("no offset for {zone_name} at {stamp}"));
         assert_eq!(
             i64::from(offset),
             row["offset"].as_i64().unwrap() * 60,
@@ -313,7 +313,7 @@ fn system_zone_loads() {
     assert_eq!(zone, again);
     eprintln!(
         "system zone {:?}: first load {} us, cached {} us",
-        zone.iana_name(),
+        zone.name(),
         first.as_micros(),
         cached.as_micros()
     );
@@ -359,4 +359,116 @@ fn mock_clock_starts_at_now_and_runs() {
     let first = clock.now_ms();
     assert!(first >= NOW as f64 * 1000.0 && first < NOW as f64 * 1000.0 + 5_000.0);
     assert!(clock.now_ms() >= first);
+}
+
+#[cfg(windows)]
+mod windows_jiff_parity {
+    use super::*;
+
+    const YEARS: &[i16] = &[2022, 2023, 2024, 2025, 2026, 2027, 2030, 2040];
+
+    fn expected_zh_datetime(at: jiff::civil::DateTime) -> String {
+        format!(
+            "{}\u{5e74}{}\u{6708}{}\u{65e5} {:02}:{:02}",
+            at.year(),
+            at.month(),
+            at.day(),
+            at.hour(),
+            at.minute()
+        )
+    }
+
+    fn assert_zone_matches_jiff(label: &str, win_zone: &TimeZone, jiff_zone: &jiff::tz::TimeZone) {
+        let mut samples = Vec::new();
+        for &year in YEARS {
+            // Sample every month (1st and 15th) plus year boundaries.
+            for month in 1..=12 {
+                for day in [1, 15] {
+                    let ts = jiff::civil::date(year, month, day)
+                        .at(12, 0, 0, 0)
+                        .to_zoned(jiff::tz::TimeZone::UTC)
+                        .unwrap()
+                        .timestamp()
+                        .as_second();
+                    samples.push(ts);
+                }
+            }
+            let year_start = jiff::civil::date(year, 1, 1)
+                .at(0, 0, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp();
+            let year_end = jiff::civil::date(year, 12, 31)
+                .at(23, 59, 59, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp();
+            samples.push(year_start.as_second());
+            samples.push(year_end.as_second());
+
+            // Walk every DST transition in `year` and test every hour within
+            // +-48 hours plus the exact transition boundary (-1s, 0s, +1s).
+            for transition in jiff_zone.following(year_start) {
+                let ts = transition.timestamp();
+                if ts > year_end {
+                    break;
+                }
+                let center = ts.as_second();
+                for delta_hours in -48..=48 {
+                    samples.push(center + delta_hours * 3_600);
+                }
+                samples.push(center - 1);
+                samples.push(center);
+                samples.push(center + 1);
+            }
+        }
+
+        for ts in samples {
+            let jiff_ts = jiff::Timestamp::from_second(ts).unwrap();
+            let expected_offset = jiff_zone.to_offset(jiff_ts).seconds();
+            let actual_offset = win_zone
+                .offset_seconds(ts)
+                .unwrap_or_else(|| panic!("{label}: missing offset at {ts}"));
+            assert_eq!(
+                actual_offset, expected_offset,
+                "{label}: offset mismatch at {ts} ({jiff_ts})"
+            );
+
+            let expected_wall = expected_zh_datetime(jiff_zone.to_datetime(jiff_ts));
+            let actual_wall = format_absolute_date_time(Some(ts as f64), Locale::Zh, win_zone);
+            assert_eq!(
+                actual_wall, expected_wall,
+                "{label}: wall time mismatch at {ts} ({jiff_ts})"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_system_zone_matches_jiff_across_dst_transitions() {
+        let win_zone = system_zone();
+        let jiff_zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
+        assert_zone_matches_jiff("system_zone", &win_zone, &jiff_zone);
+    }
+
+    #[test]
+    fn windows_key_zones_match_jiff_across_dst_transitions() {
+        let cases = [
+            ("Romance Standard Time", "Europe/Paris"),
+            ("Eastern Standard Time", "America/New_York"),
+            // Southern hemisphere DST (crosses New Year).
+            ("AUS Eastern Standard Time", "Australia/Sydney"),
+            ("New Zealand Standard Time", "Pacific/Auckland"),
+            // Zones without DST (whole-hour and half-hour offsets).
+            ("Tokyo Standard Time", "Asia/Tokyo"),
+            ("India Standard Time", "Asia/Kolkata"),
+            ("UTC", "UTC"),
+        ];
+
+        for (win_key, iana) in cases {
+            let win_zone =
+                named_zone(win_key).unwrap_or_else(|| panic!("missing Windows zone {win_key}"));
+            let jiff_zone = jiff::tz::TimeZone::get(iana).unwrap();
+            assert_zone_matches_jiff(win_key, &win_zone, &jiff_zone);
+        }
+    }
 }

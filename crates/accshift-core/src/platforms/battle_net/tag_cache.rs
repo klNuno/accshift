@@ -84,9 +84,21 @@ pub(super) fn current_battle_tag_from_cache() -> Result<Option<String>, String> 
         return Ok(None);
     }
 
-    let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| format!("Could not open Battle.net cached data: {e}"))?;
+    battle_tag_from_cache_db(&db_path, account_id_lo)
+}
 
+#[cfg(windows)]
+fn battle_tag_from_cache_db(db_path: &Path, account_id_lo: u64) -> Result<Option<String>, String> {
+    let connection = crate::os::winsqlite::ReadOnlyDb::open(db_path)
+        .map_err(|e| format!("Could not open Battle.net cached data: {e}"))?;
+    query_battle_tag(&connection, account_id_lo)
+}
+
+#[cfg(windows)]
+fn query_battle_tag(
+    connection: &crate::os::winsqlite::ReadOnlyDb,
+    account_id_lo: u64,
+) -> Result<Option<String>, String> {
     let mut statement = connection
         .prepare(
             "SELECT battle_tag
@@ -97,24 +109,221 @@ pub(super) fn current_battle_tag_from_cache() -> Result<Option<String>, String> 
         )
         .map_err(|e| format!("Could not query Battle.net login cache: {e}"))?;
 
-    let mut rows = statement
-        .query([account_id_lo as i64])
+    statement
+        .bind_int64(1, account_id_lo as i64)
         .map_err(|e| format!("Could not read Battle.net login cache: {e}"))?;
 
-    let Some(row) = rows
-        .next()
+    let Some(row) = statement
+        .step()
         .map_err(|e| format!("Could not iterate Battle.net login cache: {e}"))?
     else {
         return Ok(None);
     };
 
-    let battle_tag = row
-        .get::<_, String>(0)
-        .map_err(|e| format!("Could not decode Battle.net battle tag: {e}"))?;
+    let Some(battle_tag) = row
+        .column_text(0)
+        .map_err(|e| format!("Could not decode Battle.net battle tag: {e}"))?
+    else {
+        return Ok(None);
+    };
+
     let trimmed = battle_tag.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
 
     Ok(Some(trimmed.to_string()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+    use std::time::Duration;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = env::temp_dir().join(format!(
+                "accshift-tag-cache-{label}-{}-{}",
+                std::process::id(),
+                Uuid::new_v4()
+            ));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn create_login_cache_db(path: &Path) -> Connection {
+        let conn = Connection::open(path).expect("create sqlite fixture");
+        conn.execute(
+            "CREATE TABLE login_cache (account_id_lo INTEGER, battle_tag TEXT)",
+            [],
+        )
+        .expect("create login_cache table");
+        conn
+    }
+
+    #[test]
+    fn reads_latest_trimmed_utf8_tag_for_account() {
+        let dir = TempDir::new("found");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![42_i64, "OldTag#0001"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![99_i64, "Other#9999"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![42_i64, "  \u{00c9}toile#1234  "],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            battle_tag_from_cache_db(&db_path, 42).unwrap(),
+            Some("\u{00c9}toile#1234".to_string())
+        );
+    }
+
+    #[test]
+    fn returns_none_when_account_has_no_row() {
+        let dir = TempDir::new("no-row");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![7_i64, "SomeoneElse#0007"],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(battle_tag_from_cache_db(&db_path, 42).unwrap(), None);
+    }
+
+    #[test]
+    fn returns_error_when_table_is_missing() {
+        let dir = TempDir::new("wrong-table");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute("CREATE TABLE unrelated (id INTEGER)", [])
+            .unwrap();
+        drop(conn);
+
+        let err = battle_tag_from_cache_db(&db_path, 42).unwrap_err();
+        assert!(err.contains("login_cache"), "{err}");
+    }
+
+    #[test]
+    fn returns_error_when_database_is_locked() {
+        let dir = TempDir::new("locked");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![42_i64, "Locked#0042"],
+        )
+        .unwrap();
+        // Hold an exclusive transaction so a reader hits SQLITE_BUSY.
+        conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        let db = crate::os::winsqlite::ReadOnlyDb::open_with_busy_timeout(&db_path, 50).unwrap();
+        let err = query_battle_tag(&db, 42).unwrap_err();
+        assert!(
+            err.to_ascii_lowercase().contains("locked")
+                || err.to_ascii_lowercase().contains("busy"),
+            "{err}"
+        );
+
+        conn.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn waits_for_transient_lock_under_default_busy_timeout() {
+        let dir = TempDir::new("busy-wait");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![42_i64, "Waited#0042"],
+        )
+        .unwrap();
+        conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        let reader_path = db_path.clone();
+        let reader = std::thread::spawn(move || battle_tag_from_cache_db(&reader_path, 42));
+
+        std::thread::sleep(Duration::from_millis(120));
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+
+        assert_eq!(
+            reader.join().unwrap().unwrap(),
+            Some("Waited#0042".to_string())
+        );
+    }
+
+    #[test]
+    fn reads_database_at_non_ascii_path() {
+        let dir = TempDir::new("non-ascii");
+        let nested = dir.path().join("caf\u{00e9}-\u{65e5}\u{672c}\u{8a9e}");
+        fs::create_dir_all(&nested).unwrap();
+        let db_path = nested.join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![55_i64, "UnicodePath#0055"],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            battle_tag_from_cache_db(&db_path, 55).unwrap(),
+            Some("UnicodePath#0055".to_string())
+        );
+    }
+
+    #[test]
+    fn returns_none_for_null_and_blank_tags() {
+        let dir = TempDir::new("null-and-blank");
+        let db_path = dir.path().join("CachedData.db");
+        let conn = create_login_cache_db(&db_path);
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, NULL)",
+            rusqlite::params![1_i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![2_i64, ""],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO login_cache (account_id_lo, battle_tag) VALUES (?1, ?2)",
+            rusqlite::params![3_i64, "   \t\n  "],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(battle_tag_from_cache_db(&db_path, 1).unwrap(), None);
+        assert_eq!(battle_tag_from_cache_db(&db_path, 2).unwrap(), None);
+        assert_eq!(battle_tag_from_cache_db(&db_path, 3).unwrap(), None);
+    }
 }
