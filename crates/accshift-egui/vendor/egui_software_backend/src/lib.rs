@@ -389,6 +389,13 @@ fn copy_regions(dst: &mut [[u8; 4]], src: &[[u8; 4]], width: usize, regions: &[R
     }
 }
 
+/// Starts the rasterizer's threads now, so the first frame does not wait for
+/// them. Local change (accshift).
+pub fn start_threads() {
+    #[cfg(feature = "rayon")]
+    rayon::spawn(|| {});
+}
+
 impl EguiSoftwareRender {
     /// Bytes the renderer holds between frames: the primitive cache (its
     /// count, its bytes, how many of its buffers reach 1 MiB), the

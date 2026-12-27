@@ -1,7 +1,7 @@
 use egui::{pos2, vec2, Rect, Vec2};
 
-use super::geometry::{BoxGeometry, RRect};
-use super::gradient::resolve_stops;
+use super::geometry::{round_u8, wrap, BoxGeometry, RRect};
+use super::gradient::{render_gradient, resolve_stops};
 use super::shadow::render_shadow_mask;
 use super::*;
 use crate::theme::Rgba;
@@ -99,4 +99,50 @@ fn gaussian_mask_is_half_on_the_edge() {
     assert!((edge - 128).abs() <= 4, "edge {edge}");
     assert!(a(50, 50) >= 254);
     assert!(a(5, 50) < 3);
+}
+
+#[test]
+fn the_fast_paths_equal_the_library_calls() {
+    for i in -4096..=(260 * 4096) {
+        let v = i as f32 / 4096.0;
+        assert_eq!(round_u8(v), v.round().clamp(0.0, 255.0) as u8, "{v}");
+    }
+    let below_half = 0.5f32.next_down();
+    for v in [below_half, 254.5, 254.5f32.next_down(), f32::NAN, f32::MAX] {
+        assert_eq!(round_u8(v), v.round().clamp(0.0, 255.0) as u8, "{v}");
+    }
+    for len in [1.0f32, 56.0, 84.25] {
+        for i in -2048..2048 {
+            let v = i as f32 / 8.0;
+            assert_eq!(wrap(v, len).to_bits(), v.rem_euclid(len).to_bits(), "{v}");
+        }
+    }
+}
+
+#[test]
+fn a_two_stop_line_equals_the_general_path() {
+    // The last stop given twice draws the same and leaves the short path.
+    let stop = |color, at| ColorStop {
+        color,
+        position: Some(Length::Percent(at)),
+    };
+    let (from, to) = (
+        Rgba::new(233.0, 53.0, 187.0, 1.0),
+        Rgba::new(33.0, 86.0, 161.0, 0.7),
+    );
+    for deg in [0.0, 33.0, 145.0, 270.0] {
+        for (start, end) in [(0.0, 100.0), (20.0, 60.0)] {
+            let render = |stops: Vec<ColorStop>| {
+                let gradient = Gradient::Linear(LinearGradient {
+                    direction: LinearDirection::Angle(deg),
+                    stops,
+                });
+                let (origin, tile) = (vec2(0.25, 1.0), vec2(70.5, 41.0));
+                render_gradient(&gradient, [72, 43], origin, tile, 1.25).pixels
+            };
+            let short = render(vec![stop(from, start), stop(to, end)]);
+            let general = render(vec![stop(from, start), stop(to, end), stop(to, end)]);
+            assert!(short == general, "{deg} {start} {end}");
+        }
+    }
 }
