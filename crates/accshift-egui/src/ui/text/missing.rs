@@ -155,8 +155,24 @@ pub(super) fn draws(entry: &Entry, c: char) -> bool {
             font.charmap()
                 .map(c)
                 .filter(|glyph| *glyph != skrifa::GlyphId::NOTDEF)
-                .is_some_and(|glyph| font.outline_glyphs().get(glyph).is_some())
+                .is_some_and(|glyph| has_outline(&font, glyph))
         })
+}
+
+/// Whether `font` carries outline tables (`glyf`+`loca`, `CFF `, `CFF2`, or
+/// `VARC`) for `glyph`. Checked via table tags rather than `outline_glyphs()`
+/// so Windows does not link skrifa's outline decoders for a presence check.
+fn has_outline(font: &skrifa::FontRef<'_>, glyph: skrifa::GlyphId) -> bool {
+    use skrifa::raw::TableProvider as _;
+    let has_table = |tag: &[u8; 4]| font.table_data(skrifa::Tag::new(tag)).is_some();
+    let outlines = (has_table(b"glyf") && has_table(b"loca"))
+        || has_table(b"CFF ")
+        || has_table(b"CFF2")
+        || has_table(b"VARC");
+    outlines
+        && font
+            .maxp()
+            .is_ok_and(|m| glyph.to_u32() < u32::from(m.num_glyphs()))
 }
 
 /// Asks fontconfig.
@@ -209,3 +225,50 @@ const FAMILIES: &[&str] = &[
     "simsun-extb",
     "arial unicode ms",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::super::faces::{Entry, Source, VT323};
+    use super::*;
+
+    #[test]
+    fn draws_checks_outline_tables_and_glyph_bounds() {
+        let vt323 = Entry {
+            source: Source::Bundled("VT323-Regular.ttf", VT323),
+            index: 0,
+            weight: 400,
+        };
+        assert!(draws(&vt323, 'A'));
+        assert!(!draws(&vt323, '\u{10380}'));
+
+        let font = skrifa::FontRef::new(VT323).unwrap();
+        let max_gid = skrifa::raw::TableProvider::maxp(&font)
+            .unwrap()
+            .num_glyphs();
+        assert!(!has_outline(
+            &font,
+            skrifa::GlyphId::new(u32::from(max_gid))
+        ));
+
+        // Minimal valid SFNT with `maxp` only (no glyf/loca/CFF/CFF2/VARC),
+        // like a bitmap-only colour emoji face.
+        let mut sfnt = Vec::new();
+        sfnt.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        sfnt.extend_from_slice(&1u16.to_be_bytes());
+        sfnt.extend_from_slice(&16u16.to_be_bytes());
+        sfnt.extend_from_slice(&0u16.to_be_bytes());
+        sfnt.extend_from_slice(&0u16.to_be_bytes());
+
+        // Table record: maxp at offset 28, length 6.
+        sfnt.extend_from_slice(b"maxp");
+        sfnt.extend_from_slice(&0u32.to_be_bytes());
+        sfnt.extend_from_slice(&28u32.to_be_bytes());
+        sfnt.extend_from_slice(&6u32.to_be_bytes());
+
+        // maxp v0.5: version 0x00005000, numGlyphs = 10.
+        sfnt.extend_from_slice(&0x0000_5000u32.to_be_bytes());
+        sfnt.extend_from_slice(&10u16.to_be_bytes());
+        let bitmap_only = skrifa::FontRef::new(&sfnt).unwrap();
+        assert!(!has_outline(&bitmap_only, skrifa::GlyphId::new(1)));
+    }
+}
