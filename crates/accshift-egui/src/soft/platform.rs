@@ -34,14 +34,14 @@ pub(super) fn drape(_window: &Window) -> bool {
 
 /// [`crate::window::cloak::lift`].
 #[cfg(windows)]
-pub(super) fn lift(window: &Window) {
-    if let Some(hwnd) = hwnd(window) {
-        crate::window::cloak::lift(hwnd as _);
-    }
+pub(super) fn lift(window: &Window) -> bool {
+    hwnd(window).is_none_or(|hwnd| crate::window::cloak::lift(hwnd as _))
 }
 
 #[cfg(not(windows))]
-pub(super) fn lift(_window: &Window) {}
+pub(super) fn lift(_window: &Window) -> bool {
+    true
+}
 
 /// The winit window's geometry: inner size and outer origin. Wayland has no
 /// origin to give: the size goes alone.

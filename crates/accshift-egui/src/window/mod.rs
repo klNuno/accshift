@@ -185,6 +185,9 @@ pub struct Host {
     saver: Arc<Saver>,
     /// The key of the backdrop last applied.
     backdrop: Option<String>,
+    /// The tint of the acrylic now on the window, none without acrylic.
+    #[cfg(windows)]
+    acrylic: Option<Option<[u8; 4]>>,
     /// The single-instance service, held for the whole run: dropping it is
     /// its release.
     single: Option<SingleInstance>,
@@ -206,6 +209,8 @@ impl Host {
             start_hidden: false,
             saver: Arc::default(),
             backdrop: None,
+            #[cfg(windows)]
+            acrylic: None,
             single: None,
             launch_url: None,
         }
@@ -316,15 +321,14 @@ impl Host {
         #[cfg(windows)]
         if let Some(hwnd) = std::num::NonZeroIsize::new(self.hwnd) {
             let window = Hwnd(hwnd);
-            let acrylic = match backdrop {
+            self.acrylic = match backdrop {
                 WindowBackdrop::Glass {
                     windows_acrylic: true,
                     acrylic_tint,
                     ..
                 } => {
-                    let tint = acrylic_tint.map(|[r, g, b, a]| (r, g, b, a));
-                    let _ = window_vibrancy::apply_acrylic(&window, tint);
-                    true
+                    apply_acrylic(&window, *acrylic_tint);
+                    Some(*acrylic_tint)
                 }
                 _ => {
                     // A fresh window has no vibrancy effect yet; only clear
@@ -334,10 +338,19 @@ impl Host {
                         let _ = window_vibrancy::clear_acrylic(&window);
                         let _ = window_vibrancy::clear_mica(&window);
                     }
-                    false
+                    None
                 }
             };
-            frame::keep_backdrop_active(acrylic);
+            frame::keep_backdrop_active(self.acrylic.is_some());
+        }
+    }
+
+    /// Puts the acrylic back once the window is uncloaked: before Windows 11
+    /// 22H2, DWM forgets the one set on a cloaked window.
+    pub fn restore_backdrop(&self) {
+        #[cfg(windows)]
+        if let (Some(hwnd), Some(tint)) = (std::num::NonZeroIsize::new(self.hwnd), self.acrylic) {
+            apply_acrylic(&Hwnd(hwnd), tint);
         }
     }
 
@@ -490,6 +503,11 @@ impl Host {
         });
         Some(rx)
     }
+}
+
+#[cfg(windows)]
+fn apply_acrylic(window: &Hwnd, tint: Option<[u8; 4]>) {
+    let _ = window_vibrancy::apply_acrylic(window, tint.map(|[r, g, b, a]| (r, g, b, a)));
 }
 
 /// The main window for window-vibrancy, which takes a window handle.

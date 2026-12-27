@@ -445,10 +445,19 @@ impl Runner {
             }
         }
         if live.draped && live.window.is_visible() != Some(false) {
-            // Even after a failed present: an empty window beats none.
-            live.draped = false;
-            lift(&live.window);
-            bench::mark("uncloaked");
+            if hidden {
+                // This frame's own command showed it (a second launch):
+                // nothing is drawn yet.
+                live.full_present = true;
+                retry = Some(Instant::now());
+            } else {
+                // Even after a failed present: an empty window beats none.
+                live.draped = !lift(&live.window);
+                if let Some(host) = &live.shell.window {
+                    host.restore_backdrop();
+                }
+                bench::mark("uncloaked");
+            }
         }
         if live.shown && !self.pacing_ready {
             self.pacing_ready = true;

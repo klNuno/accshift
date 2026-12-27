@@ -47,14 +47,14 @@ pub fn drape(hwnd: HWND) -> bool {
 
 /// Uncloaks a window with what was just drawn into it. DWM picks a blit up
 /// on its next composition: without the wait, at most one refresh, the
-/// window can still appear empty.
-pub fn lift(hwnd: HWND) {
+/// window can still appear empty. False when DWM refused, to try again.
+pub fn lift(hwnd: HWND) -> bool {
     // SAFETY: neither call takes a pointer.
     unsafe {
         GdiFlush();
         DwmFlush();
     }
-    set(hwnd, false);
+    set(hwnd, false)
 }
 
 #[cfg(test)]
@@ -86,7 +86,7 @@ mod tests {
         assert!(!hwnd.is_null());
         assert!(drape(hwnd));
         assert!(is_cloaked(hwnd));
-        lift(hwnd);
+        assert!(lift(hwnd));
         assert!(!is_cloaked(hwnd));
 
         // Cloaked by the bench or the probe before the runner looks.
