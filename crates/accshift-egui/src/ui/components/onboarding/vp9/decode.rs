@@ -10,7 +10,7 @@ impl Vp9Decoder {
     // Tile, partition, block and mode decoding (spec sections 6.4 and 6.5)
     // -----------------------------------------------------------------------
 
-    fn decode_tile(
+    pub(super) fn decode_tile(
         &mut self,
         hdr: &FrameHeader,
         bd: &mut BoolDecoder<'_>,
@@ -897,8 +897,8 @@ impl Vp9Decoder {
             } else {
                 let (cat, num_extra, mut coef) = EXTRA_BITS[token];
                 let probs = CAT_PROBS[usize::from(cat)];
-                for e in 0..usize::from(num_extra) {
-                    let bit = i32::from(bd.read_bool(probs[e]));
+                for (e, &p) in probs.iter().enumerate().take(usize::from(num_extra)) {
+                    let bit = i32::from(bd.read_bool(p));
                     coef += bit << (usize::from(num_extra) - 1 - e);
                 }
                 let sign = bd.read_bool(128);

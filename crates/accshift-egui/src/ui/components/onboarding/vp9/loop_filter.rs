@@ -7,19 +7,19 @@ impl Vp9Decoder {
     // Loop filter (spec section 8.8)
     // -----------------------------------------------------------------------
 
-    fn loop_filter(&mut self, hdr: &FrameHeader) {
+    pub(super) fn loop_filter(&mut self, hdr: &FrameHeader) {
         let mut lvl_lookup = [[hdr.lf_level; 2]; 4];
         if hdr.lf_delta_enabled {
             let n_shift = i32::from(hdr.lf_level >> 5);
             let base = i32::from(hdr.lf_level);
             lvl_lookup[0][0] =
                 (base + (i32::from(self.lf_ref_deltas[0]) << n_shift)).clamp(0, 63) as u8;
-            for r in 1..4 {
-                for m in 0..2 {
+            for (r, row) in lvl_lookup.iter_mut().enumerate().skip(1) {
+                for (m, cell) in row.iter_mut().enumerate() {
                     let v = base
                         + (i32::from(self.lf_ref_deltas[r]) << n_shift)
                         + (i32::from(self.lf_mode_deltas[m]) << n_shift);
-                    lvl_lookup[r][m] = v.clamp(0, 63) as u8;
+                    *cell = v.clamp(0, 63) as u8;
                 }
             }
         }

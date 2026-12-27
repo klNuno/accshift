@@ -9,7 +9,7 @@ impl Vp9Decoder {
     // -----------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    fn predict_intra(
+    pub(super) fn predict_intra(
         &mut self,
         plane: usize,
         x: usize,
@@ -66,15 +66,15 @@ impl Vp9Decoder {
         let mut pred = [[0u8; 32]; 32];
         match mode {
             V_PRED => {
-                for i in 0..size {
-                    for j in 0..size {
-                        pred[i][j] = above[j] as u8;
+                for row in pred.iter_mut().take(size) {
+                    for (dst, &src) in row.iter_mut().zip(above.iter()).take(size) {
+                        *dst = src as u8;
                     }
                 }
             }
             H_PRED => {
-                for i in 0..size {
-                    pred[i][..size].fill(left[i] as u8);
+                for (row, &src) in pred.iter_mut().zip(left.iter()).take(size) {
+                    row[..size].fill(src as u8);
                 }
             }
             DC_PRED => {
@@ -96,17 +96,17 @@ impl Vp9Decoder {
                 }
             }
             TM_PRED => {
-                for i in 0..size {
-                    for j in 0..size {
-                        pred[i][j] = clip_u8(above[j] + left[i] - top_left);
+                for (row, &l) in pred.iter_mut().zip(left.iter()).take(size) {
+                    for (dst, &a) in row.iter_mut().zip(above.iter()).take(size) {
+                        *dst = clip_u8(a + l - top_left);
                     }
                 }
             }
             D45_PRED => {
-                for i in 0..size {
-                    for j in 0..size {
+                for (i, row) in pred.iter_mut().enumerate().take(size) {
+                    for (j, dst) in row.iter_mut().enumerate().take(size) {
                         let k = i + j;
-                        pred[i][j] = if k + 2 < size * 2 {
+                        *dst = if k + 2 < size * 2 {
                             round2(above[k] + 2 * above[k + 1] + above[k + 2], 2) as u8
                         } else {
                             above[size * 2 - 1] as u8
@@ -115,11 +115,11 @@ impl Vp9Decoder {
                 }
             }
             D63_PRED => {
-                for i in 0..size {
+                for (i, row) in pred.iter_mut().enumerate().take(size) {
                     let h = i >> 1;
-                    for j in 0..size {
+                    for (j, dst) in row.iter_mut().enumerate().take(size) {
                         let k = h + j;
-                        pred[i][j] = if (i & 1) != 0 {
+                        *dst = if (i & 1) != 0 {
                             round2(above[k] + 2 * above[k + 1] + above[k + 2], 2) as u8
                         } else {
                             round2(above[k] + above[k + 1], 1) as u8
@@ -201,9 +201,9 @@ impl Vp9Decoder {
             }
         }
 
-        for i in 0..size {
+        for (i, row) in pred.iter().enumerate().take(size) {
             let dst = (y + i) * stride + x;
-            buf[dst..dst + size].copy_from_slice(&pred[i][..size]);
+            buf[dst..dst + size].copy_from_slice(&row[..size]);
         }
     }
 
@@ -212,7 +212,7 @@ impl Vp9Decoder {
     // -----------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    fn predict_inter(
+    pub(super) fn predict_inter(
         &mut self,
         plane: usize,
         ref_slot: usize,

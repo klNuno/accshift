@@ -8,7 +8,7 @@ impl Vp9Decoder {
     // Dequantization, 2D inverse transform and reconstruction (sections 8.6-8.7)
     // -----------------------------------------------------------------------
 
-    fn reconstruct(
+    pub(super) fn reconstruct(
         &mut self,
         hdr: &FrameHeader,
         plane: usize,
@@ -54,17 +54,17 @@ impl Vp9Decoder {
         let shift = (n + 2).min(6);
         let (buf, stride) = self.pool[self.curr_slot].plane_mut(plane);
         for c in 0..size {
-            for r in 0..size {
-                t[r] = self.dequant[r * size + c];
+            for (r, slot) in t.iter_mut().enumerate().take(size) {
+                *slot = self.dequant[r * size + c];
             }
             if col_is_adst {
                 iadst_1d(&mut t, n);
             } else {
                 idct_1d(&mut t, n);
             }
-            for r in 0..size {
+            for (r, &val) in t.iter().enumerate().take(size) {
                 let dst = (y + r) * stride + x + c;
-                buf[dst] = clip_u8(i32::from(buf[dst]) + round2(t[r], shift));
+                buf[dst] = clip_u8(i32::from(buf[dst]) + round2(val, shift));
             }
         }
     }
