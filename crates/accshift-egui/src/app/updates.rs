@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use accshift_app::accounts::{Toast, ToastKind};
 use accshift_app::lifecycle::boot::{track_update, truncate_log};
@@ -26,7 +26,10 @@ use accshift_app::lifecycle::updater::{
     InstallerHost, SystemInstaller, Update, Updater, UpdaterConfig,
 };
 use accshift_app::lifecycle::{process, UPDATE_CHECK_DELAY};
+use accshift_app::real::{RealBackend, CLOSE_LOCK_TIMEOUT};
 use accshift_app::text::Text;
+use accshift_core::lock::{with_exclusive, LockError};
+use accshift_core::AppContext;
 use egui::Context;
 
 use super::settings_panel::UpdateStatus;
@@ -223,10 +226,28 @@ struct Apply {
     main_tasks: Sender<MainTask>,
     wake: Context,
     marker: Option<PathBuf>,
+    /// `None` in mock and scene runs.
+    backend: Option<Arc<RealBackend>>,
+}
+
+/// Waits for a running account operation, this process's or the CLI's: the
+/// Windows installer ends every `accshift-gui.exe`, which is also what runs
+/// a CLI command.
+pub(super) fn wait_for_operation(ctx: &dyn AppContext, timeout: Duration) -> Result<(), String> {
+    match with_exclusive(ctx, timeout, || ()) {
+        Err(error @ (LockError::Busy | LockError::Contended)) => Err(error.to_string()),
+        // A lock file that cannot be opened must not block every update.
+        Ok(()) | Err(LockError::Io(_)) => Ok(()),
+    }
 }
 
 impl Apply {
-    fn new(ctx: &Context, main_tasks: Sender<MainTask>, marker: Option<PathBuf>) -> Self {
+    fn new(
+        ctx: &Context,
+        main_tasks: Sender<MainTask>,
+        marker: Option<PathBuf>,
+        backend: Option<Arc<RealBackend>>,
+    ) -> Self {
         let hide = ctx.clone();
         Self {
             installer: SystemInstaller {
@@ -237,6 +258,7 @@ impl Apply {
             main_tasks,
             wake: ctx.clone(),
             marker,
+            backend,
         }
     }
 }
@@ -266,10 +288,12 @@ impl InstallerHost for Apply {
 }
 
 impl ApplyHost for Apply {
-    /// Already done on the UI thread, which owns the stores, before the
-    /// install was handed over ([`AppModel::run_update_command`]).
+    /// The stores are already flushed, by the UI thread that owns them,
+    /// before the install was handed over ([`AppModel::run_update_command`]).
     fn before_relaunch(&self) -> Result<(), String> {
-        Ok(())
+        self.backend.as_ref().map_or(Ok(()), |real| {
+            wait_for_operation(&**real.context(), CLOSE_LOCK_TIMEOUT)
+        })
     }
 
     /// `relaunch()`: start the startup binary again, then exit. Returns
@@ -462,6 +486,7 @@ impl AppModel {
             ctx,
             self.updates.main_tasks.0.clone(),
             self.updates.marker.clone(),
+            self.real_backend.clone(),
         );
         std::thread::spawn(move || {
             let result = update_flow::run_command(&updater, command, &host);
@@ -510,7 +535,7 @@ impl Updates {
     }
 
     /// How long until the next background check, if one is scheduled.
-    pub(super) fn due_in_for_test(&self) -> Option<std::time::Duration> {
+    pub(super) fn due_in_for_test(&self) -> Option<Duration> {
         self.due
             .map(|due| due.saturating_duration_since(Instant::now()))
     }
@@ -553,7 +578,7 @@ mod tests {
     fn updates_post_main_thread_tasks_instead_of_running_them() {
         let ctx = Context::default();
         let (tx, rx) = mpsc::channel();
-        let host = Apply::new(&ctx, tx, None);
+        let host = Apply::new(&ctx, tx, None, None);
         let ran = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ran);
         host.run_on_main_thread(Box::new(move || flag.store(true, Ordering::SeqCst)))

@@ -4,11 +4,12 @@
 //! at once and nothing is fetched.
 
 use super::super::settings_panel::{update_row, SettingsAction, UpdateStatus};
-use super::super::updates::Updates;
+use super::super::updates::{wait_for_operation, Updates};
 use super::*;
 use accshift_app::i18n::{translate, Locale};
 use accshift_app::lifecycle::update_flow::CommandResult;
 use serde_json::json;
+use std::time::Duration;
 
 fn about_app(ctx: &Context) -> AppModel {
     let mut fixture: Value =
@@ -156,4 +157,29 @@ fn a_failed_check_runs_again_after_its_delay() {
     app.updates = Updates::scene("idle").unwrap();
     check(&mut app, &ctx);
     assert_eq!(app.updates.due_in_for_test(), None);
+}
+
+/// The Windows installer ends every process of the app, a CLI command
+/// included: an install waits for a running switch, and gives up rather
+/// than cut it.
+#[test]
+fn an_install_waits_for_a_running_switch() {
+    let root = std::env::temp_dir().join(format!("accshift-egui-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let scratch = Arc::new(Scratch { root });
+    let (held, wait) = std::sync::mpsc::channel();
+    let (done, end) = std::sync::mpsc::channel::<()>();
+    let dir = scratch.clone();
+    let switch = std::thread::spawn(move || {
+        let _guard =
+            accshift_core::lock::acquire_exclusive(&*dir, Duration::from_millis(500)).unwrap();
+        held.send(()).unwrap();
+        let _ = end.recv();
+    });
+    wait.recv().unwrap();
+    assert!(wait_for_operation(&*scratch, Duration::from_millis(50)).is_err());
+
+    drop(done);
+    assert!(wait_for_operation(&*scratch, Duration::from_secs(5)).is_ok());
+    switch.join().unwrap();
 }

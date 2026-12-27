@@ -114,6 +114,7 @@ jobs:
           path: |
             target/release/accshift-egui.exe
             target/release/accshift.exe
+            target/release/accshift-full.exe
 
       - name: Sign the binaries
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
@@ -134,7 +135,7 @@ jobs:
         if: vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         run: |
-          foreach ($name in "accshift-egui.exe", "accshift.exe") {
+          foreach ($name in "accshift-egui.exe", "accshift.exe", "accshift-full.exe") {
             $signed = "signed/binaries/$name"
             if ((Get-AuthenticodeSignature $signed).Status -ne "Valid") {
               throw "$signed has no valid signature"
