@@ -5,7 +5,7 @@
 //
 //   node crates/accshift-egui/bundle/bundle.mjs [--build] [--bundles <list>] [--no-updater]
 //
-// --build first builds the GUI and the CLI in release, with --locked.
+// --build first builds the GUI and the CLI launcher in release, with --locked.
 // Without it both must already be built for the host. --bundles defaults to
 // the installers of the host OS: nsis on Windows, appimage,deb,rpm on Linux,
 // app,dmg on macOS. --no-updater skips the updater artifacts, which need
@@ -13,8 +13,8 @@
 //
 // The bundler packs `<target>/<triple>/release/accshift-gui[.exe]` when given
 // a target triple: the egui binary is copied there under the name the
-// installers and the updater know. The CLI goes next to it (`externalBin`)
-// from `binaries/accshift-<triple>[.exe]`.
+// installers and the updater know. The CLI launcher goes next to it
+// (`externalBin`) from `binaries/accshift-<triple>[.exe]`.
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -84,7 +84,7 @@ function targetDirectory() {
 if (flag("--build")) {
   execFileSync(
     "cargo",
-    ["build", "--release", "--locked", "-p", "accshift-egui", "-p", "accshift-cli"],
+    ["build", "--release", "--locked", "-p", "accshift-egui", "-p", "accshift-launcher"],
     { cwd: root, stdio: "inherit" },
   );
 }

@@ -139,11 +139,12 @@ references.
 
 ```text
 crates/
-  accshift-core/    # platform logic, config, storage, per-OS primitives
-  accshift-cli/     # the accshift command (list, switch, platforms)
-  accshift-app/     # UI-free app logic: backend, stores, i18n, updater
-  accshift-theme/   # theme engine: tokens, CSS variables
-  accshift-egui/    # the GUI (accshift-gui) and its installer config
+  accshift-core/     # platform logic, config, storage, per-OS primitives
+  accshift-cli/      # the accshift CLI library and standalone binary (accshift-full)
+  accshift-launcher/ # thin installed `accshift` launcher that runs the CLI in accshift-gui
+  accshift-app/      # UI-free app logic: backend, stores, i18n, updater
+  accshift-theme/    # theme engine: tokens, CSS variables
+  accshift-egui/     # the GUI (accshift-gui) and its installer config
 integrations/
   streamdeck/       # the Stream Deck plugin
 server/             # the telemetry worker
