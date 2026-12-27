@@ -290,8 +290,8 @@ pub(super) const MAX_SEGS: usize = 64;
 /// Cached `(cos, sin)` pairs for all four corners at a given `segs` (1..=64).
 /// Avoids recomputing trig on every box contour while keeping bit-exact angles.
 fn unit_arcs(segs: usize) -> &'static [(f32, f32)] {
-    static CACHE: [std::sync::OnceLock<Box<[(f32, f32)]>>; MAX_SEGS + 1] =
-        [const { std::sync::OnceLock::new() }; MAX_SEGS + 1];
+    type ArcSlot = std::sync::OnceLock<Box<[(f32, f32)]>>;
+    static CACHE: [ArcSlot; MAX_SEGS + 1] = [const { std::sync::OnceLock::new() }; MAX_SEGS + 1];
     let s = segs.clamp(1, MAX_SEGS);
     CACHE[s].get_or_init(|| {
         let mut out = Vec::with_capacity(4 * (s + 1));
