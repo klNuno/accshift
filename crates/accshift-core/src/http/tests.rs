@@ -414,30 +414,38 @@ fn redirect_policy_none_and_too_many_redirects() {
 
 #[test]
 fn total_timeout_and_idle_timeout_semantics() {
-    let (addr, server) = spawn_server(3, move |req, stream| {
-        if req.target == "/slow-stream" {
-            let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
-            stream.write_all(hdr.as_bytes()).unwrap();
-            let _ = stream.flush();
-            // 4 bytes spaced 120ms apart = ~480ms total; succeeds under 350ms
-            // idle timeout, fails under 250ms total timeout.
-            for b in b"abcd" {
-                thread::sleep(Duration::from_millis(120));
-                if stream.write_all(&[*b]).is_err() {
-                    break;
-                }
-                let _ = stream.flush();
+    let (stall_release_tx, stall_release_rx) = std::sync::mpsc::channel::<()>();
+    let stall_release_rx = Arc::new(Mutex::new(stall_release_rx));
+    let (addr, server) = spawn_server(2, move |req, stream| {
+        assert_eq!(req.target, "/slow-stream");
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+        stream.write_all(hdr.as_bytes()).unwrap();
+        let _ = stream.flush();
+        // 5 bytes spaced 180ms apart = ~900ms total; succeeds under 600ms
+        // idle timeout, fails under 350ms total timeout.
+        for b in b"abcde" {
+            thread::sleep(Duration::from_millis(180));
+            if stream.write_all(&[*b]).is_err() {
+                break;
             }
-        } else {
-            // Stall before sending headers.
-            thread::sleep(Duration::from_millis(700));
+            let _ = stream.flush();
         }
+    });
+
+    // Separate listener for /stall so a slow cleanup from request 2 cannot
+    // delay request 3, and the socket stays open until after the client times
+    // out (preventing a peer-close FIN from racing the client timer).
+    let (stall_addr, stall_server) = spawn_server(1, move |_req, _stream| {
+        let _ = stall_release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10));
     });
 
     // 1) Idle timeout allows a slow stream that keeps making progress.
     let idle_client = client_builder()
         .no_proxy()
-        .idle_timeout(Duration::from_millis(350))
+        .idle_timeout(Duration::from_millis(600))
         .build()
         .unwrap();
     let mut resp = idle_client
@@ -446,12 +454,12 @@ fn total_timeout_and_idle_timeout_semantics() {
         .unwrap();
     let mut got = Vec::new();
     resp.read_to_end(&mut got).unwrap();
-    assert_eq!(got, b"abcd");
+    assert_eq!(got, b"abcde");
 
     // 2) Total timeout cuts the same slow stream when total > budget.
     let total_client = client_builder()
         .no_proxy()
-        .timeout(Duration::from_millis(250))
+        .timeout(Duration::from_millis(350))
         .build()
         .unwrap();
     let total_err = total_client
@@ -466,15 +474,17 @@ fn total_timeout_and_idle_timeout_semantics() {
 
     // 3) Idle timeout cuts a stalled response before headers arrive.
     let stall_err = idle_client
-        .get(format!("http://{addr}/stall"))
+        .get(format!("http://{stall_addr}/stall"))
         .send()
         .unwrap_err();
+    drop(stall_release_tx);
     assert!(
         stall_err.is_timeout(),
         "expected timeout error, got {stall_err:?}"
     );
 
     server.join().unwrap();
+    stall_server.join().unwrap();
 }
 
 #[test]
