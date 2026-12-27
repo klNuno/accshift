@@ -245,7 +245,7 @@ pub(super) fn draw_cards(
         // The viewport in layout coordinates.
         view_rect: Rect::from_min_size(pos2(0.0, f.scroll - PAD_TOP), f.viewport.size()),
         avatar_px: (f.v.grid_card_avatar_size() * f.ppp).round() as u32,
-        metrics: account_card::CardMetrics::new(ctx, f.v),
+        metrics: None,
         card_colors: HashMap::new(),
         layer,
         kb_focus: ws.kb_focus.clone(),
@@ -303,7 +303,8 @@ struct CardPass<'p> {
     sections: &'p [(Option<String>, Rect)],
     view_rect: Rect,
     avatar_px: u32,
-    metrics: account_card::CardMetrics,
+    /// Built with the first account card of the frame.
+    metrics: Option<account_card::CardMetrics>,
     /// The colours [`Self::color`] parsed.
     card_colors: HashMap<String, Option<Rgba>>,
     layer: LayerId,
@@ -621,6 +622,9 @@ impl CardPass<'_> {
     ) -> Vec<ListEvent> {
         let f = self.f;
         let color = self.color(&a.card_color);
+        let metrics = *self
+            .metrics
+            .get_or_insert_with(|| account_card::CardMetrics::new(&f.ctx, f.v));
         let account_id = a.account.id.as_str();
         let cs2 = self.input.cs2.card(account_id);
         let flow = &self.input.add_flow;
@@ -671,7 +675,7 @@ impl CardPass<'_> {
                 grid_dragging: f.drag.dragging,
                 ghost: false,
             },
-            &self.metrics,
+            &metrics,
         );
         self.stacks.push(Stack {
             range: start..shape_count(&f.ctx, self.layer),
