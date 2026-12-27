@@ -234,46 +234,75 @@ impl RRect {
         cx.clamp(0.0, 1.0) * cy.clamp(0.0, 1.0)
     }
 
+    /// Iterates the outline clockwise from the top-left corner (`segs + 1`
+    /// points per corner) without allocating, using cached unit corner arcs.
+    pub(super) fn contour_points(&self, segs: usize, mut f: impl FnMut(usize, Vec2)) {
+        let corners = [
+            (self.x0 + self.r[0].x, self.y0 + self.r[0].y, self.r[0]),
+            (self.x1 - self.r[1].x, self.y0 + self.r[1].y, self.r[1]),
+            (self.x1 - self.r[2].x, self.y1 - self.r[2].y, self.r[2]),
+            (self.x0 + self.r[3].x, self.y1 - self.r[3].y, self.r[3]),
+        ];
+        let arcs = unit_arcs(segs);
+        let stride = segs + 1;
+        for (c, (cx, cy, r)) in corners.into_iter().enumerate() {
+            let base = c * stride;
+            for (j, &(cos, sin)) in arcs[base..base + stride].iter().enumerate() {
+                f(base + j, vec2(cx + r.x * cos, cy + r.y * sin));
+            }
+        }
+    }
+
     /// The outline, clockwise from the top-left corner: `segs + 1` points per
     /// corner, so contours of offset rrects line up point for point.
     pub(super) fn contour(&self, segs: usize) -> Vec<Vec2> {
-        let centers = [
-            (self.x0 + self.r[0].x, self.y0 + self.r[0].y, self.r[0], 2.0),
-            (self.x1 - self.r[1].x, self.y0 + self.r[1].y, self.r[1], 3.0),
-            (self.x1 - self.r[2].x, self.y1 - self.r[2].y, self.r[2], 0.0),
-            (self.x0 + self.r[3].x, self.y1 - self.r[3].y, self.r[3], 1.0),
-        ];
         let mut pts = Vec::with_capacity(4 * (segs + 1));
-        for (cx, cy, r, quarter) in centers {
-            for i in 0..=segs {
-                let a = (quarter + i as f32 / segs as f32) * FRAC_PI_2;
-                pts.push(vec2(cx + r.x * a.cos(), cy + r.y * a.sin()));
-            }
-        }
+        self.contour_points(segs, |_, p| pts.push(p));
         pts
     }
 
-    /// Per-point values along [`Self::contour`]: corners blend the two sides
-    /// they join (left to top, top to right, and so on).
-    pub(super) fn side_values<T: Copy>(
+    /// Fills `out` with per-point values along [`Self::contour`]: corners blend
+    /// the two sides they join (left to top, top to right, and so on).
+    pub(super) fn write_side_values<T: Copy>(
         segs: usize,
         sides: Sides<T>,
         lerp: impl Fn(T, T, f32) -> T,
-    ) -> Vec<T> {
+        out: &mut [T],
+    ) {
         let pairs = [
             (sides.left, sides.top),
             (sides.top, sides.right),
             (sides.right, sides.bottom),
             (sides.bottom, sides.left),
         ];
-        let mut out = Vec::with_capacity(4 * (segs + 1));
+        let mut idx = 0;
         for (a, b) in pairs {
             for i in 0..=segs {
-                out.push(lerp(a, b, i as f32 / segs as f32));
+                out[idx] = lerp(a, b, i as f32 / segs as f32);
+                idx += 1;
             }
         }
-        out
     }
+}
+
+pub(super) const MAX_SEGS: usize = 64;
+
+/// Cached `(cos, sin)` pairs for all four corners at a given `segs` (1..=64).
+/// Avoids recomputing trig on every box contour while keeping bit-exact angles.
+fn unit_arcs(segs: usize) -> &'static [(f32, f32)] {
+    static CACHE: [std::sync::OnceLock<Box<[(f32, f32)]>>; MAX_SEGS + 1] =
+        [const { std::sync::OnceLock::new() }; MAX_SEGS + 1];
+    let s = segs.clamp(1, MAX_SEGS);
+    CACHE[s].get_or_init(|| {
+        let mut out = Vec::with_capacity(4 * (s + 1));
+        for quarter in [2.0f32, 3.0, 0.0, 1.0] {
+            for i in 0..=s {
+                let a = (quarter + i as f32 / s as f32) * FRAC_PI_2;
+                out.push((a.cos(), a.sin()));
+            }
+        }
+        out.into_boxed_slice()
+    })
 }
 
 /// Arc segments per corner for a chord error under 0.08 device px.
@@ -282,7 +311,7 @@ pub(super) fn segments_for(max_r: f32) -> usize {
         return 1;
     }
     let step = 2.0 * (1.0 - 0.08 / max_r).clamp(-1.0, 1.0).acos();
-    ((FRAC_PI_2 / step).ceil() as usize).clamp(1, 64)
+    ((FRAC_PI_2 / step).ceil() as usize).clamp(1, MAX_SEGS)
 }
 
 /// Device-pixel geometry of one box.
