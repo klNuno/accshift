@@ -2,8 +2,6 @@ use crate::config::{self, AppConfig, BattleNetAccountConfig};
 use crate::error::PlatformError;
 use crate::platforms::{log_platform_error, log_platform_info, PlatformService, SetupStatus};
 use crate::{AppContext, AppCtx};
-#[cfg(windows)]
-use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
