@@ -479,6 +479,7 @@ fn a_shipped_launcher_without_texts_of_its_own_is_named_too() {
     for (id, name) in [
         ("ea", "EA app"),
         ("rockstar", "Rockstar Games Launcher"),
+        ("chatgpt", "ChatGPT"),
         ("claude", "Claude"),
         ("antigravity", "Antigravity"),
         ("genshin", "Genshin Impact"),

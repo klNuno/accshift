@@ -105,6 +105,10 @@ pub(super) fn non_store_manifest_targets(
             ManifestTarget::Dir(platform_snapshots_dir(app_handle, "rockstar")?, 1),
         ),
         (
+            TARGET_CHATGPT_SNAPSHOTS.to_string(),
+            ManifestTarget::Dir(platform_snapshots_dir(app_handle, "chatgpt")?, 1),
+        ),
+        (
             TARGET_CLAUDE_SNAPSHOTS.to_string(),
             ManifestTarget::Dir(platform_snapshots_dir(app_handle, "claude")?, 1),
         ),

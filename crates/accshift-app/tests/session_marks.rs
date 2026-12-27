@@ -265,6 +265,7 @@ fn platforms_without_session_sources_ask_nothing() {
         "roblox",
         "ea",
         "rockstar",
+        "chatgpt",
         "claude",
         "antigravity",
         "genshin",

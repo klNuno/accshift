@@ -42,8 +42,9 @@ Out of scope:
 
 - Vulnerabilities in the game launchers or their services (Steam, Riot Games,
   Battle.net, Epic Games, Ubisoft Connect, Roblox, GOG Galaxy, Jagex Launcher,
-  Discord, EA app, Rockstar Games Launcher, Claude, Antigravity, Genshin Impact,
-  Honkai: Star Rail, Zenless Zone Zero, Petit Planet). Report those to the vendor.
+  Discord, EA app, Rockstar Games Launcher, ChatGPT, Claude, Antigravity, Genshin
+  Impact, Honkai: Star Rail, Zenless Zone Zero, Petit Planet). Report those to the
+  vendor.
 - Social engineering, phishing, or physical access attacks.
 - Anything that requires an already compromised machine, an attacker with an
   interactive session as the same user, or malware already running with the
@@ -58,8 +59,8 @@ accshift never asks for or stores passwords. It snapshots the session state the
 launcher already keeps on disk, so switching accounts restores a local session
 rather than reauthenticating. Sensitive material (Steam Web API key, Roblox
 login cookie, session snapshots for Riot Games, Ubisoft Connect, Epic Games, GOG
-Galaxy, Jagex Launcher, Discord, the EA app, Rockstar Games Launcher, Claude,
-Antigravity, Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and Petit Planet,
+Galaxy, Jagex Launcher, Discord, the EA app, Rockstar Games Launcher, ChatGPT,
+Claude, Antigravity, Genshin Impact, Honkai: Star Rail, Zenless Zone Zero and Petit Planet,
 and the optional CS2 bridge token) is encrypted at rest with OS-backed protection:
 DPAPI on Windows, Secret Service via the `keyring` crate on Linux, Keychain on
 macOS.

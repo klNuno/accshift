@@ -366,7 +366,7 @@ pub fn extract_row(platform_id: &str, account: &Value) -> Option<AccountRow> {
                 storage_id: email,
             })
         }
-        // Epic, GOG, Jagex, Discord, Ubisoft, EA, Rockstar, Claude, Antigravity,
+        // Epic, GOG, Jagex, Discord, Ubisoft, EA, Rockstar, ChatGPT, Claude, Antigravity,
         // the HoYoverse games and user platforms: the descriptor engine's
         // `DescriptorAccount`.
         _ => {
@@ -439,7 +439,8 @@ fn primary_header_for(platform_id: &str) -> &'static str {
         "steam" => "NAME",
         "roblox" => "DISPLAY NAME",
         "riot" | "ubisoft" | "epic" | "gog" | "jagex" | "discord" | "ea" | "rockstar"
-        | "claude" | "antigravity" | "genshin" | "starrail" | "zenless" | "petitplanet" => "LABEL",
+        | "chatgpt" | "claude" | "antigravity" | "genshin" | "starrail" | "zenless"
+        | "petitplanet" => "LABEL",
         "battle-net" => "BATTLETAG",
         _ => "LABEL",
     }

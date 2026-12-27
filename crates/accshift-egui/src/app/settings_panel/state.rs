@@ -173,6 +173,7 @@ fn settings_tab_key(id: &str) -> Option<&'static str> {
         "discord" => "settings.discord",
         "ea" => "settings.ea",
         "rockstar" => "settings.rockstar",
+        "chatgpt" => "settings.chatgpt",
         "claude" => "settings.claude",
         "antigravity" => "settings.antigravity",
         "genshin" => "settings.genshin",
