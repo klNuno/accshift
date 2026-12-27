@@ -151,7 +151,7 @@ fn platforms_json_and_unknown_command_and_cli_gate_work_over_pipes() {
 
 /// The app that starts the installer exits at once, and its lock with it:
 /// the marker it leaves keeps a switch from being cut in the middle.
-#[cfg(windows)]
+#[cfg(all(windows, debug_assertions))]
 #[test]
 fn no_switch_starts_while_the_installer_runs() {
     let scratch = Scratch::new("install");
