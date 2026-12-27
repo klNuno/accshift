@@ -638,9 +638,9 @@ mod tests {
 
     #[test]
     fn cmyk_jpeg_decodes_cleanly() {
-        // Mid-grey Adobe CMYK (128, 128, 128, 128): WIC uses its built-in
-        // CMYK-to-sRGB transform whereas `zune-jpeg` uses naive `C * K / 255`,
-        // so both decode cleanly to a uniform dark neutral grey with alpha 255.
+        // Equal-ink Adobe CMYK (128, 128, 128, 128): WIC uses its built-in
+        // CMYK-to-sRGB transform (warm dark grey, around [88, 77, 70]) whereas
+        // `zune-jpeg` uses naive `C * K / 255` ([64, 64, 64]).
         let grey = make_cmyk_jpeg(false);
         let expected_grey = image::load_from_memory_with_format(&grey, image::ImageFormat::Jpeg)
             .unwrap()
@@ -650,12 +650,10 @@ mod tests {
             (got_grey.width, got_grey.height),
             expected_grey.dimensions()
         );
+        let first = &got_grey.rgba[..4];
+        assert_eq!(first[3], 255);
         for px in got_grey.rgba.as_chunks::<4>().0 {
-            assert_eq!(px[3], 255);
-            assert!(
-                px[0].abs_diff(px[1]) <= 4 && px[1].abs_diff(px[2]) <= 4,
-                "expected neutral grey, got {px:?}"
-            );
+            assert_eq!(px, first);
         }
         let max_diff = max_channel_diff(&got_grey.rgba, expected_grey.as_raw());
         assert!(max_diff <= 32, "CMYK grey max diff {max_diff} > 32");
