@@ -20,26 +20,31 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryAuthSchemes, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetCredentials, WinHttpSetOption,
-    WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_CONNECTION_ERROR,
-    ERROR_WINHTTP_INVALID_SERVER_RESPONSE, ERROR_WINHTTP_NAME_NOT_RESOLVED,
-    ERROR_WINHTTP_SECURE_CERT_CN_INVALID, ERROR_WINHTTP_SECURE_CERT_DATE_INVALID,
-    ERROR_WINHTTP_SECURE_CERT_REVOKED, ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE,
-    ERROR_WINHTTP_SECURE_CHANNEL_ERROR, ERROR_WINHTTP_SECURE_FAILURE,
-    ERROR_WINHTTP_SECURE_INVALID_CA, ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT,
-    SECURITY_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID,
-    SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
-    WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY,
-    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
+    WinHttpQueryAuthSchemes, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetCredentials,
+    WinHttpSetOption, WinHttpSetTimeouts, ERROR_WINHTTP_CANNOT_CONNECT,
+    ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_INVALID_SERVER_RESPONSE,
+    ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_CERT_CN_INVALID,
+    ERROR_WINHTTP_SECURE_CERT_DATE_INVALID, ERROR_WINHTTP_SECURE_CERT_REVOKED,
+    ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE, ERROR_WINHTTP_SECURE_CHANNEL_ERROR,
+    ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_SECURE_INVALID_CA,
+    ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT, SECURITY_FLAG_IGNORE_CERT_CN_INVALID,
+    SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
+    SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
+    WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
+    WINHTTP_ENABLE_SSL_REVOCATION, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
     WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
-    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
-    WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_ENABLE_FEATURE,
+    WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+    WINHTTP_OPTION_REQUIRE_STREAM_END, WINHTTP_OPTION_SECURE_PROTOCOLS,
+    WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
 };
+use windows_sys::Win32::Security::Cryptography::{CertFreeCertificateContext, CERT_CONTEXT};
 
 struct WinHttpHandle(*mut c_void);
 
@@ -83,10 +88,7 @@ pub(crate) struct BackendClient {
 impl BackendClient {
     pub(crate) fn new(config: &ClientConfig) -> Result<Self, Error> {
         let explicit_proxy = match config.explicit_proxy.as_deref() {
-            Some(raw) if !config.no_proxy => Some(
-                proxy::parse_proxy_url(raw)
-                    .map_err(|()| Error::config("invalid proxy configuration"))?,
-            ),
+            Some(raw) if !config.no_proxy => Some(proxy::parse_proxy_url(raw)?),
             _ => None,
         };
 
@@ -194,14 +196,49 @@ impl BackendClient {
             )?;
         }
 
-        // Relax certificate validation ONLY for loopback IP literals when
-        // explicitly opted in (Riot local API).
-        if is_https && self.danger_accept_invalid_certs && is_loopback_host(url) {
-            let ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA
-                | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
-                | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
-                | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-            set_dword_option(&request, WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
+        // Best-effort strict stream-end enforcement on modern Windows so
+        // truncated chunked or HTTP/2 responses always fail.
+        let _ = set_dword_option(&request, WINHTTP_OPTION_REQUIRE_STREAM_END, 1);
+
+        if is_https {
+            // Explicitly set WINHTTP_NO_CLIENT_CERT_CONTEXT so servers that
+            // request an optional client certificate (such as the Riot local
+            // API) do not fail with ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED.
+            // SAFETY: `request` is live; NULL/0 selects no client certificate.
+            let ok = unsafe {
+                WinHttpSetOption(
+                    request.as_ptr(),
+                    WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+                    ptr::null(),
+                    0,
+                )
+            };
+            if ok == 0 {
+                return Err(map_winhttp_error(last_error(), false));
+            }
+
+            if is_loopback_host(url) {
+                // Relax certificate validation ONLY for loopback IP literals
+                // when explicitly opted in (Riot local API).
+                if self.danger_accept_invalid_certs {
+                    let ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA
+                        | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
+                        | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+                        | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+                    set_dword_option(&request, WINHTTP_OPTION_SECURITY_FLAGS, ignore)?;
+                }
+            } else if set_dword_option(&request, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE, 1)
+                .is_ok()
+            {
+                // Enable certificate revocation checking on non-loopback HTTPS
+                // hosts only when this Windows version supports ignoring
+                // offline revocation lookup failures.
+                set_dword_option(
+                    &request,
+                    WINHTTP_OPTION_ENABLE_FEATURE,
+                    WINHTTP_ENABLE_SSL_REVOCATION,
+                )?;
+            }
         }
 
         for (name, value) in headers.iter() {
@@ -256,13 +293,18 @@ impl BackendClient {
             }
 
             let status = query_status_code(&request)?;
-            if is_https && status.as_u16() == 407 && !proxy_auth_retried {
-                if let Some((ref user, ref pass)) = proxy_auth {
-                    if set_proxy_basic_credentials_if_challenged(&request, user, pass)? {
-                        proxy_auth_retried = true;
-                        continue;
+            if is_https && !has_server_cert_context(&request) {
+                // No TLS session was established, so this response came from a
+                // proxy rejecting CONNECT rather than the origin server.
+                if status.as_u16() == 407 && !proxy_auth_retried {
+                    if let Some((ref user, ref pass)) = proxy_auth {
+                        if set_proxy_basic_credentials_if_challenged(&request, user, pass)? {
+                            proxy_auth_retried = true;
+                            continue;
+                        }
                     }
                 }
+                return Err(Error::send("proxy refused the connection"));
             }
 
             let resp_headers = query_response_headers(&request)?;
@@ -309,7 +351,7 @@ impl BackendClient {
         // `AUTOMATIC_PROXY` sessions reject per-request `WINHTTP_OPTION_PROXY`
         // overrides with `ERROR_WINHTTP_OPTION_NOT_SETTABLE` (12011), so env
         // overrides open a matching request-scoped session instead.
-        match proxy::resolve_from_env(url) {
+        match proxy::resolve_from_env(url)? {
             ProxyResolution::System => Ok(RequestSession {
                 handle: Arc::clone(&self.session),
                 proxy_auth: None,
@@ -339,6 +381,30 @@ impl BackendClient {
                 })
             }
         }
+    }
+}
+
+fn has_server_cert_context(request: &WinHttpHandle) -> bool {
+    let mut cert_ctx: *const CERT_CONTEXT = ptr::null();
+    let mut len = size_of::<*const CERT_CONTEXT>() as u32;
+    // SAFETY: `request` is live and `cert_ctx` receives a `PCCERT_CONTEXT`
+    // owned by the caller when `WinHttpQueryOption` succeeds.
+    let ok = unsafe {
+        WinHttpQueryOption(
+            request.as_ptr(),
+            WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+            (&mut cert_ctx as *mut *const CERT_CONTEXT).cast(),
+            &mut len,
+        )
+    };
+    if ok != 0 && !cert_ctx.is_null() {
+        // SAFETY: `cert_ctx` was returned by `WinHttpQueryOption` and must be freed.
+        unsafe {
+            let _ = CertFreeCertificateContext(cert_ctx);
+        }
+        true
+    } else {
+        false
     }
 }
 
@@ -479,9 +545,11 @@ fn set_dword_option(handle: &WinHttpHandle, option: u32, value: u32) -> Result<(
 }
 
 fn apply_request_timeouts(request: &WinHttpHandle, timing: RequestTiming) -> Result<(), Error> {
+    let mut receive_response_ms: Option<u32> = None;
     let (resolve_ms, connect_ms, send_ms, receive_ms) =
         if let Some(remaining) = timing.remaining_total()? {
             let rem_ms = duration_to_winhttp_ms(remaining);
+            receive_response_ms = Some(rem_ms as u32);
             let conn_ms = timing
                 .connect_timeout
                 .map_or(rem_ms, |c| duration_to_winhttp_ms(c.min(remaining)));
@@ -512,6 +580,9 @@ fn apply_request_timeouts(request: &WinHttpHandle, timing: RequestTiming) -> Res
     if ok == 0 {
         return Err(map_winhttp_error(last_error(), false));
     }
+    if let Some(resp_ms) = receive_response_ms {
+        set_dword_option(request, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, resp_ms)?;
+    }
     Ok(())
 }
 
@@ -534,6 +605,15 @@ fn apply_receive_timeout(
     if ok == 0 {
         return Err(map_winhttp_error(last_error(), is_body));
     }
+    if !is_body {
+        // Bound the entire header phase so a server trickling headers cannot
+        // reset WinHTTP's per-read receive timer indefinitely.
+        set_dword_option(
+            request,
+            WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+            rem_ms as u32,
+        )?;
+    }
     Ok(())
 }
 
@@ -547,15 +627,16 @@ fn add_header(request: &WinHttpHandle, name: &str, value: &str) -> Result<(), Er
     let wide = to_wide(&line);
     // Exclude the trailing NUL terminator when passing an explicit length.
     let char_len = (wide.len() - 1) as u32;
-    // SAFETY: `request` is live and `wide` contains `char_len` UTF-16 units followed by NUL.
-    let ok = unsafe {
-        WinHttpAddRequestHeaders(
-            request.as_ptr(),
-            wide.as_ptr(),
-            char_len,
-            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-        )
+    // WinHTTP treats `WINHTTP_ADDREQ_FLAG_REPLACE` with an empty header value
+    // as a request to delete the header and fails with 12150 when absent.
+    let modifiers = if value.trim().is_empty() {
+        WINHTTP_ADDREQ_FLAG_ADD
+    } else {
+        WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE
     };
+    // SAFETY: `request` is live and `wide` contains `char_len` UTF-16 units followed by NUL.
+    let ok =
+        unsafe { WinHttpAddRequestHeaders(request.as_ptr(), wide.as_ptr(), char_len, modifiers) };
     if ok == 0 {
         return Err(map_winhttp_error(last_error(), false));
     }
@@ -668,7 +749,11 @@ fn map_winhttp_error(code: u32, is_body: bool) -> Error {
             }
         }
         ERROR_WINHTTP_INVALID_SERVER_RESPONSE => {
-            Error::send("invalid HTTP response from server (winhttp 12152)")
+            if is_body {
+                Error::body("truncated or invalid HTTP response body (winhttp 12152)")
+            } else {
+                Error::send("invalid HTTP response from server (winhttp 12152)")
+            }
         }
         ERROR_WINHTTP_SECURE_FAILURE
         | ERROR_WINHTTP_SECURE_INVALID_CA

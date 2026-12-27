@@ -779,7 +779,8 @@ fn https_proxy_407_retries_once_with_connect_auth_only_on_windows() {
         "proxy credentials leaked into tunnel bytes"
     );
 
-    // 2) Repeated 407 stops after a single retry and returns 407 cleanly.
+    // 2) Repeated 407 stops after a single retry and returns an error so the
+    //    proxy's response is never handed to the caller as an origin status.
     let retry_listener = TcpListener::bind("127.0.0.1:0").expect("bind retry proxy");
     let retry_addr = retry_listener.local_addr().expect("local addr");
     let retry_thread = thread::spawn(move || {
@@ -805,11 +806,17 @@ fn https_proxy_407_retries_once_with_connect_auth_only_on_windows() {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    let resp = retry_client
+    let retry_err = retry_client
         .get("https://example.invalid/secret")
         .send()
-        .unwrap();
-    assert_eq!(resp.status().as_u16(), 407);
+        .unwrap_err();
+    assert_eq!(retry_err.kind(), ErrorKind::Send);
+    assert!(
+        retry_err
+            .to_string()
+            .contains("proxy refused the connection"),
+        "unexpected error: {retry_err}"
+    );
 
     let (retry_reqs, retry_listener) = retry_thread.join().unwrap();
     assert_eq!(retry_reqs.len(), 2);
@@ -888,4 +895,232 @@ fn https_proxy_with_credentials_sends_auth_in_connect_only() {
         req.header("proxy-authorization"),
         Some("Basic YWxpY2U6czNjcjN0")
     );
+}
+
+#[test]
+fn https_proxy_connect_403_and_307_are_rejected_without_following_redirect() {
+    // 1) Proxy answering 403 to CONNECT must surface as a send error, never
+    //    as an HTTP 403 response from the origin.
+    let (p403_addr, p403_server) = spawn_server(1, move |req, stream| {
+        assert_eq!(req.method, "CONNECT");
+        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+    let client_403 = client_builder()
+        .proxy(format!("http://{p403_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let err_403 = client_403
+        .get("https://example.invalid/api")
+        .send()
+        .unwrap_err();
+    assert_eq!(err_403.kind(), ErrorKind::Send);
+    #[cfg(windows)]
+    assert!(
+        err_403.to_string().contains("proxy refused the connection"),
+        "unexpected error: {err_403}"
+    );
+    p403_server.join().unwrap();
+
+    // 2) Proxy answering 307 to CONNECT on a POST must be rejected and the
+    //    POST body must never reach the redirect target.
+    let sink_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect sink");
+    sink_listener
+        .set_nonblocking(true)
+        .expect("set sink nonblocking");
+    let sink_addr = sink_listener.local_addr().expect("sink addr");
+
+    let (p307_addr, p307_server) = spawn_server(1, move |req, stream| {
+        assert_eq!(req.method, "CONNECT");
+        let resp = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{sink_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+    let client_307 = client_builder()
+        .proxy(format!("http://{p307_addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let err_307 = client_307
+        .post("https://example.invalid/login")
+        .body(b"secret-post-payload".to_vec())
+        .send()
+        .unwrap_err();
+    assert_eq!(err_307.kind(), ErrorKind::Send);
+    #[cfg(windows)]
+    assert!(
+        err_307.to_string().contains("proxy refused the connection"),
+        "unexpected error: {err_307}"
+    );
+    p307_server.join().unwrap();
+    assert_eq!(
+        sink_listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "307 response to CONNECT must never be followed or leak POST body"
+    );
+}
+
+#[test]
+fn socks_proxy_returns_config_error_and_opens_no_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind dummy listener");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let addr = listener.local_addr().expect("local addr");
+
+    let err = client_builder()
+        .proxy(format!("socks5://{addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Config);
+    assert!(err.to_string().contains("SOCKS"), "unexpected error: {err}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "rejected SOCKS proxy must not open a connection"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn https_proxy_url_returns_config_error_on_windows() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind dummy listener");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let addr = listener.local_addr().expect("local addr");
+
+    let err = client_builder()
+        .proxy(format!("https://{addr}"))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Config);
+    assert!(
+        err.to_string().contains("HTTPS proxy"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "rejected HTTPS proxy URL must not open a connection"
+    );
+}
+
+#[test]
+fn trickling_headers_respect_total_timeout() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let (addr, server) = spawn_server(1, move |_req, stream| {
+        if stream.write_all(b"HTTP/1.1 200 OK\r\n").is_err() {
+            return;
+        }
+        let _ = stream.flush();
+        for i in 0..30 {
+            if stop_bg.load(Ordering::Relaxed) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+            let line = format!("X-Trickle-{i}: a\r\n");
+            if stream.write_all(line.as_bytes()).is_err() {
+                break;
+            }
+            let _ = stream.flush();
+        }
+        let _ = stream.write_all(b"Content-Length: 2\r\nConnection: close\r\n\r\nok");
+    });
+
+    let client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(350))
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    let err = client
+        .get(format!("http://{addr}/slow-headers"))
+        .send()
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+
+    assert!(
+        err.is_timeout(),
+        "expected timeout error from trickling headers, got {err:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1200),
+        "trickling headers exceeded total timeout budget by too much: {elapsed:?}"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn empty_header_value_is_sent_without_error() {
+    let seen = Arc::new(Mutex::new(None::<CapturedRequest>));
+    let seen_bg = Arc::clone(&seen);
+    let (addr, server) = spawn_server(1, move |req, stream| {
+        *seen_bg.lock().unwrap() = Some(req);
+        let resp = concat!(
+            "HTTP/1.1 403 Forbidden\r\n",
+            "x-csrf-token: fresh-token-123\r\n",
+            "Content-Length: 0\r\n",
+            "Connection: close\r\n",
+            "\r\n"
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let resp = client
+        .post(format!("http://{addr}/v1/authentication-ticket"))
+        .header("Content-Type", "application/json")
+        .header("X-CSRF-TOKEN", "")
+        .body(b"{}".to_vec())
+        .send()
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(resp.headers().get("x-csrf-token"), Some("fresh-token-123"));
+
+    server.join().unwrap();
+    let req = seen.lock().unwrap().take().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.header("x-csrf-token"), Some(""));
+    assert_eq!(req.body, b"{}");
+}
+
+#[test]
+fn truncated_chunked_body_returns_body_error() {
+    let (addr, server) = spawn_server(1, move |_req, stream| {
+        // Send one valid chunk and close TCP without the terminating `0\r\n\r\n`.
+        let resp = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "Connection: close\r\n",
+            "\r\n",
+            "5\r\nhello\r\n"
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+        let _ = stream.flush();
+    });
+
+    let client = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let err = client
+        .get(format!("http://{addr}/trunc-chunked"))
+        .send()
+        .unwrap()
+        .bytes()
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Body, "unexpected error: {err:?}");
+
+    server.join().unwrap();
 }

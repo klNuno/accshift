@@ -1,6 +1,7 @@
 //! Linux and macOS HTTP backend built on `ureq` 3 with `rustls` (`ring`) and
 //! the OS certificate store (`rustls-platform-verifier`).
 
+use super::proxy::{self, NamedProxy, ProxyResolution, ProxyScheme};
 use super::{
     is_loopback_host, ClientConfig, Error, Headers, Method, RequestTiming, Response, StatusCode,
 };
@@ -8,7 +9,7 @@ use std::io::{self, Read};
 use std::sync::Once;
 use ureq::config::AutoHeaderValue;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, BodyReader, Proxy};
+use ureq::{Agent, BodyReader, Proxy, ProxyProtocol};
 use url::Url;
 
 static INSTALL_CRYPTO_PROVIDER: Once = Once::new();
@@ -28,15 +29,25 @@ pub(crate) struct BackendClient {
     /// Separate agent with TLS certificate verification disabled, used ONLY for
     /// loopback IP literals (`127.0.0.1` / `::1`) when opted in (Riot local API).
     loopback_unverified_agent: Option<Agent>,
+    no_proxy: bool,
+    explicit_proxy: Option<Proxy>,
 }
 
 impl BackendClient {
     pub(crate) fn new(config: &ClientConfig) -> Result<Self, Error> {
         ensure_crypto_provider();
 
-        let verified = build_agent(config, false)?;
+        let explicit_proxy = match config.explicit_proxy.as_deref() {
+            Some(raw) if !config.no_proxy => {
+                let named = proxy::parse_proxy_url(raw)?;
+                Some(to_ureq_proxy(&named)?)
+            }
+            _ => None,
+        };
+
+        let verified = build_agent(config, false);
         let loopback_unverified_agent = if config.danger_accept_invalid_certs {
-            Some(build_agent(config, true)?)
+            Some(build_agent(config, true))
         } else {
             None
         };
@@ -44,7 +55,22 @@ impl BackendClient {
         Ok(Self {
             agent: verified,
             loopback_unverified_agent,
+            no_proxy: config.no_proxy,
+            explicit_proxy,
         })
+    }
+
+    fn resolve_proxy(&self, url: &Url) -> Result<Option<Proxy>, Error> {
+        if self.no_proxy {
+            return Ok(None);
+        }
+        if let Some(ref proxy) = self.explicit_proxy {
+            return Ok(Some(proxy.clone()));
+        }
+        match proxy::resolve_from_env(url)? {
+            ProxyResolution::Direct | ProxyResolution::System => Ok(None),
+            ProxyResolution::Named(named) => to_ureq_proxy(&named).map(Some),
+        }
     }
 
     pub(crate) fn send_once(
@@ -63,11 +89,12 @@ impl BackendClient {
             &self.agent
         };
 
+        let resolved_proxy = self.resolve_proxy(url)?;
         let remaining = timing.remaining_total()?;
         let response = match method {
             Method::Get => {
                 let mut req = agent.get(url.as_str());
-                req = apply_request_timing(req, timing, remaining);
+                req = apply_request_config(req, timing, remaining, resolved_proxy);
                 for (name, value) in headers.iter() {
                     req = req.header(name, value);
                 }
@@ -75,7 +102,7 @@ impl BackendClient {
             }
             Method::Post => {
                 let mut req = agent.post(url.as_str());
-                req = apply_request_timing(req, timing, remaining);
+                req = apply_request_config(req, timing, remaining, resolved_proxy);
                 for (name, value) in headers.iter() {
                     req = req.header(name, value);
                 }
@@ -99,7 +126,21 @@ impl BackendClient {
     }
 }
 
-fn build_agent(config: &ClientConfig, disable_verification: bool) -> Result<Agent, Error> {
+fn to_ureq_proxy(named: &NamedProxy) -> Result<Proxy, Error> {
+    let protocol = match named.scheme {
+        ProxyScheme::Http => ProxyProtocol::Http,
+        ProxyScheme::Https => ProxyProtocol::Https,
+    };
+    let mut builder = Proxy::builder(protocol).host(&named.host).port(named.port);
+    if let Some((ref user, ref pass)) = named.auth {
+        builder = builder.username(user).password(pass);
+    }
+    builder
+        .build()
+        .map_err(|_| Error::config("invalid proxy configuration"))
+}
+
+fn build_agent(config: &ClientConfig, disable_verification: bool) -> Agent {
     let mut tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::PlatformVerifier);
@@ -107,12 +148,16 @@ fn build_agent(config: &ClientConfig, disable_verification: bool) -> Result<Agen
         tls = tls.disable_verification(true);
     }
 
+    // Disable ureq's built-in env proxy lookup; `send_once` resolves proxies
+    // per request through `http::proxy` so env var precedence, NO_PROXY rules,
+    // and SOCKS rejection match across platforms.
     let mut builder = Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .max_redirects_will_error(false)
         .accept(AutoHeaderValue::None)
         .accept_encoding(AutoHeaderValue::None)
+        .proxy(None)
         .tls_config(tls.build());
 
     match &config.user_agent {
@@ -120,23 +165,16 @@ fn build_agent(config: &ClientConfig, disable_verification: bool) -> Result<Agen
         None => builder = builder.user_agent(AutoHeaderValue::None),
     }
 
-    if config.no_proxy {
-        builder = builder.proxy(None);
-    } else if let Some(raw_proxy) = &config.explicit_proxy {
-        let proxy =
-            Proxy::new(raw_proxy).map_err(|_| Error::config("invalid proxy configuration"))?;
-        builder = builder.proxy(Some(proxy));
-    }
-
-    Ok(Agent::new_with_config(builder.build()))
+    Agent::new_with_config(builder.build())
 }
 
-fn apply_request_timing<S>(
+fn apply_request_config<S>(
     req: ureq::RequestBuilder<S>,
     timing: RequestTiming,
     remaining_total: Option<std::time::Duration>,
+    proxy: Option<Proxy>,
 ) -> ureq::RequestBuilder<S> {
-    let mut cfg = req.config();
+    let mut cfg = req.config().proxy(proxy);
     if let Some(remaining) = remaining_total {
         cfg = cfg
             .timeout_global(Some(remaining))
