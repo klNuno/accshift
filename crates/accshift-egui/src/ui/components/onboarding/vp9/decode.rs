@@ -768,8 +768,8 @@ impl Vp9Decoder {
             (((c0_bit as i32) << 3) | (fr << 1) | hp) + 1
         } else {
             let mut d = 0i32;
-            for i in 0..class {
-                d |= i32::from(bd.read_bool(self.probs.mv_bits[comp][i])) << i;
+            for (i, &p) in self.probs.mv_bits[comp].iter().enumerate().take(class) {
+                d |= i32::from(bd.read_bool(p)) << i;
             }
             let base = 2i32 << (class + 2);
             let fr = i32::from(bd.read_tree(&MV_FR_TREE, &self.probs.mv_fr[comp]));

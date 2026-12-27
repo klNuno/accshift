@@ -1058,10 +1058,9 @@ impl Vp9Decoder {
         }
         if tx_mode == TX_MODE_SELECT {
             for (i, cnt) in [1usize, 2, 3].into_iter().enumerate() {
-                for ctx in 0..2 {
-                    for j in 0..cnt {
-                        self.probs.tx[i][ctx][j] =
-                            diff_update_prob(&mut bd, self.probs.tx[i][ctx][j]);
+                for row in &mut self.probs.tx[i] {
+                    for p in row.iter_mut().take(cnt) {
+                        *p = diff_update_prob(&mut bd, *p);
                     }
                 }
             }
@@ -1077,9 +1076,8 @@ impl Vp9Decoder {
                             for ctx in 0..max_ctx {
                                 let base = (((tx_sz * 2 + plane) * 2 + is_inter) * 6 + band) * 18
                                     + ctx * 3;
-                                for node in 0..3 {
-                                    self.probs.coef[base + node] =
-                                        diff_update_prob(&mut bd, self.probs.coef[base + node]);
+                                for p in &mut self.probs.coef[base..base + 3] {
+                                    *p = diff_update_prob(&mut bd, *p);
                                 }
                             }
                         }
@@ -1139,8 +1137,8 @@ impl Vp9Decoder {
                 }
             }
             for comp in 0..2 {
-                for j in 0..2 {
-                    for p in &mut self.probs.mv_class0_fr[comp][j] {
+                for row in &mut self.probs.mv_class0_fr[comp] {
+                    for p in row {
                         *p = update_mv_prob(&mut bd, *p);
                     }
                 }
