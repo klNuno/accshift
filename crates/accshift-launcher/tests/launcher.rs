@@ -93,7 +93,7 @@ fn run_fake_gui(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 .stderr(Stdio::null())
                 .spawn()
                 .expect("spawn grandchild");
-            println!("{} {}", std::process::id(), child.id());
+            println!("ready");
             std::thread::sleep(Duration::from_secs(60));
             let _ = child.wait();
             ExitCode::SUCCESS
@@ -185,8 +185,8 @@ fn test_killing_the_launcher_ends_the_command_only() {
         .expect("spawn hang");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout pipe"));
     let mut line = String::new();
-    stdout.read_line(&mut line).expect("read pids");
-    assert_eq!(line.split_whitespace().count(), 2, "got {line:?}");
+    stdout.read_line(&mut line).expect("read ready");
+    assert_eq!(line.trim(), "ready");
 
     child.kill().expect("kill launcher");
     child.wait().expect("wait launcher");

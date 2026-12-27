@@ -148,3 +148,27 @@ fn platforms_json_and_unknown_command_and_cli_gate_work_over_pipes() {
     let err_json: Value = serde_json::from_slice(&refused.stderr).expect("json error");
     assert_eq!(err_json["error"]["code"], "cli_disabled");
 }
+
+/// The app that starts the installer exits at once, and its lock with it:
+/// the marker it leaves keeps a switch from being cut in the middle.
+#[cfg(windows)]
+#[test]
+fn no_switch_starts_while_the_installer_runs() {
+    let scratch = Scratch::new("install");
+    let app_dirs = accshift_core::app_dirs::AppDirs::new(accshift_core::app_dirs::BaseDirs {
+        config: Some(scratch.path().to_path_buf()),
+        data: Some(scratch.path().to_path_buf()),
+        local_data: Some(scratch.path().to_path_buf()),
+        cache: Some(scratch.path().to_path_buf()),
+    });
+    let marker = accshift_app::lifecycle::update_marker::path_for(&app_dirs).expect("marker path");
+    accshift_app::lifecycle::update_marker::write(&marker, "1.0.0", "1.0.1").expect("marker");
+
+    let refused = cli_cmd(&scratch)
+        .args(["switch", "roblox", "no-such-account", "--json"])
+        .output()
+        .expect("run switch");
+    assert_eq!(refused.status.code(), Some(4));
+    let error: Value = serde_json::from_slice(&refused.stderr).expect("json error");
+    assert_eq!(error["error"]["code"], "lock_contended");
+}

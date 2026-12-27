@@ -296,7 +296,8 @@ meaning what it means here.
 
 Code 4 is retryable: the GUI and the CLI share one config, so a mutating
 operation takes an exclusive lock and a second one waits rather than corrupting
-it. Retry once the other instance finishes.
+it. On Windows, a switch is also refused while an update installs. Retry once
+the other instance finishes.
 
 Codes 6 and 7 are deliberate refusals, not failures. Every subcommand respects
 the "Allow the accshift CLI" setting. Switching also checks the PIN lock

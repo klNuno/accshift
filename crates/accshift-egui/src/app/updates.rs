@@ -228,11 +228,12 @@ struct Apply {
     marker: Option<PathBuf>,
 }
 
-/// The operation lock, held from here to the end of the install: no switch
-/// runs meanwhile, in this process or in the CLI. The Windows installer ends
-/// every `accshift-gui.exe`, which is also what runs a CLI command. The
-/// session watch that follows a CLI switch holds no lock: an install may cut
-/// it.
+/// The operation lock, held until the Windows installer has started and the
+/// app exits. The installer ends every `accshift-gui.exe`, which is also what
+/// runs a CLI command: the install waits for a running switch, and
+/// `accshift_core::lock::install_under_way` keeps the next ones out once the
+/// app is gone. The session watch that follows a CLI switch holds no lock: an
+/// install may cut it.
 pub(super) fn hold_operations(
     ctx: &dyn AppContext,
     timeout: Duration,
@@ -483,7 +484,9 @@ impl AppModel {
             self.updates.main_tasks.0.clone(),
             self.updates.marker.clone(),
         );
-        let backend = matches!(command, UpdateCommand::Install { .. })
+        // Elsewhere the files are replaced under the running processes, and
+        // the package manager may wait for a password first.
+        let backend = (cfg!(windows) && matches!(command, UpdateCommand::Install { .. }))
             .then(|| self.real_backend.clone())
             .flatten();
         std::thread::spawn(move || {

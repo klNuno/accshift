@@ -161,9 +161,9 @@ fn a_failed_check_runs_again_after_its_delay() {
 
 /// The Windows installer ends every process of the app, a CLI command
 /// included: an install gives up rather than cut a running switch, and none
-/// starts until it ends.
+/// starts while it holds the lock.
 #[test]
-fn no_switch_runs_during_an_install() {
+fn the_install_lock_excludes_a_switch() {
     let root = std::env::temp_dir().join(format!("accshift-egui-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let scratch = Arc::new(Scratch { root });

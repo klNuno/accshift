@@ -14,14 +14,14 @@
 //! | GUI setup status poll | exclusive | 2 s | reports `busy`, the next poll retries |
 //! | GUI cancel setup | exclusive | 30 s | waits out a detached setup launch |
 //! | Riot and Steam detached setup launch ([`with_exclusive`]) | exclusive | 30 s | the setup reports the failure |
-//! | CLI switch | exclusive | 2 s | exits with "Another instance" |
+//! | CLI switch | exclusive | 2 s | exits with "Another instance", or with "installing an update" |
 //! | `config::save_config` and every `update_config` | write | 5 s | the write fails, nothing is half-written |
 //! | GUI client store save (settings, folders, caches) | write | 2 s | the store stays owed to disk and is retried after 2 s, then less often |
 //! | GUI last store writes at close | exclusive | 120 s | the stores not written are logged |
 //! | GUI window geometry after a move | write | 120 s, off the UI thread | the next move or the close saves it |
 //! | GUI window geometry at close | write | what the store writes left of their 120 s | the loss is logged |
 //! | GUI last store writes before an update | exclusive | 2 s | the install fails, the stores stay owed to disk |
-//! | GUI update install, held to its end | exclusive | 2 s | the install fails, the app stays open |
+//! | GUI update install (Windows), held until the app exits, then [`install_under_way`] | exclusive | 2 s | the install fails, the app stays open |
 //! | CLI PIN writes | write | 5 s | the command fails |
 //! | Boot maintenance, per step | write | 2 s | that step is skipped and logged |
 //! | Keyring GC sweep | write | 0 | the sweep is skipped until the next run |
@@ -42,6 +42,24 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const LOCK_FILE_NAME: &str = ".accshift.lock";
+
+/// Written in the local data folder right before an update installs, deleted
+/// by the next launch of the GUI.
+pub const INSTALL_MARKER: &str = "update-install.json";
+
+/// How long an install that never came back keeps switches out.
+const INSTALL_TIME: Duration = Duration::from_secs(60);
+
+/// Whether the Windows installer may still be running. The app's lock ends
+/// with the app, before the installer closes what is left of it.
+pub fn install_under_way(ctx: &dyn AppContext) -> bool {
+    let written = ctx
+        .app_local_data_dir()
+        .ok()
+        .and_then(|dir| std::fs::metadata(dir.join(INSTALL_MARKER)).ok())
+        .and_then(|meta| meta.modified().ok());
+    written.is_some_and(|at| at.elapsed().is_ok_and(|age| age < INSTALL_TIME))
+}
 const POLL_INTERVAL_MS: u64 = 50;
 
 thread_local! {
@@ -228,6 +246,17 @@ mod tests {
         let ctx = tmp_ctx("uncontended");
         let guard = acquire_exclusive(&*ctx, Duration::from_millis(500)).unwrap();
         drop(guard);
+    }
+
+    #[test]
+    fn an_install_is_under_way_for_a_minute() {
+        let ctx = tmp_ctx("install");
+        assert!(!install_under_way(&*ctx));
+        let marker = File::create(ctx.root.join(INSTALL_MARKER)).unwrap();
+        assert!(install_under_way(&*ctx));
+        let old = std::time::SystemTime::now() - INSTALL_TIME;
+        marker.set_modified(old).unwrap();
+        assert!(!install_under_way(&*ctx));
     }
 
     #[test]

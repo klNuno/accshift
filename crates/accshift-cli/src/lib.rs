@@ -657,6 +657,17 @@ fn guard_switch(
         }
     };
 
+    // The Windows installer ends this process too, mid-switch if need be.
+    if cfg!(windows) && accshift_core::lock::install_under_way(ctx) {
+        emit_err(
+            format,
+            command,
+            "lock_contended",
+            "accshift is installing an update. Retry once it is done.",
+        );
+        return Err(exit::LOCK_CONTENDED);
+    }
+
     // Read under the operation lock, after the prompt: a PIN the GUI enabled
     // or replaced in between is not the lock `enforce` admitted.
     if accshift_core::pin::read_pin_lock(ctx) != admitted {
