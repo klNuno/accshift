@@ -1,6 +1,6 @@
 //! The per-platform tabs: the path tabs (Riot, Battle.net, Ubisoft, Epic,
-//! GOG, Jagex, Discord, EA, Rockstar, Claude, Antigravity, the HoYoverse games)
-//! and the Roblox tab.
+//! GOG, Jagex, Discord, EA, Rockstar, Claude, Antigravity, the HoYoverse games),
+//! the Roblox tab and the ChatGPT one, which has no path.
 //!
 //! ```text
 //! .settings-grid
@@ -319,6 +319,16 @@ pub(super) fn cards(
                 items: cookie,
             },
         ];
+    }
+    if id == "chatgpt" {
+        // From the Microsoft Store only: Windows says where it is.
+        return vec![CardSpec {
+            span: Span::One,
+            items: vec![
+                CardItem::Title(t("settings.accountDisplay")),
+                last_login(panel, l, platform, "settings.showChatgptLastLogin", true),
+            ],
+        }];
     }
     let Some(tab) = path_tab_for(id) else {
         return Vec::new();
@@ -710,6 +720,7 @@ mod tests {
         let riot = path_tab_for("riot").unwrap();
         assert_eq!(resolve_placeholder(&riot.placeholder, RuntimeOs::Macos), "");
         assert!(path_tab_for("roblox").is_none());
+        assert!(path_tab_for("chatgpt").is_none());
         assert!(path_tab_for("steam").is_none());
     }
 }

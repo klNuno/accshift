@@ -30,7 +30,7 @@ use std::time::Instant;
 
 /// The platforms shipped with the app, in display order: the platform
 /// registry's chrome entries, which also cover every shipped descriptor.
-pub const SHIPPED_PLATFORM_IDS: [&str; 17] = [
+pub const SHIPPED_PLATFORM_IDS: [&str; 18] = [
     "steam",
     "riot",
     "battle-net",
@@ -42,6 +42,7 @@ pub const SHIPPED_PLATFORM_IDS: [&str; 17] = [
     "discord",
     "ea",
     "rockstar",
+    "chatgpt",
     "claude",
     "antigravity",
     "genshin",

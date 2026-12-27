@@ -6,6 +6,7 @@ use std::sync::Arc;
 mod adoption;
 mod antigravity;
 mod captures;
+mod chatgpt;
 mod claude;
 mod clearing;
 mod closing;
