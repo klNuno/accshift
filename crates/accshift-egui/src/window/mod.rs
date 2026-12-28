@@ -346,11 +346,14 @@ impl Host {
     }
 
     /// Puts the acrylic back once the window is uncloaked: before Windows 11
-    /// 22H2, DWM forgets the one set on a cloaked window.
+    /// 22H2, DWM never draws the one set on a cloaked window, and ignores the
+    /// same one set again unless it is cleared first.
     pub fn restore_backdrop(&self) {
         #[cfg(windows)]
         if let (Some(hwnd), Some(tint)) = (std::num::NonZeroIsize::new(self.hwnd), self.acrylic) {
-            apply_acrylic(&Hwnd(hwnd), tint);
+            let window = Hwnd(hwnd);
+            let _ = window_vibrancy::clear_acrylic(&window);
+            apply_acrylic(&window, tint);
         }
     }
 
