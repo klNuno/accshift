@@ -94,6 +94,9 @@ fn set_icon(hwnd: HWND) {
 /// The first Windows build numbered as Windows 11.
 const FIRST_WINDOWS_11_BUILD: u32 = 22000;
 
+/// The first build where window-vibrancy asks DWM for its own backdrop.
+const FIRST_SYSTEM_BACKDROP_BUILD: u32 = 22523;
+
 /// The window procedure the frame replaced (winit's, or a subclass over it).
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
 static SHADOW: AtomicBool = AtomicBool::new(false);
@@ -196,6 +199,12 @@ fn windows_build() -> Option<u32> {
 /// The shadow is safe: Windows 11, or a build it cannot read.
 pub fn shadow() -> bool {
     windows_build().is_none_or(|build| build >= FIRST_WINDOWS_11_BUILD)
+}
+
+/// DWM draws the acrylic set on a cloaked window once it is uncloaked: from
+/// Windows 11 22H2, where window-vibrancy uses the system backdrop.
+pub fn keeps_cloaked_acrylic() -> bool {
+    windows_build().is_some_and(|build| build >= FIRST_SYSTEM_BACKDROP_BUILD)
 }
 
 /// The hidden frame around the client area at `dpi`, nothing without the

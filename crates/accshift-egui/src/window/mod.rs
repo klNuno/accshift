@@ -350,6 +350,10 @@ impl Host {
     /// same one set again unless it is cleared first.
     pub fn restore_backdrop(&self) {
         #[cfg(windows)]
+        if frame::keeps_cloaked_acrylic() {
+            return;
+        }
+        #[cfg(windows)]
         if let (Some(hwnd), Some(tint)) = (std::num::NonZeroIsize::new(self.hwnd), self.acrylic) {
             let window = Hwnd(hwnd);
             let _ = window_vibrancy::clear_acrylic(&window);

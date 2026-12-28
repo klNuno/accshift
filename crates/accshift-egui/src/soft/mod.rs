@@ -103,6 +103,9 @@ const HEAL_STEPS: [Duration; 5] = [
 /// one looks, as a hidden WebView throttles its timers.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 
+/// The wait before asking DWM again to uncloak the window.
+const UNCLOAK_RETRY: Duration = Duration::from_millis(500);
+
 struct Live {
     window: Rc<Window>,
     canvas: Canvas,
