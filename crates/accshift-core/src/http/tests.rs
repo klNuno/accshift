@@ -1209,6 +1209,7 @@ fn a_kept_connection_is_used_again_and_replaced_when_it_dies() {
     let addr = listener.local_addr().unwrap();
     let conns = Arc::new(Mutex::new(0));
     let seen = Arc::clone(&conns);
+    let (closed, close) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
@@ -1219,6 +1220,8 @@ fn a_kept_connection_is_used_again_and_replaced_when_it_dies() {
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                     .unwrap();
             }
+            drop(stream);
+            closed.send(()).unwrap();
         }
     });
     let client = client_builder()
@@ -1227,6 +1230,10 @@ fn a_kept_connection_is_used_again_and_replaced_when_it_dies() {
         .build()
         .unwrap();
     for i in 0..100 {
+        // Dead before the next request, not while it is being sent.
+        if i == 50 {
+            close.recv().unwrap();
+        }
         let text = client
             .get(format!("http://{addr}/{i}"))
             .send()
