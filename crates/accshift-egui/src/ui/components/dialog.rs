@@ -408,7 +408,9 @@ impl<'a> Passage<'a> {
     fn paint(&self, ui: &mut Ui, area: Rect, vars: &Vars) {
         let ctx = ui.ctx().clone();
         let id = self.id.with("scroll");
-        let mut offset = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        // The text may have got shorter, or the window taller, since.
+        let most = (self.content - self.height).max(0.0);
+        let mut offset = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0).min(most);
         let mut view = ui.new_child(UiBuilder::new().max_rect(area));
         if scroll::overflows(self.height, self.content) {
             view.shrink_clip_rect(snap::rect(area, ctx.pixels_per_point()));
