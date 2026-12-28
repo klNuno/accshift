@@ -473,7 +473,7 @@
   "dialog.deepLinkSwitchMessage": "Uma ligação accshift:// está a pedir para mudar a tua conta {platform} para «{account}». Continuar?",
   "dialog.deepLinkSwitchConfirm": "Mudar",
   "dialog.closeGameTitle": "Fechar {game}?",
-  "dialog.closeGameMessage": "O jogo será fechado e o accshift mudará para {account}.",
+  "dialog.closeGameMessage": "O jogo fecha e o accshift muda para {account}.",
   "dialog.closeGameBulkMessage": "O jogo e o Steam serão fechados para aplicar as alterações.",
   "dialog.closeGameContinueMessage": "O jogo e o Steam serão fechados para continuar.",
   "dialog.closeGameConfirm": "Fechar o jogo",

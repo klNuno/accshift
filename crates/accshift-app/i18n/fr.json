@@ -473,7 +473,7 @@
   "dialog.deepLinkSwitchMessage": "Un lien accshift:// demande à basculer votre compte {platform} sur « {account} ». Continuer ?",
   "dialog.deepLinkSwitchConfirm": "Basculer",
   "dialog.closeGameTitle": "Quitter {game} ?",
-  "dialog.closeGameMessage": "Le jeu va se fermer, puis accshift passera sur {account}.",
+  "dialog.closeGameMessage": "Le jeu se ferme, puis accshift passe sur {account}.",
   "dialog.closeGameBulkMessage": "Le jeu et Steam vont se fermer pour appliquer les modifications.",
   "dialog.closeGameContinueMessage": "Le jeu et Steam vont se fermer pour continuer.",
   "dialog.closeGameConfirm": "Quitter le jeu",

@@ -309,8 +309,11 @@ mod tests {
                 &[v.bg_solid, card, field.background],
             );
             let field = crate::ui::components::controls::text_input::dialog_style(&v);
-            assert_eq!(v.bg_dialog().a, 1.0, "{}", theme.id);
-            check("dialog message", v.fg_muted, &[v.bg_dialog()]);
+            for backdrop in [true, false] {
+                let bg = vars(&theme.id, 100.0, backdrop).bg_dialog();
+                assert_eq!(bg.a, 1.0, "{}", theme.id);
+                check("dialog message", v.fg_muted, &[bg]);
+            }
             check("dialog placeholder", field.placeholder, &[field.background]);
             for (name, tone, on_dark) in [
                 ("green badge", 0x22c55e, 0x4ade80),
