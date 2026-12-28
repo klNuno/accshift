@@ -475,7 +475,7 @@
   "dialog.closeGameTitle": "退出 {game}？",
   "dialog.closeGameMessage": "游戏将关闭，然后 accshift 切换到 {account}。",
   "dialog.closeGameBulkMessage": "游戏和 Steam 将关闭以应用更改。",
-  "dialog.closeGameContinueMessage": "游戏和 Steam 将关闭以继续。",
+  "dialog.closeGameContinueMessage": "需要关闭游戏和 Steam 才能继续。",
   "dialog.closeGameConfirm": "退出游戏",
   "steam.launchOnline": "在线切换",
   "steam.showClient": "显示 Steam",

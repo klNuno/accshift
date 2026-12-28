@@ -268,15 +268,6 @@ pub fn theme_editor_dialog(
     let width = 720f32.min(crate::zoom::viewport(&ctx).x * 0.92);
     let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
-    let max_h = (props.viewport.height() * 0.62).min(560.0);
-    let mut content_w = inner - BODY_PAD_RIGHT;
-    let mut laid = layout(&ctx, &s, &m, locale, content_w, field_h);
-    if scroll::overflows(max_h, laid.height) {
-        content_w -= scroll::WIDTH;
-        laid = layout(&ctx, &s, &m, locale, content_w, field_h);
-    }
-    let body_h = laid.height.min(max_h);
-
     let labels = [
         i18n::translate(locale, "themeEditor.export"),
         i18n::translate(locale, "common.cancel"),
@@ -293,6 +284,21 @@ pub fn theme_editor_dialog(
         .map(|(l, st)| panel_button::size(&ctx, l, st))
         .collect();
     let actions_h = sizes[0].y;
+
+    let title_h = text_height(&ctx, &title, &title_style(v), inner);
+    let max_h = (props.viewport.height() * 0.62).min(560.0).min(body_room(
+        props.viewport,
+        border,
+        title_h,
+        actions_h,
+    ));
+    let mut content_w = inner - BODY_PAD_RIGHT;
+    let mut laid = layout(&ctx, &s, &m, locale, content_w, field_h);
+    if scroll::overflows(max_h, laid.height) {
+        content_w -= scroll::WIDTH;
+        laid = layout(&ctx, &s, &m, locale, content_w, field_h);
+    }
+    let body_h = laid.height.min(max_h);
 
     let scroll_id = id.with("scroll");
     let mut offset = editor.scroll;

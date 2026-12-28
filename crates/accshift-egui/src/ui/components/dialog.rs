@@ -350,6 +350,85 @@ pub(super) fn text_height(ctx: &Context, text: &str, style: &TextStyle, width: f
     .map_or(one, |l| l.height)
 }
 
+/// The most a dialog's body can take: the window less the margins, the title
+/// and an actions row `actions` high.
+fn body_room(viewport: Rect, border: f32, title: f32, actions: f32) -> f32 {
+    let around = 2.0 * (MARGIN + border + PADDING + GAP) + title + ACTIONS_TOP + actions;
+    (viewport.height() - around).max(0.0)
+}
+
+/// The text of a confirm or a notice: paragraphs [`GAP`] apart. Too tall for
+/// the window, they scroll together, so the buttons stay in it.
+struct Passage<'a> {
+    id: Id,
+    message: (&'a str, TextStyle),
+    /// Read out as soon as it shows.
+    error: Option<(&'a str, TextStyle)>,
+    width: f32,
+    /// Of the whole text, then of what shows of it.
+    content: f32,
+    height: f32,
+}
+
+impl<'a> Passage<'a> {
+    fn new(
+        ctx: &Context,
+        id: Id,
+        vars: &Vars,
+        message: &'a str,
+        error: Option<&'a str>,
+        width: f32,
+        room: f32,
+    ) -> Self {
+        let style = TextStyle::new(13.0, 400).line_height(LineHeight::Px(19.0));
+        let mut passage = Passage {
+            id,
+            message: (message, style.clone().color(vars.fg_muted.to_color32())),
+            error: error.map(|error| (error, style.color(vars.danger.to_color32()))),
+            width,
+            content: 0.0,
+            height: 0.0,
+        };
+        passage.content = passage.measure(ctx);
+        if scroll::overflows(room, passage.content) {
+            passage.width -= scroll::WIDTH + BAR_GAP;
+            passage.content = passage.measure(ctx);
+            passage.height = room;
+        } else {
+            passage.height = passage.content;
+        }
+        passage
+    }
+
+    fn measure(&self, ctx: &Context) -> f32 {
+        let height = |(text, style): &(&str, TextStyle)| text_height(ctx, text, style, self.width);
+        height(&self.message) + self.error.as_ref().map_or(0.0, |error| GAP + height(error))
+    }
+
+    fn paint(&self, ui: &mut Ui, area: Rect, vars: &Vars) {
+        let ctx = ui.ctx().clone();
+        let id = self.id.with("scroll");
+        let mut offset = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        let mut view = ui.new_child(UiBuilder::new().max_rect(area));
+        if scroll::overflows(self.height, self.content) {
+            view.shrink_clip_rect(snap::rect(area, ctx.pixels_per_point()));
+        }
+        let place = |top: f32, (text, style): &(&str, TextStyle)| {
+            let height = text_height(&ctx, text, style, self.width);
+            Rect::from_min_size(pos2(area.left(), top), vec2(self.width, height))
+        };
+        let (text, style) = &self.message;
+        let at = place(area.top() - offset, &self.message);
+        a11y::label(&view, at, self.id.with("message"), text, style);
+        if let Some(error) = &self.error {
+            let at = place(at.bottom() + GAP, error);
+            a11y::alert(&view, at, self.id.with("error"), error.0, &error.1);
+        }
+        scroll::scroll(ui, area, id, &mut offset, self.content, vars);
+        ctx.data_mut(|d| d.insert_temp(id, offset));
+    }
+}
+
 /// `BaseDialog`: the overlay and the dialog box with its title, `message`
 /// describing it to a screen reader; `body`
 /// draws the rest inside the box's transform and opacity. Returns whether a
@@ -502,9 +581,6 @@ pub fn confirm_dialog(
     let width = 360f32.min(crate::zoom::viewport(&ctx).x - 24.0);
     let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
-    let message_style = TextStyle::new(13.0, 400)
-        .line_height(LineHeight::Px(19.0))
-        .color(v.fg_muted.to_color32());
     let cancel = cancel_button(id.with("cancel"), &cancel_label);
     let confirm = Button {
         id: id.with("confirm"),
@@ -515,17 +591,8 @@ pub fn confirm_dialog(
     };
     let order = [cancel.id, confirm.id];
     let title_h = text_height(&ctx, &title, &title_style(v), inner);
-    let around = 2.0 * (MARGIN + border + PADDING + GAP) + title_h + ACTIONS_TOP + BUTTON_H;
-    let room = (props.viewport.height() - around).max(0.0);
-    let mut message_w = inner;
-    let mut message_h = text_height(&ctx, &message, &message_style, message_w);
-    let scrolls = scroll::overflows(room, message_h);
-    if scrolls {
-        message_w -= scroll::WIDTH + BAR_GAP;
-        message_h = text_height(&ctx, &message, &message_style, message_w);
-    }
-    let scroll_id = id.with("scroll");
-    let mut offset = ctx.data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+    let room = body_room(props.viewport, border, title_h, BUTTON_H);
+    let passage = Passage::new(&ctx, id, v, &message, None, inner, room);
 
     let focused = ctx.memory(|m| m.focused());
     trap_focus(&ctx, &order, focused);
@@ -537,10 +604,7 @@ pub fn confirm_dialog(
         &title,
         Some(&message),
         width,
-        &[
-            (if scrolls { room } else { message_h }, 0.0),
-            (BUTTON_H, ACTIONS_TOP),
-        ],
+        &[(passage.height, 0.0), (BUTTON_H, ACTIONS_TOP)],
         |ui, column| {
             if ctx.data(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
                 // At open: Cancel for a destructive confirm.
@@ -552,19 +616,7 @@ pub fn confirm_dialog(
                 ctx.memory_mut(|m| m.request_focus(first));
                 ctx.data_mut(|d| d.insert_temp(id.with("focused"), true));
             }
-            let area = column.children[0];
-            let name = id.with("message");
-            if scrolls {
-                let mut view = ui.new_child(UiBuilder::new().max_rect(area));
-                view.shrink_clip_rect(snap::rect(area, ppp));
-                let top = pos2(area.left(), area.top() - offset);
-                let whole = Rect::from_min_size(top, vec2(message_w, message_h));
-                a11y::label(&view, whole, name, &message, &message_style);
-                scroll::scroll(ui, area, scroll_id, &mut offset, message_h, v);
-                ctx.data_mut(|d| d.insert_temp(scroll_id, offset));
-            } else {
-                a11y::label(ui, area, name, &message, &message_style);
-            }
+            passage.paint(ui, column.children[0], v);
             let rects = button_rects(&ctx, column.children[1], &[&cancel, &confirm]);
             let c = button(ui, rects[0], &cancel, props, cancel_look(v), false);
             let k = button(
@@ -639,14 +691,9 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
     let width = 360f32.min(crate::zoom::viewport(&ctx).x - 24.0);
     let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
-    let message_style = TextStyle::new(13.0, 400)
-        .line_height(LineHeight::Px(19.0))
-        .color(v.fg_muted.to_color32());
-    let error_style = message_style.clone().color(v.danger.to_color32());
-    let mut children = vec![(text_height(&ctx, message, &message_style, inner), 0.0)];
-    if let Some(error) = error {
-        children.push((text_height(&ctx, error, &error_style, inner), 0.0));
-    }
+    let title_h = text_height(&ctx, title, &title_style(v), inner);
+    let room = body_room(props.viewport, border, title_h, BUTTON_H);
+    let passage = Passage::new(&ctx, id, v, message, error, inner, room);
     let ok = Button {
         id: id.with("ok"),
         label: button_label,
@@ -654,7 +701,6 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
         enabled: true,
         eased: true,
     };
-    children.push((BUTTON_H, ACTIONS_TOP));
     let focused = ctx.memory(|m| m.focused());
     trap_focus(&ctx, &[ok.id], focused);
     // Escape closes nothing here; no widget under the modal takes it.
@@ -666,24 +712,13 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
         title,
         Some(message),
         width,
-        &children,
+        &[(passage.height, 0.0), (BUTTON_H, ACTIONS_TOP)],
         |ui, column| {
             if focused != Some(ok.id) {
                 ctx.memory_mut(|m| m.request_focus(ok.id));
             }
-            let at = column.children[0];
-            a11y::label(ui, at, id.with("message"), message, &message_style);
-            if let Some(error) = error {
-                a11y::alert(
-                    ui,
-                    column.children[1],
-                    id.with("error"),
-                    error,
-                    &error_style,
-                );
-            }
-            let row = column.children[column.children.len() - 1];
-            let rects = button_rects(&ctx, row, &[&ok]);
+            passage.paint(ui, column.children[0], v);
+            let rects = button_rects(&ctx, column.children[1], &[&ok]);
             button(
                 ui,
                 rects[0],

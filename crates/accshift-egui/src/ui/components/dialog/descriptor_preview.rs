@@ -525,7 +525,13 @@ pub fn descriptor_preview_dialog(
     let width = 560f32.min(crate::zoom::viewport(&ctx).x - 24.0);
     let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
-    let max_h = (props.viewport.height() * 0.6).min(460.0);
+    let title_h = text_height(&ctx, &title, &title_style(v), inner);
+    let max_h = (props.viewport.height() * 0.6).min(460.0).min(body_room(
+        props.viewport,
+        border,
+        title_h,
+        BUTTON_H,
+    ));
     // Laid out without the bar, then with it when that overflows.
     let mut content_w = inner - BODY_PAD_RIGHT;
     let mut body = blocks(&ctx, &styles, props.locale, preview, content_w);

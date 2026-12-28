@@ -475,7 +475,7 @@
   "dialog.closeGameTitle": "Quitter {game} ?",
   "dialog.closeGameMessage": "Le jeu se ferme, puis accshift passe sur {account}.",
   "dialog.closeGameBulkMessage": "Le jeu et Steam vont se fermer pour appliquer les modifications.",
-  "dialog.closeGameContinueMessage": "Le jeu et Steam vont se fermer pour continuer.",
+  "dialog.closeGameContinueMessage": "Pour continuer, le jeu et Steam vont se fermer.",
   "dialog.closeGameConfirm": "Quitter le jeu",
   "steam.launchOnline": "Basculer en ligne",
   "steam.showClient": "Afficher Steam",
