@@ -11,10 +11,10 @@ use crate::bench;
 
 #[cfg(target_os = "linux")]
 use super::platform::resize_edge;
-use super::platform::{frame_interval, hwnd, os_wants_full_paint, show_window};
+use super::platform::{frame_interval, hwnd, lift, os_wants_full_paint, show_window};
 use super::present::{backdrop_op, frame_buffer, holds_last_frame, read_pixels};
 use super::window_ops::{take_minimize, Away};
-use super::{Live, Runner, UserEvent, HIDDEN_FRAME_INTERVAL};
+use super::{Live, Runner, UserEvent, HIDDEN_FRAME_INTERVAL, UNCLOAK_RETRY};
 
 impl Runner {
     pub(super) fn repaint_at(&mut self, when: Instant) {
@@ -442,6 +442,28 @@ impl Runner {
                         .as_ref()
                         .is_some_and(|h| h.focuses_on_show()),
                 );
+            }
+        }
+        if live.draped && live.window.is_visible() != Some(false) {
+            if hidden {
+                // This frame's own command showed it (a second launch):
+                // nothing is drawn yet.
+                live.full_present = true;
+                retry = Some(Instant::now());
+            } else {
+                // Even after a failed present: an empty window beats none.
+                live.draped = !lift(&live.window);
+                if live.draped {
+                    // DWM refused, as while it restarts: an idle app paints
+                    // no other frame, so ask for one.
+                    let again = Instant::now() + UNCLOAK_RETRY;
+                    retry = Some(retry.map_or(again, |at| again.min(at)));
+                } else {
+                    if let Some(host) = &live.shell.window {
+                        host.restore_backdrop();
+                    }
+                    bench::mark("uncloaked");
+                }
             }
         }
         if live.shown && !self.pacing_ready {

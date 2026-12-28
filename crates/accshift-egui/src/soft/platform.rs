@@ -21,6 +21,28 @@ pub(super) fn show_window(window: &Window, focus: bool) {
     bench::mark("shown");
 }
 
+/// [`crate::window::cloak::drape`].
+#[cfg(windows)]
+pub(super) fn drape(window: &Window) -> bool {
+    hwnd(window).is_some_and(|hwnd| crate::window::cloak::drape(hwnd as _))
+}
+
+#[cfg(not(windows))]
+pub(super) fn drape(_window: &Window) -> bool {
+    false
+}
+
+/// [`crate::window::cloak::lift`].
+#[cfg(windows)]
+pub(super) fn lift(window: &Window) -> bool {
+    hwnd(window).is_none_or(|hwnd| crate::window::cloak::lift(hwnd as _))
+}
+
+#[cfg(not(windows))]
+pub(super) fn lift(_window: &Window) -> bool {
+    true
+}
+
 /// The winit window's geometry: inner size and outer origin. Wayland has no
 /// origin to give: the size goes alone.
 pub(super) fn geometry(window: &Window) -> Option<crate::window::Geometry> {

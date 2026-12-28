@@ -103,6 +103,9 @@ const HEAL_STEPS: [Duration; 5] = [
 /// one looks, as a hidden WebView throttles its timers.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 
+/// The wait before asking DWM again to uncloak the window.
+const UNCLOAK_RETRY: Duration = Duration::from_millis(500);
+
 struct Live {
     window: Rc<Window>,
     canvas: Canvas,
@@ -141,6 +144,9 @@ struct Live {
     #[cfg(target_os = "linux")]
     raiser: crate::window::wayland::Raiser,
     shown: bool,
+    /// Cloaked until the first frame drawn while the window shows, at boot
+    /// or on the first reveal of a `--tray` launch.
+    draped: bool,
     /// The bench's scripted wheel and keys, from the first shown frame.
     script: Option<bench::Script>,
 }

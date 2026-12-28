@@ -513,16 +513,7 @@ impl accshift_core::AppContext for BenchDirs {
 #[cfg(windows)]
 fn window_effects(window: &dyn HasWindowHandle, cloak: bool, acrylic: bool) {
     if let Some(hwnd) = hwnd(window).filter(|_| cloak) {
-        let on: i32 = 1;
-        // SAFETY: valid HWND owned by the runner, 4-byte BOOL attribute.
-        unsafe {
-            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                hwnd,
-                windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAK as u32,
-                &on as *const i32 as *const _,
-                4,
-            );
-        }
+        window::cloak::set(hwnd, true);
     }
     // Glass Dark's material: acrylic with a heavy black tint.
     if acrylic {
