@@ -606,7 +606,7 @@ fn a_late_game_shows_the_card_again_and_asks() {
     wait(&mut app, &ctx, |app| app.confirm_mount.is_some());
     assert!(shows(&app, OTHER));
     let dialog = app.dialogs.confirm_dialog().unwrap();
-    assert_eq!(dialog.message.param("game"), Some(&"Hades".into()));
+    assert_eq!(dialog.title.param("game"), Some(&"Hades".into()));
 
     app.apply_confirm_dialog(&ctx, app.confirm_mount.unwrap(), DialogEvent::Confirm);
     wait(&mut app, &ctx, |app| !shows(app, OTHER));

@@ -177,6 +177,11 @@ impl Vars {
         }
     }
 
+    /// A dialog's fill: `--bg-overlay` with nothing showing through.
+    pub fn bg_dialog(&self) -> Rgba {
+        self.bg_overlay.alpha(1.0)
+    }
+
     /// The text of a tinted badge or error in `tone`: `on_dark` in a dark
     /// theme, a deep shade of the tone in a light one.
     pub fn tone_text(&self, tone: Rgba, on_dark: Rgba) -> Rgba {
@@ -304,6 +309,11 @@ mod tests {
                 &[v.bg_solid, card, field.background],
             );
             let field = crate::ui::components::controls::text_input::dialog_style(&v);
+            for backdrop in [true, false] {
+                let bg = vars(&theme.id, 100.0, backdrop).bg_dialog();
+                assert_eq!(bg.a, 1.0, "{}", theme.id);
+                check("dialog message", v.fg_muted, &[bg]);
+            }
             check("dialog placeholder", field.placeholder, &[field.background]);
             for (name, tone, on_dark) in [
                 ("green badge", 0x22c55e, 0x4ade80),

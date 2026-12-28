@@ -433,7 +433,7 @@ pub(super) fn modal(
         let snapped = snap::rect(boxed, ppp);
         child.interact(snapped, id.with("box"), Sense::CLICK);
         BoxStyle {
-            background: v.bg_overlay,
+            background: v.bg_dialog(),
             radius: Corners::all(10.0),
             border: Border::all(bw, v.border),
             shadows: vec![BoxShadow {

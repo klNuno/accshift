@@ -37,10 +37,11 @@ impl Held {
         }
     }
 
-    fn question(&self, b: &Booted, game: &str) -> Text {
+    /// What a yes does, under the question naming the game.
+    fn outcome(&self, b: &Booted) -> Text {
         let account = match self {
             Held::BulkEdit(_) => {
-                return Text::with("dialog.closeGameBulkMessage", [("game", game)]);
+                return Text::key("dialog.closeGameBulkMessage");
             }
             Held::Account(account) => super::deep_link::account_label(account),
             Held::Persona(persona) => persona.name.clone(),
@@ -62,13 +63,10 @@ impl Held {
                 .map_or_else(|| username.clone(), super::deep_link::account_label),
             // They switch to no account.
             Held::AddAccount | Held::Task(_) => {
-                return Text::with("dialog.closeGameContinueMessage", [("game", game)]);
+                return Text::key("dialog.closeGameContinueMessage");
             }
         };
-        Text::with(
-            "dialog.closeGameMessage",
-            [("game", game), ("account", account.as_str())],
-        )
+        Text::with("dialog.closeGameMessage", [("account", account.as_str())])
     }
 }
 
@@ -92,8 +90,8 @@ impl AppModel {
         let mut effects = Vec::new();
         let ticket = self.dialogs.request_confirm(
             ConfirmConfig {
-                title: Text::key("dialog.closeGameTitle"),
-                message: held.question(b, game),
+                title: Text::with("dialog.closeGameTitle", [("game", game)]),
+                message: held.outcome(b),
                 confirm_label: Some(Text::key("dialog.closeGameConfirm")),
                 confirm_color: None,
             },

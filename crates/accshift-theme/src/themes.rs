@@ -750,8 +750,10 @@ pub fn theme_application(
         ),
         (
             "--bg-overlay",
-            if surfaces.is_liquid {
-                format!("rgb({bg_rgb} / 0.94)")
+            // Its card colour is a white film: light text needs the window's.
+            if theme.liquid {
+                let opacity = if surfaces.is_liquid { 0.94 } else { 1.0 };
+                format!("rgb({bg_rgb} / {})", n(opacity))
             } else {
                 format!("rgb({bg_card_rgb} / {})", n(surfaces.overlay_opacity))
             },

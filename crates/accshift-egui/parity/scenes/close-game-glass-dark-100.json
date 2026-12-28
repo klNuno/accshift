@@ -1,0 +1,78 @@
+{
+  "id": "close-game-glass-dark-100",
+  "scenario": "demo",
+  "os": "windows",
+  "viewport": {
+    "width": 860,
+    "height": 440,
+    "scale": 1
+  },
+  "theme": "glass-dark",
+  "locale": "en",
+  "steamGame": "Counter-Strike 2",
+  "steps": [
+    {
+      "wait": 600
+    },
+    {
+      "click": [
+        315,
+        152
+      ]
+    },
+    {
+      "wait": 600
+    },
+    {
+      "click": [
+        315,
+        152
+      ]
+    },
+    {
+      "wait": 900
+    },
+    {
+      "move": [
+        60,
+        420
+      ]
+    },
+    {
+      "wait": 300
+    },
+    {
+      "shot": "question"
+    },
+    {
+      "key": "Tab"
+    },
+    {
+      "wait": 300
+    },
+    {
+      "shot": "question-tab"
+    },
+    {
+      "move": [
+        446,
+        254
+      ]
+    },
+    {
+      "wait": 300
+    },
+    {
+      "shot": "question-hover"
+    },
+    {
+      "key": "Escape"
+    },
+    {
+      "wait": 300
+    },
+    {
+      "shot": "refused"
+    }
+  ]
+}

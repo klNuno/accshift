@@ -226,11 +226,10 @@ fn a_running_game_is_named_before_any_switch_closes_it() {
         wait(&mut app, &ctx, idle);
         assert_eq!(signed_in(&mock), before, "{way}: switched without asking");
         let dialog = app.dialogs.confirm_dialog();
-        let message = &dialog
-            .unwrap_or_else(|| panic!("{way}: no question"))
-            .message;
-        assert_eq!(message.key_str(), Some("dialog.closeGameMessage"), "{way}");
-        assert_eq!(message.param("game"), Some(&GAME.into()), "{way}");
+        let dialog = dialog.unwrap_or_else(|| panic!("{way}: no question"));
+        let key = dialog.message.key_str();
+        assert_eq!(key, Some("dialog.closeGameMessage"), "{way}");
+        assert_eq!(dialog.title.param("game"), Some(&GAME.into()), "{way}");
         assert!(app.toasts().toasts().is_empty(), "{way}");
 
         answer(&mut app, &ctx, DialogEvent::Confirm);
@@ -261,10 +260,8 @@ fn a_yes_about_one_game_asks_again_over_another() {
         wait(&mut app, &ctx, idle);
         assert_eq!(signed_in(&mock), before, "{way}: closed the other game");
         let dialog = app.dialogs.confirm_dialog();
-        let message = &dialog
-            .unwrap_or_else(|| panic!("{way}: no question"))
-            .message;
-        assert_eq!(message.param("game"), Some(&"Hades".into()), "{way}");
+        let title = &dialog.unwrap_or_else(|| panic!("{way}: no question")).title;
+        assert_eq!(title.param("game"), Some(&"Hades".into()), "{way}");
     }
 }
 
@@ -406,15 +403,13 @@ fn held_back(ctx: &Context, (way, start): Way) -> (AppModel, Arc<MockBackend>) {
         app.dialogs.confirm_dialog().is_some() || done(app) != (false, false, 0, false)
     });
     let dialog = app.dialogs.confirm_dialog();
-    let message = &dialog
-        .unwrap_or_else(|| panic!("{way}: no question"))
-        .message;
+    let dialog = dialog.unwrap_or_else(|| panic!("{way}: no question"));
     assert_eq!(
-        message.key_str(),
+        dialog.message.key_str(),
         Some("dialog.closeGameContinueMessage"),
         "{way}"
     );
-    assert_eq!(message.param("game"), Some(&GAME.into()), "{way}");
+    assert_eq!(dialog.title.param("game"), Some(&GAME.into()), "{way}");
     assert_eq!(done(&app), (false, false, 0, false), "{way}");
     (app, mock)
 }
