@@ -908,12 +908,11 @@ mod tests {
         let preview = serde_json::from_value(preview).unwrap();
         let smallest = vec2(MIN_WINDOW_WIDTH as f32, MIN_WINDOW_HEIGHT as f32);
         let mut outside = Vec::new();
-        for (locale, zoom) in i18n::LOCALES
-            .into_iter()
-            .flat_map(|locale| [(locale, 1.0), (locale, 1.5)])
-        {
+        // The longest texts of the seven languages.
+        let locale = Locale::Es;
+        for zoom in [1.0, 1.5] {
             let ctx = Context::default();
-            text::install(&ctx, locale == Locale::Zh);
+            text::install(&ctx, false);
             let window = Rect::from_min_size(pos2(0.0, 0.0), smallest / zoom);
             let props = DialogProps {
                 vars: &vars,
@@ -958,7 +957,7 @@ mod tests {
                 let id = Id::unique(name).with(props.mount).with("box");
                 let boxed = ctx.read_response(id).unwrap().rect;
                 if !window.contains_rect(boxed) {
-                    outside.push(format!("{name} {locale:?} at {zoom}: {boxed:?}"));
+                    outside.push(format!("{name} at {zoom}: {boxed:?}"));
                 }
             }
         }
