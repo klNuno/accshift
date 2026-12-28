@@ -855,6 +855,81 @@ mod tests {
         assert_eq!(c.children[1].min.y, 247.5);
     }
 
+    // Regression: a body capped at a share of the window, or not at all,
+    // pushed the actions out of a small one.
+    #[test]
+    fn every_dialog_fits_the_smallest_window() {
+        use crate::app::theme_editor::ThemeEditor;
+        use accshift_core::config::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+
+        let registry = accshift_theme::ThemeRegistry::new();
+        let theme = registry.theme(Some("glass-dark"));
+        let vars = Vars::new(&ResolvedTheme::new(&accshift_theme::theme_application(
+            &theme, 100.0, true,
+        )));
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("../../../parity/data/demo.json")).unwrap();
+        let preview = data["commands"]["descriptor_preview_file"][0]["result"].clone();
+        let preview = serde_json::from_value(preview).unwrap();
+        let smallest = vec2(MIN_WINDOW_WIDTH as f32, MIN_WINDOW_HEIGHT as f32);
+        let mut outside = Vec::new();
+        for (locale, zoom) in i18n::LOCALES
+            .into_iter()
+            .flat_map(|locale| [(locale, 1.0), (locale, 1.5)])
+        {
+            let ctx = Context::default();
+            text::install(&ctx, locale == Locale::Zh);
+            let window = Rect::from_min_size(pos2(0.0, 0.0), smallest / zoom);
+            let props = DialogProps {
+                vars: &vars,
+                locale,
+                viewport: window,
+                focus_visible: false,
+                dark: true,
+                mount: 1,
+            };
+            let message = i18n::translate(locale, "settings.backupRestartUnknown");
+            let mut editor = ThemeEditor::new(
+                accshift_theme::built_in_documents()[0].clone(),
+                100.0,
+                props.mount,
+            );
+            // The faces load over the first frames.
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let notice = Notice {
+                        title: &i18n::translate(locale, "settings.backupRestartTitle"),
+                        message: &message,
+                        error: Some(&message),
+                        button_label: &i18n::translate(locale, "settings.backupRestartNow"),
+                        button_bg: vars.accent,
+                        button_fg: WHITE,
+                    };
+                    notice_dialog(ui, &props, &notice);
+                    let state = PreviewState {
+                        preview: &preview,
+                        busy: false,
+                    };
+                    descriptor_preview_dialog(ui, &props, &state);
+                    theme_editor_dialog(ui, &props, &registry, WHITE, &mut editor);
+                });
+                out.textures_delta.clear();
+            }
+            for name in [NOTICE_ID, PREVIEW_ID, THEME_EDITOR_ID] {
+                let id = Id::unique(name).with(props.mount).with("box");
+                let boxed = ctx.read_response(id).unwrap().rect;
+                if !window.contains_rect(boxed) {
+                    outside.push(format!("{name} {locale:?} at {zoom}: {boxed:?}"));
+                }
+            }
+        }
+        assert!(outside.is_empty(), "{}", outside.join("\n"));
+    }
+
     #[test]
     fn confirm_colours_resolve_like_the_css() {
         let registry = accshift_theme::ThemeRegistry::new();
