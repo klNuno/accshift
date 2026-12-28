@@ -908,8 +908,8 @@ mod tests {
         let preview = serde_json::from_value(preview).unwrap();
         let smallest = vec2(MIN_WINDOW_WIDTH as f32, MIN_WINDOW_HEIGHT as f32);
         let mut outside = Vec::new();
-        // The longest texts of the seven languages.
-        let locale = Locale::Es;
+        // Its restart message is the longest of the seven languages.
+        let locale = Locale::Fr;
         for zoom in [1.0, 1.5] {
             let ctx = Context::default();
             text::install(&ctx, false);
