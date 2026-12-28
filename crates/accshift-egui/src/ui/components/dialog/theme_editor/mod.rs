@@ -304,7 +304,7 @@ pub fn theme_editor_dialog(
         &title,
         None,
         width,
-        &[(body_h, 0.0), (actions_h, 0.0)],
+        &[(body_h, 0.0), (actions_h, ACTIONS_TOP)],
         |ui, column| {
             let viewport = column.children[0];
             let mut content = ui.new_child(UiBuilder::new().max_rect(viewport));

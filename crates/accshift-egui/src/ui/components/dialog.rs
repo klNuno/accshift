@@ -4,12 +4,13 @@
 //! ```text
 //! .overlay     fixed, inset 0, rgba(0,0,0,.5), backdrop-filter:
 //!              blur(var(--overlay-blur)), overlay-fade-in 100ms ease-out
-//!   .dialog    centred, padding 16, --bg-overlay under --card-bg-image,
-//!              --border, radius 8, 0 16px 48px rgba(0,0,0,.4), a column
-//!              with 12 px gaps, dialog-slide-in 120ms ease-out
-//!     .title   13 px 600 --fg
+//!   .dialog    centred, padding 20, --bg-overlay made opaque under
+//!              --card-bg-image, --border, radius 12, 0 16px 48px
+//!              rgba(0,0,0,.4), a column with 12 px gaps, dialog-slide-in
+//!              120ms ease-out
+//!     .title   15 px 600 --fg
 //!     ...      the message, or the field and its counter
-//!     .actions flex-end, 8 px gaps
+//!     .actions flex-end, 8 px gaps, 4 px further down
 //! ```
 //!
 //! Keys (read for the whole window): Escape cancels, Tab and Shift+Tab
@@ -55,8 +56,16 @@ use crate::ui::text::{self, LineHeight, TextAlign, TextStyle};
 
 /// `.dialog { gap: 12px }`.
 const GAP: f32 = 12.0;
-/// `.dialog { padding: 16px }`.
-const PADDING: f32 = 16.0;
+/// `.dialog { padding: 20px }`.
+const PADDING: f32 = 20.0;
+/// `.dialog { border-radius: 12px }`.
+const RADIUS: f32 = 12.0;
+/// `.actions { margin-top: 4px }`.
+const ACTIONS_TOP: f32 = 4.0;
+/// A button: `height: 32px; padding: 0 14px; border-radius: 7px`.
+const BUTTON_H: f32 = 32.0;
+const BUTTON_PAD: f32 = 14.0;
+const BUTTON_RADIUS: f32 = 7.0;
 /// `.actions { gap: 8px }`.
 const ACTIONS_GAP: f32 = 8.0;
 /// Kept free above and below a dialog as tall as the window, as at its sides.
@@ -131,19 +140,17 @@ struct Button<'a> {
     id: Id,
     label: &'a str,
     font: TextStyle,
-    /// `border-width`, 0 for the filled buttons.
-    border: f32,
     enabled: bool,
     /// `transition: all 100ms`; the preview dialog's buttons have none.
     eased: bool,
 }
 
 impl Button<'_> {
-    /// `padding: 6px 12px` around the text, plus the border.
+    /// The text and its side padding.
     fn width(&self, ctx: &Context) -> f32 {
         let ppp = ctx.pixels_per_point();
         let text = text::measure(ctx, self.label, &self.font).unwrap_or(0.0);
-        snap::content_width(text, ppp) + 24.0 + 2.0 * snap::border_width(self.border, ppp)
+        snap::content_width(text, ppp) + 2.0 * BUTTON_PAD
     }
 }
 
@@ -151,7 +158,6 @@ impl Button<'_> {
 struct ButtonLook {
     background: Rgba,
     color: Rgba,
-    border_color: Rgba,
     opacity: f32,
 }
 
@@ -224,22 +230,17 @@ fn button(
     ui.with_visual_transform(transform, |ui| {
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(target.opacity);
-        let bw = snap::border_width(b.border, ppp);
         BoxStyle {
             background: bg,
-            radius: Corners::all(4.0),
-            border: Border::all(bw, target.border_color),
+            radius: Corners::all(BUTTON_RADIUS),
             ..BoxStyle::default()
         }
         .paint(&painter, boxed);
-        // A button centres its content: `padding: 6px 12px` and the border
-        // around an 18 px line.
         let line = b.font.line_box(&ctx).map_or(18.0, |l| l.height);
-        let content_h = rect.height() - 2.0 * bw - 12.0;
-        let top = rect.top() + bw + 6.0 + snap::centre(content_h, line, ppp);
+        let top = rect.top() + snap::centre(rect.height(), line, ppp);
         let text_rect = Rect::from_min_max(
-            pos2(rect.left() + bw + 12.0, top),
-            pos2(rect.right() - bw - 12.0, top + line),
+            pos2(rect.left() + BUTTON_PAD, top),
+            pos2(rect.right() - BUTTON_PAD, top + line),
         );
         let font = b
             .font
@@ -250,20 +251,15 @@ fn button(
         text::paint(&painter, text_rect, b.label, &font);
     });
     if focused && props.focus_visible {
-        // `FocusRingOffset`: a border of a device pixel or more gives the
-        // ring one device pixel inward, and the radii shrink with it.
-        let inset = if snap::border_width(b.border, ppp) * ppp >= 1.0 {
-            1.0 / ppp
-        } else {
-            0.0
-        };
-        auto_ring(
-            ui.painter(),
-            boxed.shrink(inset),
-            4.0 - inset,
-            props.dark,
-            ppp,
-        );
+        // `outline: 2px solid var(--fg-muted); outline-offset: 2px`: the
+        // surface shows between the button and its ring.
+        let width = snap::border_width(2.0, ppp);
+        BoxStyle {
+            radius: Corners::all(BUTTON_RADIUS + 2.0 * width),
+            border: Border::all(width, props.vars.fg_muted),
+            ..BoxStyle::default()
+        }
+        .paint(ui.painter(), boxed.expand(2.0 * width));
     }
     Pressed {
         clicked: b.enabled && response.clicked(),
@@ -337,8 +333,8 @@ fn column(
 }
 
 fn title_style(v: &Vars) -> TextStyle {
-    TextStyle::new(13.0, 600)
-        .line_height(LineHeight::Px(19.5))
+    TextStyle::new(15.0, 600)
+        .line_height(LineHeight::Px(21.0))
         .color(v.fg.to_color32())
 }
 
@@ -414,9 +410,9 @@ fn base<R>(
             let boxed = snap::rect(column.boxed, ppp);
             child.interact(boxed, id.with("box"), Sense::click());
             BoxStyle {
-                background: v.bg_overlay,
+                background: v.bg_dialog(),
                 images: v.card_bg_image.clone(),
-                radius: Corners::all(8.0),
+                radius: Corners::all(RADIUS),
                 border: Border::all(border, v.border),
                 shadows: vec![BoxShadow {
                     offset: vec2(0.0, 16.0),
@@ -461,27 +457,21 @@ fn trap_focus(ctx: &Context, order: &[Id], focused: Option<Id>) {
     ctx.memory_mut(|m| m.request_focus(order[next]));
 }
 
-fn cancel_button<'a>(id: Id, label: &'a str, v: &Vars) -> Button<'a> {
+fn cancel_button(id: Id, label: &str) -> Button<'_> {
     Button {
         id,
         label,
-        font: TextStyle::new(12.0, 400).line_height(LineHeight::Px(18.0)),
-        border: v.border_px(),
+        font: TextStyle::new(12.0, 500).line_height(LineHeight::Px(18.0)),
         enabled: true,
         eased: true,
     }
 }
 
-/// `.btn-cancel`: transparent, `--fg-muted`; hover `--bg-muted`, `--fg`.
+/// `.btn-cancel`: `--fg` on a tenth of itself, a sixth on hover.
 fn cancel_look(v: &Vars) -> impl Fn(bool) -> ButtonLook + '_ {
     move |hovered| ButtonLook {
-        background: if hovered {
-            v.bg_muted
-        } else {
-            Rgba::TRANSPARENT
-        },
-        color: if hovered { v.fg } else { v.fg_muted },
-        border_color: v.border,
+        background: v.fg.alpha(if hovered { 0.16 } else { 0.1 }),
+        color: v.fg,
         opacity: 1.0,
     }
 }
@@ -492,7 +482,7 @@ fn cancel_look(v: &Vars) -> impl Fn(bool) -> ButtonLook + '_ {
 pub const CONFIRM_ID: &str = "accshift-confirm-dialog";
 pub const INPUT_ID: &str = "accshift-input-dialog";
 /// The confirm dialog: `width: min(360px, 100vw - 24px)`, the message
-/// in 12 px `--fg-muted` (`line-height: 1.35`, `pre-line`), Cancel and the
+/// in 13 px `--fg-muted` (`line-height: 1.45`, `pre-line`), Cancel and the
 /// confirm button in `--confirm-bg` (the danger red by default). A message too
 /// tall for the window scrolls, so the buttons stay in it.
 pub fn confirm_dialog(
@@ -512,22 +502,20 @@ pub fn confirm_dialog(
     let width = 360f32.min(crate::zoom::viewport(&ctx).x - 24.0);
     let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
-    let message_style = TextStyle::new(12.0, 400)
-        .line_height(LineHeight::Px(16.2))
+    let message_style = TextStyle::new(13.0, 400)
+        .line_height(LineHeight::Px(19.0))
         .color(v.fg_muted.to_color32());
-    let cancel = cancel_button(id.with("cancel"), &cancel_label, v);
+    let cancel = cancel_button(id.with("cancel"), &cancel_label);
     let confirm = Button {
         id: id.with("confirm"),
         label: &confirm_label,
         font: TextStyle::new(12.0, 600).line_height(LineHeight::Px(18.0)),
-        border: 0.0,
         enabled: true,
         eased: true,
     };
-    let actions_h = 30.0 + 2.0 * snap::border_width(cancel.border, ppp);
     let order = [cancel.id, confirm.id];
     let title_h = text_height(&ctx, &title, &title_style(v), inner);
-    let around = 2.0 * (MARGIN + border + PADDING + GAP) + title_h + actions_h;
+    let around = 2.0 * (MARGIN + border + PADDING + GAP) + title_h + ACTIONS_TOP + BUTTON_H;
     let room = (props.viewport.height() - around).max(0.0);
     let mut message_w = inner;
     let mut message_h = text_height(&ctx, &message, &message_style, message_w);
@@ -551,7 +539,7 @@ pub fn confirm_dialog(
         width,
         &[
             (if scrolls { room } else { message_h }, 0.0),
-            (actions_h, 0.0),
+            (BUTTON_H, ACTIONS_TOP),
         ],
         |ui, column| {
             if ctx.data(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
@@ -596,7 +584,6 @@ pub fn confirm_dialog(
                     } else {
                         WHITE
                     },
-                    border_color: Rgba::TRANSPARENT,
                     opacity: 1.0,
                 },
                 true,
@@ -652,8 +639,8 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
     let width = 360f32.min(crate::zoom::viewport(&ctx).x - 24.0);
     let border = snap::border_width(v.border_px(), ppp);
     let inner = width - 2.0 * (border + PADDING);
-    let message_style = TextStyle::new(12.0, 400)
-        .line_height(LineHeight::Px(16.2))
+    let message_style = TextStyle::new(13.0, 400)
+        .line_height(LineHeight::Px(19.0))
         .color(v.fg_muted.to_color32());
     let error_style = message_style.clone().color(v.danger.to_color32());
     let mut children = vec![(text_height(&ctx, message, &message_style, inner), 0.0)];
@@ -664,11 +651,10 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
         id: id.with("ok"),
         label: button_label,
         font: TextStyle::new(12.0, 600).line_height(LineHeight::Px(18.0)),
-        border: 0.0,
         enabled: true,
         eased: true,
     };
-    children.push((30.0, 0.0));
+    children.push((BUTTON_H, ACTIONS_TOP));
     let focused = ctx.memory(|m| m.focused());
     trap_focus(&ctx, &[ok.id], focused);
     // Escape closes nothing here; no widget under the modal takes it.
@@ -715,7 +701,6 @@ pub fn notice_dialog(ui: &mut Ui, props: &DialogProps, notice: &Notice) -> bool 
                     } else {
                         button_fg
                     },
-                    border_color: Rgba::TRANSPARENT,
                     opacity: 1.0,
                 },
                 true,
@@ -749,23 +734,21 @@ pub fn input_dialog(
         .color(v.fg_muted.to_color32())
         .align(TextAlign::Right);
     let count_h = count_style.line_box(&ctx).map_or(15.0, |l| l.height);
-    let cancel = cancel_button(id.with("cancel"), &cancel_label, v);
+    let cancel = cancel_button(id.with("cancel"), &cancel_label);
     let ok = Button {
         id: id.with("ok"),
         label: &ok_label,
         font: TextStyle::new(12.0, 500).line_height(LineHeight::Px(18.0)),
-        border: 0.0,
         enabled: state.can_submit(),
         eased: true,
     };
-    let actions_h = 30.0 + 2.0 * snap::border_width(cancel.border, ppp);
     let input_id = id.with("input");
     let mut children = vec![(field.height(ppp), 0.0)];
     if count.is_some() {
         // `.char-count { margin-top: -8px }`.
         children.push((count_h, -8.0));
     }
-    children.push((actions_h, 0.0));
+    children.push((BUTTON_H, ACTIONS_TOP));
     let mut order = vec![input_id, cancel.id];
     if ok.enabled {
         order.push(ok.id);
@@ -822,7 +805,6 @@ pub fn input_dialog(
                         v.fg
                     },
                     color: v.bg_solid,
-                    border_color: Rgba::TRANSPARENT,
                     opacity: if ok.enabled { 1.0 } else { 0.4 },
                 },
                 true,

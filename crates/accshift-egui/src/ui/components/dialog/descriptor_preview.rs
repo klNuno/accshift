@@ -536,17 +536,15 @@ pub fn descriptor_preview_dialog(
         content_h = blocks_height(&body);
     }
     let body_h = content_h.min(max_h);
-    let mut cancel = cancel_button(id.with("cancel"), &cancel_label, v);
+    let mut cancel = cancel_button(id.with("cancel"), &cancel_label);
     cancel.eased = false;
     let confirm = Button {
         id: id.with("confirm"),
         label: &confirm_label,
         font: TextStyle::new(12.0, 600).line_height(LineHeight::Px(18.0)),
-        border: 0.0,
         enabled: preview.blocked.is_empty() && !state.busy,
         eased: false,
     };
-    let actions_h = 30.0 + 2.0 * snap::border_width(cancel.border, ppp);
     let mut order = vec![cancel.id];
     if confirm.enabled {
         order.push(confirm.id);
@@ -563,7 +561,7 @@ pub fn descriptor_preview_dialog(
         &title,
         None,
         width,
-        &[(body_h, 0.0), (actions_h, 0.0)],
+        &[(body_h, 0.0), (BUTTON_H, ACTIONS_TOP)],
         |ui, column| {
             let viewport = column.children[0];
             let mut content = ui.new_child(UiBuilder::new().max_rect(viewport));
@@ -614,7 +612,6 @@ pub fn descriptor_preview_dialog(
                 |hovered| ButtonLook {
                     background: if hovered { dim(v.fg) } else { v.fg },
                     color: if hovered { dim(v.bg_solid) } else { v.bg_solid },
-                    border_color: Rgba::TRANSPARENT,
                     opacity: if confirm.enabled { 1.0 } else { 0.5 },
                 },
                 false,

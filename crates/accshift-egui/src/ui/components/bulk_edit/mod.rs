@@ -8,7 +8,7 @@
 //!               popover), the count; 8 px gaps
 //!   .bar-right  Cancel, Next
 //! .overlay      fixed, --z-dialog, rgba(0,0,0,.5), blur(4px), fade 100ms
-//!   .dialog     440 px, padding 16, --bg-overlay, radius 10, 14 px gaps
+//!   .dialog     440 px, padding 16, --bg-overlay made opaque, radius 10, 14 px gaps
 //!     header    Settings, the count
 //!     body      two tri-state rows, the launch options, the warning
 //!     actions   Back, Apply

@@ -84,6 +84,8 @@ pub struct Scene {
     pub streaming: bool,
     /// `cs2`: the CS2 bridge is enabled and answers with these rows.
     pub cs2: Option<Vec<serde_json::Value>>,
+    /// `steamGame`: the Steam game that runs, by name.
+    pub steam_game: Option<String>,
     /// `onboarding`: the first-run onboarding was never completed.
     pub onboarding: bool,
     /// `fail`: commands that fail, with their error message.
@@ -244,6 +246,7 @@ pub fn load(path: &Path) -> Result<Scene, String> {
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
         cs2: v.get("cs2").and_then(|x| x.as_array()).cloned(),
+        steam_game: s("steamGame"),
         onboarding: v
             .get("onboarding")
             .and_then(|x| x.as_bool())
@@ -981,6 +984,7 @@ impl Screen {
             seed: scene.seed.clone(),
             streaming: scene.streaming,
             cs2: scene.cs2.clone(),
+            steam_game: scene.steam_game.clone(),
             onboarding: scene.onboarding,
             failures: scene.fail.clone(),
             failures_once: scene.fail_once.clone(),

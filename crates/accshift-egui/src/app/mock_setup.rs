@@ -20,6 +20,8 @@ pub struct MockSetup {
     pub streaming: bool,
     /// The CS2 bridge rows, the bridge enabled.
     pub cs2: Option<Vec<Value>>,
+    /// The Steam game that runs.
+    pub steam_game: Option<String>,
     /// The first-run onboarding was never completed.
     pub onboarding: bool,
     /// Commands that fail, with their message.

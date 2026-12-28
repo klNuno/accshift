@@ -315,6 +315,9 @@ impl AppModel {
             .map_err(|e| format!("{}: {e}", file.display()))?;
         mock.set_streaming(setup.streaming);
         mock.set_cs2(setup.cs2.clone());
+        if let Some(game) = &setup.steam_game {
+            mock.run_steam_game(game);
+        }
         mock.set_onboarding(setup.onboarding);
         mock.set_setup(setup.setup.clone());
         mock.set_wallpaper(
