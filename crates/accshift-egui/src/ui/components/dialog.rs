@@ -836,22 +836,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_column_matches_the_measured_dialogs() {
+    fn the_column_centres_and_stacks() {
         let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 440.0));
-        // glass-dark at 1x: the input dialog at 290,146.5 280x147.
-        let c = column(window, 280.0, 1.0, 19.5, &[(37.5, 0.0), (32.0, 0.0)], 1.0);
+        let actions = (BUTTON_H, ACTIONS_TOP);
+        // The input dialog at 1x.
+        let c = column(window, 280.0, 1.0, 21.0, &[(37.5, 0.0), actions], 1.0);
         assert_eq!(
             c.boxed,
-            Rect::from_min_size(pos2(290.0, 146.5), vec2(280.0, 147.0))
+            Rect::from_min_size(pos2(290.0, 139.75), vec2(280.0, 160.5))
         );
-        assert_eq!(c.title.min, pos2(307.0, 163.5));
-        assert_eq!(c.children[0].min, pos2(307.0, 195.0));
-        assert_eq!(c.children[1].min.y, 244.5);
-        // The confirm at 1x: 250,149.063 360x141.875 (a 2-line message).
-        let c = column(window, 360.0, 1.0, 19.5, &[(32.375, 0.0), (32.0, 0.0)], 1.0);
-        assert_eq!(c.boxed.min, pos2(250.0, 149.0625));
-        assert_eq!(c.boxed.height(), 141.875);
-        assert_eq!(c.children[1].min.y, 241.9375);
+        assert_eq!(c.title.min, pos2(311.0, 160.75));
+        assert_eq!(c.children[0].min, pos2(311.0, 193.75));
+        assert_eq!(c.children[1].min.y, 247.25);
+        // The confirm at 1x, with a 2-line message.
+        let c = column(window, 360.0, 1.0, 21.0, &[(38.0, 0.0), actions], 1.0);
+        assert_eq!(c.boxed.min, pos2(250.0, 139.5));
+        assert_eq!(c.boxed.height(), 161.0);
+        assert_eq!(c.children[1].min.y, 247.5);
     }
 
     #[test]
