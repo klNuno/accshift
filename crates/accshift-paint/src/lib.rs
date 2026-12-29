@@ -1,6 +1,7 @@
 //! CSS boxes painted the way Chromium (Skia) paints them, on its device-pixel
 //! grid ([`snap`]), from CSS values ([`css`]), with the liquid glass
-//! ([`liquid`]) and the bitmaps drawn small ([`resample`]).
+//! ([`liquid`]), the bitmaps drawn small ([`resample`]) and the zoomed app
+//! ([`bilinear`]).
 //!
 //! A crate of its own because its loops run per pixel: the app is compiled
 //! for size, this for speed (`[profile.release.package.accshift-paint]`).
@@ -37,6 +38,7 @@
 //! [`paint_image`] draws a texture into a rounded rect, [`paint_clipped`]
 //! clips arbitrary egui shapes to one (`overflow: hidden` with a radius).
 
+pub mod bilinear;
 mod clip;
 pub mod css;
 mod geometry;

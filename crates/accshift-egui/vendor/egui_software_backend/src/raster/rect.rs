@@ -78,7 +78,6 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
         min_uv += uv_step * 0.5; // Raster at pixel centers
 
         let ts_min = min_uv * texture.fsize;
-        let ts_max = max_uv * texture.fsize;
 
         let use_nearest_sampling = {
             let ss_step = uv_step * texture.fsize;
@@ -92,8 +91,11 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
             steps_are_1px && start_on_texture_px_center
         };
 
-        let no_texture_wrap_or_overflow =
-            (ts_max.x as usize) < texture.width && (ts_max.y as usize) < texture.height;
+        // The texels of the pixels drawn, a whole texture's last ones included.
+        let no_texture_wrap_or_overflow = ts_min.x >= 0.0
+            && ts_min.y >= 0.0
+            && ts_min.x as usize + max_x - min_x <= texture.width
+            && ts_min.y as usize + max_y - min_y <= texture.height;
 
         if use_nearest_sampling && no_texture_wrap_or_overflow {
             // Can just directly blend the texture over the dst buffer, no need to sample with uv

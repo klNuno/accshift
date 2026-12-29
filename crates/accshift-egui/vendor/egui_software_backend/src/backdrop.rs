@@ -7,7 +7,7 @@
 //! Callers mark the three points in the shape stream with paint callbacks the
 //! renderer's classifier turns into [`BackdropOp`]s.
 
-use alloc::{vec, vec::Vec};
+use alloc::{borrow::Cow, vec, vec::Vec};
 
 /// What a paint callback asks of the renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,11 +36,22 @@ pub enum BackdropOp {
     /// the last [`BackdropOp::Root`] (the `.app-shell`), landed on what came
     /// before it. `sigma` is in device pixels. What follows draws on top,
     /// unfiltered. A frame with a filter ignores [`BackdropOp::Begin`].
+    ///
+    /// Under an `amount` of one the filter is fading: the frame goes from
+    /// the element as it is to the filter at half its strength, then to all
+    /// of it. Both are drawn once and mixed, a fade never blurs per frame.
     Filter {
         sigma: f32,
         saturate: f32,
         scale: f32,
+        amount: f32,
     },
+    /// Opens a veil: what draws up to [`BackdropOp::VeilEnd`] belongs to the
+    /// filtered element alone and comes with the filter. Without a filter it
+    /// does not show.
+    Veil,
+    /// Closes the veil.
+    VeilEnd,
 }
 
 /// An element's rounded border box, in device pixels.
@@ -169,7 +180,8 @@ pub fn blur(src: &[[u8; 4]], width: usize, height: usize, sigma: f32) -> Vec<[u8
 /// A CSS `filter: blur() saturate()` then a `scale()` about the centre, on
 /// premultiplied pixels. Unlike a backdrop, the element is transparent
 /// beyond its edges, so the blur fades out there.
-pub fn filter(
+#[cfg(test)]
+fn filter(
     src: &[[u8; 4]],
     width: usize,
     height: usize,
@@ -183,32 +195,186 @@ pub fn filter(
         // entrance starts at opacity 0 under its widest blur.
         return vec![[0u8; 4]; width * height];
     }
-    let mut img = if sigma > 0.0 && width > 0 && height > 0 {
-        // Transparent margins wider than the kernel at every scale.
-        let pad = (3.0 * sigma) as usize + 4;
-        let (pw, ph) = (width + 2 * pad, height + 2 * pad);
-        let mut padded = vec![[0u8; 4]; pw * ph];
-        for y in 0..height {
-            let at = (y + pad) * pw + pad;
-            padded[at..at + width].copy_from_slice(&src[y * width..(y + 1) * width]);
-        }
-        let blurred = blur(&padded, pw, ph, sigma);
-        let mut out = Vec::with_capacity(width * height);
-        for y in 0..height {
-            let at = (y + pad) * pw + pad;
-            out.extend_from_slice(&blurred[at..at + width]);
-        }
-        out
+    Shrunk::new(src, width, height, sigma).filtered(1.0, saturate, scale)
+}
+
+/// The filter at half its strength and at all of it, for a fade: `plain` is
+/// the element without its veil, `veiled` with it (the same pixels when it
+/// has none). Half way, half of the veil shows.
+pub(crate) fn filter_halves(
+    plain: &[[u8; 4]],
+    veiled: &[[u8; 4]],
+    [width, height]: [usize; 2],
+    sigma: f32,
+    saturate: f32,
+    scale: f32,
+) -> [Vec<[u8; 4]>; 2] {
+    let full = Shrunk::new(veiled, width, height, sigma);
+    let half = if core::ptr::eq(plain, veiled) {
+        None
     } else {
-        src.to_vec()
+        let mut half = Shrunk::new(plain, width, height, sigma);
+        let bare = core::mem::take(&mut half.pixels);
+        mix(&mut half.pixels, &bare, &full.pixels, 0.5);
+        Some(half)
     };
-    if saturate != 1.0 {
-        saturate_pixels(&mut img, saturate);
+    let half =
+        half.as_ref()
+            .unwrap_or(&full)
+            .filtered(0.5, (1.0 + saturate) / 2.0, (1.0 + scale) / 2.0);
+    [half, full.filtered(1.0, saturate, scale)]
+}
+
+/// An element with transparent margins, halved as [`blur`] does until its
+/// sigma is small enough. The saturation and the way back to the full size
+/// happen on these few pixels, in one pass.
+struct Shrunk {
+    pixels: Vec<[u8; 4]>,
+    /// The size of `pixels`.
+    size: [usize; 2],
+    /// The blur left to do at that size.
+    sigma: f32,
+    /// The element's size and the margin around it, before the halvings.
+    element: [usize; 2],
+    pad: usize,
+}
+
+impl Shrunk {
+    fn new(src: &[[u8; 4]], width: usize, height: usize, sigma: f32) -> Shrunk {
+        // Transparent margins wider than the kernel at every scale.
+        let pad = if sigma > 0.0 {
+            (3.0 * sigma) as usize + 4
+        } else {
+            1
+        };
+        let (mut w, mut h) = (width + 2 * pad, height + 2 * pad);
+        let mut sigma = sigma.max(0.0);
+        let mut pixels: Option<Vec<[u8; 4]>> = None;
+        while sigma > MAX_SIGMA {
+            let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+            pixels = Some(match pixels {
+                Some(img) => halve(&img, w, h, nw, nh),
+                None => halve_padded(src, width, height, pad, nw, nh),
+            });
+            sigma *= nw as f32 / w as f32;
+            w = nw;
+            h = nh;
+        }
+        let pixels = pixels.unwrap_or_else(|| {
+            let mut padded = vec![[0u8; 4]; w * h];
+            for (y, row) in src.chunks(width.max(1)).enumerate() {
+                let at = (y + pad) * w + pad;
+                padded[at..at + width].copy_from_slice(row);
+            }
+            padded
+        });
+        Shrunk {
+            pixels,
+            size: [w, h],
+            sigma,
+            element: [width, height],
+            pad,
+        }
     }
-    if scale != 1.0 && width > 0 && height > 0 {
-        img = scale_about_centre(&img, width, height, scale);
+
+    /// The element at its size again, blurred by `strength` times its sigma,
+    /// saturated and scaled about its centre.
+    fn filtered(&self, strength: f32, saturate: f32, scale: f32) -> Vec<[u8; 4]> {
+        let [w, h] = self.size;
+        let sigma = self.sigma * strength;
+        let mut img = Cow::Borrowed(&self.pixels);
+        if sigma > 0.0 {
+            let kernel = kernel(sigma);
+            let rows = convolve_rows(&img, w, h, &kernel);
+            img = Cow::Owned(convolve_columns(&rows, w, h, &kernel));
+        }
+        if saturate != 1.0 {
+            saturate_pixels(img.to_mut(), saturate);
+        }
+        let taps = |n: usize, small: usize| -> Vec<Tap> {
+            let centre = n as f32 / 2.0;
+            let ratio = small as f32 / (n + 2 * self.pad) as f32;
+            (0..n)
+                .map(|i| {
+                    let at = (i as f32 + 0.5 - centre) / scale + centre + self.pad as f32;
+                    let at = (at * ratio - 0.5).max(0.0);
+                    let first = (at as usize).min(small - 1);
+                    Tap {
+                        first,
+                        second: (first + 1).min(small - 1),
+                        weight: ((at - first as f32) * 256.0 + 0.5).clamp(0.0, 256.0) as u32,
+                    }
+                })
+                .collect()
+        };
+        let [width, height] = self.element;
+        let mut out = vec![[0u8; 4]; width * height];
+        if out.is_empty() {
+            return out;
+        }
+        let (columns, rows) = (taps(width, w), taps(height, h));
+        for_rows(&mut out, width, |y, out| {
+            let Tap {
+                first,
+                second,
+                weight,
+            } = rows[y];
+            // The two source rows mixed, eight more bits kept.
+            let line: Vec<[u32; 4]> = img[first * w..(first + 1) * w]
+                .iter()
+                .zip(&img[second * w..(second + 1) * w])
+                .map(|(a, b)| {
+                    core::array::from_fn(|c| a[c] as u32 * (256 - weight) + b[c] as u32 * weight)
+                })
+                .collect();
+            for (px, tap) in out.iter_mut().zip(&columns) {
+                let (a, b) = (&line[tap.first], &line[tap.second]);
+                *px = core::array::from_fn(|c| {
+                    ((a[c] * (256 - tap.weight) + b[c] * tap.weight + 32768) >> 16) as u8
+                });
+            }
+        });
+        out
     }
-    img
+}
+
+/// The two pixels a bilinear sample reads, and the second one's share of
+/// 256.
+struct Tap {
+    first: usize,
+    second: usize,
+    weight: u32,
+}
+
+/// A fading filter: `sharp` at an `amount` of 0, the first of `levels` half
+/// way, the second at 1.
+pub(crate) fn fade(
+    out: &mut Vec<[u8; 4]>,
+    sharp: &[[u8; 4]],
+    [half, full]: &[Vec<[u8; 4]>; 2],
+    amount: f32,
+) {
+    let t = amount * 2.0;
+    if t < 1.0 {
+        mix(out, sharp, half, t);
+    } else {
+        mix(out, half, full, t - 1.0);
+    }
+}
+
+/// `a` going to `b` by `t`, in `out`.
+pub(crate) fn mix(out: &mut Vec<[u8; 4]>, a: &[[u8; 4]], b: &[[u8; 4]], t: f32) {
+    assert_eq!(a.len(), b.len());
+    let t = (t.clamp(0.0, 1.0) * 256.0 + 0.5) as u16;
+    out.resize(a.len(), [0; 4]);
+    for ((o, a), b) in out
+        .as_flattened_mut()
+        .iter_mut()
+        .zip(a.as_flattened())
+        .zip(b.as_flattened())
+    {
+        *o = ((*a as u16 * (256 - t) + *b as u16 * t + 128) >> 8) as u8;
+    }
 }
 
 /// The `saturate()` matrix of Filter Effects 1, in sRGB. Its rows sum to
@@ -227,39 +393,6 @@ fn saturate_pixels(img: &mut [[u8; 4]], s: f32) {
             p[i] = round(v.clamp(0.0, a));
         }
     }
-}
-
-/// Bilinear resampling of `img` scaled by `k` about its centre, transparent
-/// outside it, as the compositor draws a transformed layer.
-fn scale_about_centre(img: &[[u8; 4]], w: usize, h: usize, k: f32) -> Vec<[u8; 4]> {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let at = |x: isize, y: isize| -> [f32; 4] {
-        if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
-            [0.0; 4]
-        } else {
-            img[y as usize * w + x as usize].map(|v| v as f32)
-        }
-    };
-    let mut out = vec![[0u8; 4]; w * h];
-    for_rows(&mut out, w, |y, row| {
-        let fy = (y as f32 + 0.5 - cy) / k + cy - 0.5;
-        let y0 = fy.floor();
-        let ty = fy - y0;
-        for (x, px) in row.iter_mut().enumerate() {
-            let fx = (x as f32 + 0.5 - cx) / k + cx - 0.5;
-            let x0 = fx.floor();
-            let tx = fx - x0;
-            let (x0, y0) = (x0 as isize, y0 as isize);
-            let (a, b) = (at(x0, y0), at(x0 + 1, y0));
-            let (c, d) = (at(x0, y0 + 1), at(x0 + 1, y0 + 1));
-            *px = core::array::from_fn(|i| {
-                let top = a[i] * (1.0 - tx) + b[i] * tx;
-                let bottom = c[i] * (1.0 - tx) + d[i] * tx;
-                round(top * (1.0 - ty) + bottom * ty)
-            });
-        }
-    });
-    out
 }
 
 /// `e^x` without `std`: `(1 + x / 2^20)^(2^20)` in f64, within 1e-5 for
@@ -322,6 +455,66 @@ fn halve(src: &[[u8; 4]], w: usize, h: usize, nw: usize, nh: usize) -> Vec<[u8; 
     out
 }
 
+/// [`halve`] of `src` in transparent margins `pad` pixels wide.
+fn halve_padded(
+    src: &[[u8; 4]],
+    width: usize,
+    height: usize,
+    pad: usize,
+    nw: usize,
+    nh: usize,
+) -> Vec<[u8; 4]> {
+    // The halved pixels whose 2x2 block lies in the element.
+    let inner = |n: usize| pad.div_ceil(2)..(pad + n) / 2;
+    let (columns, rows) = (inner(width), inner(height));
+    let mut out = vec![[0u8; 4]; nw * nh];
+    for_rows(&mut out, nw, |y, row| {
+        let line = |y: usize| {
+            let y = y.checked_sub(pad).filter(|&y| y < height)?;
+            Some(&src[y * width..(y + 1) * width])
+        };
+        let lines = [line(2 * y), line(2 * y + 1)];
+        if let ([Some(a), Some(b)], true) = (lines, rows.contains(&y)) {
+            let from = 2 * columns.start - pad;
+            let blocks = a[from..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(b[from..].as_chunks::<2>().0);
+            for (out, (a, b)) in row[columns.clone()].iter_mut().zip(blocks) {
+                *out = core::array::from_fn(|c| {
+                    ((a[0][c] as u16 + a[1][c] as u16 + b[0][c] as u16 + b[1][c] as u16 + 2) / 4)
+                        as u8
+                });
+            }
+        }
+        // The blocks across the element's edge.
+        let edge = |x: usize| {
+            let at = |x: usize, line: Option<&[[u8; 4]]>| {
+                let x = x.checked_sub(pad)?;
+                line?.get(x).copied()
+            };
+            let px = lines.map(|l| [at(2 * x, l), at(2 * x + 1, l)].map(Option::unwrap_or_default));
+            core::array::from_fn(|c| {
+                let sum: u32 = px.as_flattened().iter().map(|p| p[c] as u32).sum();
+                ((sum + 2) / 4) as u8
+            })
+        };
+        if rows.contains(&y) {
+            for x in [pad / 2, (pad + width) / 2] {
+                if !columns.contains(&x) {
+                    row[x] = edge(x);
+                }
+            }
+        } else if lines.iter().any(Option::is_some) {
+            for (x, out) in row.iter_mut().enumerate() {
+                *out = edge(x);
+            }
+        }
+    });
+    out
+}
+
 fn convolve_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], kernel: &[f32], padded: &mut Vec<[f32; 4]>) {
     let w = src.len();
     let r = kernel.len() / 2;
@@ -343,26 +536,12 @@ fn convolve_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], kernel: &[f32], padded: &m
 
 fn convolve_rows(src: &[[u8; 4]], w: usize, h: usize, kernel: &[f32]) -> Vec<[u8; 4]> {
     let mut out = vec![[0u8; 4]; w * h];
-    #[cfg(feature = "rayon")]
-    {
-        use rayon::{
-            iter::{IndexedParallelIterator, ParallelIterator},
-            slice::{ParallelSlice, ParallelSliceMut},
-        };
-        out.par_chunks_mut(w)
-            .zip(src.par_chunks(w))
-            .for_each_init(Vec::new, |padded, (dst, row)| {
-                convolve_row(row, dst, kernel, padded)
-            });
-    }
-    #[cfg(not(feature = "rayon"))]
-    {
+    for_bands(&mut out, w, |top, band| {
         let mut padded = Vec::new();
-        for (dst, row) in out.chunks_mut(w).zip(src.chunks(w)) {
+        for (dst, row) in band.chunks_mut(w).zip(src[top * w..].chunks(w)) {
             convolve_row(row, dst, kernel, &mut padded);
         }
-    }
-    let _ = h;
+    });
     out
 }
 
@@ -397,23 +576,39 @@ fn convolve_columns(src: &[[u8; 4]], w: usize, h: usize, kernel: &[f32]) -> Vec<
     out
 }
 
-/// Fills `out`, `w` pixels a row, a row per call of `row`: on the rayon
-/// pool when the renderer has one.
+/// Fills `out`, `w` pixels a row, a row per call of `row` ([`for_bands`]).
 fn for_rows(out: &mut [[u8; 4]], w: usize, row: impl Fn(usize, &mut [[u8; 4]]) + Send + Sync) {
+    for_bands(out, w, |top, band| {
+        for (y, dst) in (top..).zip(band.chunks_mut(w)) {
+            row(y, dst);
+        }
+    });
+}
+
+/// Fills `out`, `w` pixels a row, in bands of rows given with their first
+/// one: a thread of the rayon pool per quarter of a megapixel, when the
+/// renderer has one. More threads end hardly sooner and cost as much again.
+#[cfg_attr(not(feature = "rayon"), allow(unused_variables))]
+fn for_bands(out: &mut [[u8; 4]], w: usize, band: impl Fn(usize, &mut [[u8; 4]]) + Send + Sync) {
+    if out.is_empty() {
+        return;
+    }
     #[cfg(feature = "rayon")]
     {
         use rayon::{
             iter::{IndexedParallelIterator, ParallelIterator},
             slice::ParallelSliceMut,
         };
-        out.par_chunks_mut(w)
-            .enumerate()
-            .for_each(|(y, dst)| row(y, dst));
+        let threads = (out.len() >> 18).min(rayon::current_num_threads());
+        if threads > 1 {
+            let rows = (out.len() / w).div_ceil(threads);
+            out.par_chunks_mut(w * rows)
+                .enumerate()
+                .for_each(|(i, data)| band(i * rows, data));
+            return;
+        }
     }
-    #[cfg(not(feature = "rayon"))]
-    for (y, dst) in out.chunks_mut(w).enumerate() {
-        row(y, dst);
-    }
+    band(0, out);
 }
 
 /// Bilinear sampling back to the full size, edges clamped.

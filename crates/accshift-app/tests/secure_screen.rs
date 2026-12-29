@@ -415,6 +415,30 @@ fn minimized_with_suspend_stops_drawing_and_closes_the_menu() {
 }
 
 #[test]
+fn a_cover_waves_only_while_the_app_has_the_focus() {
+    let mut rig = Rig::new(settings(json!({ "inactivityBlurSeconds": 10 })));
+    rig.mount();
+    rig.frame(10_000);
+    assert!(rig.screen.waves());
+    let behind = WindowView {
+        foreground: false,
+        ..WindowView::default()
+    };
+    rig.window = behind;
+    rig.frame(10_100);
+    assert!(rig.screen.afk_overlay_visible() && !rig.screen.waves());
+    rig.window = WindowView::default();
+    rig.frame(10_200);
+    assert!(rig.screen.waves());
+    rig.window = WindowView {
+        minimized: true,
+        ..WindowView::default()
+    };
+    rig.frame(10_300);
+    assert!(!rig.screen.waves());
+}
+
+#[test]
 fn streamer_mode_obscures_and_freezes_the_shell() {
     let rig = Rig::new(settings(json!({})));
     let cover = ScreenCover::compute(&rig.screen, true, false);

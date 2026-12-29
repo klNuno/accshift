@@ -1,8 +1,6 @@
 //! The name's fit: measured on hover, and once it overflows, scrolled to
 //! its end and back while the hover lasts.
 
-use std::time::Duration;
-
 use super::input::Hover;
 use super::measure::name_style;
 use super::{Card, State};
@@ -49,7 +47,7 @@ pub(super) fn fit_name(card: &Card, st: &mut State, hover: Hover) -> NameFit {
             let overflow = (width.round() - card.content_w().round()).max(0.0);
             st.measured = Some((name_key, overflow));
             st.overflowing = overflow > 2.0;
-            st.marquee_from = ctx.input(|i| i.time);
+            st.marquee_from = anim::loop_time(ctx);
         }
     }
     let overflowing = st.overflowing;
@@ -62,12 +60,10 @@ pub(super) fn fit_name(card: &Card, st: &mut State, hover: Hover) -> NameFit {
     }
     let shift = st.measured.as_ref().map_or(0.0, |(_, px)| *px);
     let reduced = anim::motion(ctx) == anim::Motion::Reduced;
-    let elapsed = ctx.input(|i| i.time) - st.marquee_from;
+    let elapsed = anim::loop_time(ctx) - st.marquee_from;
     // The name rests at either end: no frame until it moves again.
-    match marquee_rest(elapsed, shift, reduced) {
-        Some(left) => ctx.request_repaint_after(Duration::from_secs_f64(left)),
-        None => ctx.request_repaint(),
-    }
+    let rest = marquee_rest(elapsed, shift, reduced);
+    anim::request_loop_frame(ctx, rest.unwrap_or(0.0));
     NameFit {
         width,
         overflowing,

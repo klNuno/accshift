@@ -17,6 +17,13 @@
 //! Time is egui's `input.time` in seconds. Both entry points request a repaint
 //! only while something moves (or when a delay ends), never otherwise.
 //!
+//! What never ends (a spinner, a marquee) reads [`loop_time`] and asks for
+//! its next frame with [`request_loop_frame`]: 60 a second at most, and none
+//! while a cover hides the app ([`hold_loops`]).
+//!
+//! On a fast screen the software runner draws what does not follow the hand
+//! at [`calm_interval`]; a scroll asks for every refresh ([`keep_fluid`]).
+//!
 //! [`own_from`] and [`forget`] tie the state written here to a mount: egui
 //! never drops temp data, and a remount takes a fresh id, so the mount's
 //! owner removes it when the mount goes away.
@@ -390,6 +397,89 @@ pub fn request_slow_frame(ctx: &Context) {
     ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 30.0));
 }
 
+// ---------------------------------------------------------------- pace
+
+/// The least frames a second of what does not follow the hand. A fast screen
+/// shows a hover's fade no better at its own rate, and each frame costs.
+const CALM_FPS: f64 = 60.0;
+
+fn fluid_id() -> Id {
+    Id::unique("accshift::anim::fluid")
+}
+
+/// This frame moved content with the hand (a scroll): the runner draws the
+/// next one at the screen's own rate.
+pub fn keep_fluid(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(fluid_id(), true));
+}
+
+/// Whether the frame that just ran moves with the hand: it asked for it
+/// ([`keep_fluid`]), or a pointer button is down.
+pub fn take_fluid(ctx: &Context) -> bool {
+    let asked = ctx
+        .data_mut(|d| d.remove_temp::<bool>(fluid_id()))
+        .is_some();
+    asked || ctx.input(|i| i.pointer.any_down())
+}
+
+/// The gap between two frames that need not follow the hand, on a screen
+/// that refreshes every `refresh`: whole refreshes, [`CALM_FPS`] or more.
+pub fn calm_interval(refresh: std::time::Duration) -> std::time::Duration {
+    let refreshes = (1.0 / CALM_FPS / refresh.as_secs_f64() + 0.05) as u32;
+    refresh * refreshes.max(1)
+}
+
+// ---------------------------------------------------------------- loops
+
+/// The clock of what loops for ever.
+#[derive(Clone, Copy, Default)]
+struct Loops {
+    /// Where the clock stands while it is held.
+    held: Option<f64>,
+    /// How long it was held so far.
+    behind: f64,
+}
+
+fn loops_id() -> Id {
+    Id::unique("accshift::anim::loops")
+}
+
+/// Stops the loops where they are, or lets them go on from there. Under a
+/// cover no one sees them, and each of their frames would redraw the app.
+pub fn hold_loops(ctx: &Context, hold: bool) {
+    let loops: Loops = ctx.data(|d| d.get_temp(loops_id())).unwrap_or_default();
+    if loops.held.is_some() == hold {
+        return;
+    }
+    let now = now(ctx);
+    let loops = match loops.held {
+        Some(at) => Loops {
+            held: None,
+            behind: now - at,
+        },
+        None => Loops {
+            held: Some(now - loops.behind),
+            ..loops
+        },
+    };
+    ctx.data_mut(|d| d.insert_temp(loops_id(), loops));
+}
+
+/// The loops' time in seconds: it stands still while they are held.
+pub fn loop_time(ctx: &Context) -> f64 {
+    let loops: Loops = ctx.data(|d| d.get_temp(loops_id())).unwrap_or_default();
+    loops.held.unwrap_or_else(|| now(ctx) - loops.behind)
+}
+
+/// The next frame of a loop, or the one `after` seconds from now when it
+/// rests until then. None while the loops are held.
+pub fn request_loop_frame(ctx: &Context, after: f64) {
+    let loops: Loops = ctx.data(|d| d.get_temp(loops_id())).unwrap_or_default();
+    if loops.held.is_none() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(after.max(1.0 / 60.0)));
+    }
+}
+
 // ---------------------------------------------------------------- transitions
 
 /// `transition: <property> <duration> <timing> <delay>`, durations in seconds.
@@ -398,6 +488,8 @@ pub struct Transition {
     pub duration: f64,
     pub delay: f64,
     pub timing: Timing,
+    /// Seconds between two frames, 0 for every refresh of the screen.
+    pub pace: f64,
 }
 
 impl Transition {
@@ -406,11 +498,21 @@ impl Transition {
             duration,
             delay: 0.0,
             timing,
+            pace: 0.0,
         }
     }
 
     pub const fn with_delay(self, delay: f64) -> Self {
         Self { delay, ..self }
+    }
+
+    /// `fps` frames a second at most: a transition over the whole window
+    /// costs too much at 240.
+    pub const fn at_most(self, fps: f64) -> Self {
+        Self {
+            pace: 1.0 / fps,
+            ..self
+        }
     }
 }
 
@@ -553,7 +655,12 @@ pub fn transition<T: Animatable>(ctx: &Context, id: Id, target: T, spec: &Transi
     }
     let value = state.value(now);
     if state.running(now) {
-        request_frame_at(ctx, now, state.start_time);
+        let next = if spec.pace > 0.0 {
+            now + spec.pace
+        } else {
+            now
+        };
+        request_frame_at(ctx, now, state.start_time.max(next));
         if changed {
             ctx.data_mut(|d| d.insert_temp(id, state));
         }
@@ -800,10 +907,13 @@ pub fn animate<T: Animatable>(
     if motion(ctx) == Motion::Reduced {
         return base;
     }
-    let now = now(ctx);
+    let endless = animation.iterations.is_infinite();
+    let now = if endless { loop_time(ctx) } else { now(ctx) };
     let start = animation_start(ctx, id, now);
     let local = now - start;
-    if local < animation.end_time() || animation.iterations.is_infinite() {
+    if endless {
+        request_loop_frame(ctx, animation.delay - local);
+    } else if local < animation.end_time() {
         request_frame_at(ctx, now, start + animation.delay);
     }
     match animation.progress(local) {
@@ -991,6 +1101,85 @@ mod tests {
             1.0,
             1e-6
         ));
+    }
+
+    /// Runs one frame at `time`: what `f` returns and the wait it asks for.
+    fn frame<R>(ctx: &Context, time: f64, f: impl Fn(&Context) -> R) -> (R, f64) {
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut result = None;
+        let mut out = ctx.run_ui(input, |ui| result = Some(f(ui.ctx())));
+        out.textures_delta.clear();
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (result.unwrap(), delay.as_secs_f64())
+    }
+
+    #[test]
+    fn held_loops_stand_still_and_go_on_from_there() {
+        let ctx = Context::default();
+        // egui asks for the frame after its first ones.
+        for i in 0..3 {
+            frame(&ctx, f64::from(i) * 0.01, |_| ());
+        }
+        let spin = Animation::new(10.0, Timing::LINEAR).infinite();
+        let turn = |ctx: &Context| {
+            let kf = Keyframes::from_to(0.0f32, 10.0);
+            f64::from(animate(ctx, Id::unique("spin"), &kf, &spin, 0.0))
+        };
+        assert!(close(frame(&ctx, 1.0, turn).0, 0.0, 1e-6));
+        let (at, wait) = frame(&ctx, 3.0, turn);
+        assert!(close(at, 2.0, 1e-5) && close(wait, 1.0 / 60.0, 1e-3));
+        for time in [3.0, 4.0, 8.0] {
+            let (at, wait) = frame(&ctx, time, |ctx| {
+                hold_loops(ctx, true);
+                turn(ctx)
+            });
+            assert!(close(at, 2.0, 1e-5), "held at {time}: {at}");
+            assert!(wait > 60.0, "held, it asks for a frame in {wait} s");
+        }
+        let (at, _) = frame(&ctx, 9.0, |ctx| {
+            hold_loops(ctx, false);
+            turn(ctx)
+        });
+        assert!(close(at, 2.0, 1e-5), "it jumps to {at}");
+        assert!(close(frame(&ctx, 10.0, turn).0, 3.0, 1e-5));
+    }
+
+    #[test]
+    fn a_calm_frame_waits_whole_refreshes() {
+        let calm = |hz: f64| {
+            let gap = calm_interval(std::time::Duration::from_secs_f64(1.0 / hz));
+            (1.0 / gap.as_secs_f64()).round()
+        };
+        assert_eq!(
+            [60.0, 59.94, 75.0, 120.0].map(calm),
+            [60.0, 60.0, 75.0, 60.0]
+        );
+        assert_eq!([144.0, 165.0, 240.0].map(calm), [72.0, 83.0, 60.0]);
+    }
+
+    #[test]
+    fn a_paced_transition_asks_for_fewer_frames() {
+        let ctx = Context::default();
+        for i in 0..3 {
+            frame(&ctx, f64::from(i) * 0.01, |_| ());
+        }
+        let wait = |time: f64, id: &str, on: bool, spec: &Transition| {
+            frame(&ctx, time, |ctx| {
+                transition_bool(ctx, Id::unique(id), on, spec)
+            })
+            .1
+        };
+        let plain = Transition::new(1.0, Timing::LINEAR);
+        let paced = plain.at_most(50.0);
+        for (id, spec) in [("plain", &plain), ("paced", &paced)] {
+            wait(1.0, id, false, spec);
+        }
+        assert!(close(wait(1.1, "paced", true, &paced), 0.02, 1e-3));
+        assert!(wait(2.2, "paced", true, &paced) > 60.0, "it ended");
+        assert_eq!(wait(2.3, "plain", true, &plain), 0.0);
     }
 
     #[test]

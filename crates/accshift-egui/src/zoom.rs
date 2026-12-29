@@ -15,6 +15,7 @@
 //! window's); the app publishes its UI zoom once it has settings. Nothing
 //! changes the factor before that.
 
+pub use accshift_paint::bilinear::resample;
 use egui::{Context, Event, Id, RawInput};
 
 const BASE: &str = "accshift-zoom/base";
@@ -239,52 +240,28 @@ pub fn stage_size(size: [usize; 2], zoom: f32) -> [usize; 2] {
     size.map(|n| ((n as f32 / zoom - 1e-3).ceil() as usize).max(1))
 }
 
-/// The compositor's draw of the stage layer: `src` (premultiplied, `sw` by
-/// `sh`) scaled by `zoom` into `dst` (`dw` by `dh`). A destination pixel
-/// center maps to `(x + 0.5) / zoom` in the layer, sampled bilinearly
-/// between texel centers with edges clamped, weights in 1/256 like a GPU's
-/// filter.
-pub fn resample(
-    src: &[[u8; 4]],
+/// The region of the window ([`resample`]'s `dst`) that reads the region
+/// `[x, y, w, h]` of the stage.
+pub fn resampled(
+    [x, y, w, h]: [usize; 4],
     [sw, sh]: [usize; 2],
-    dst: &mut [[u8; 4]],
     [dw, dh]: [usize; 2],
     zoom: f32,
-) {
-    debug_assert_eq!(src.len(), sw * sh);
-    debug_assert_eq!(dst.len(), dw * dh);
-    let taps = |n: usize, len: usize| -> Vec<(usize, usize, u32)> {
-        (0..n)
-            .map(|i| {
-                let s = ((i as f32 + 0.5) / zoom - 0.5).max(0.0);
-                let i0 = (s.floor() as usize).min(len - 1);
-                let i1 = (i0 + 1).min(len - 1);
-                let f = ((s - i0 as f32) * 256.0).round().clamp(0.0, 256.0) as u32;
-                (i0, i1, f)
-            })
-            .collect()
+) -> [usize; 4] {
+    // A window pixel reads two stage pixels in each direction, the last one
+    // past the edge.
+    let span = |from: usize, n: usize, src: usize, dst: usize| {
+        let start = ((from as f32 - 0.5) * zoom - 0.5).floor().max(0.0) as usize;
+        let end = if from + n >= src {
+            dst
+        } else {
+            (((from + n) as f32 + 0.5) * zoom).ceil() as usize
+        };
+        let end = end.min(dst);
+        (start.min(end), end - start.min(end))
     };
-    let xs = taps(dw, sw);
-    let ys = taps(dh, sh);
-    for (y, &(y0, y1, fy)) in ys.iter().enumerate() {
-        let r0 = &src[y0 * sw..(y0 + 1) * sw];
-        let r1 = &src[y1 * sw..(y1 + 1) * sw];
-        let out = &mut dst[y * dw..(y + 1) * dw];
-        for (o, &(x0, x1, fx)) in out.iter_mut().zip(&xs) {
-            let w11 = fx * fy;
-            let w10 = fx * (256 - fy);
-            let w01 = (256 - fx) * fy;
-            let w00 = 65536 - w11 - w10 - w01;
-            let (a, b, c, d) = (r0[x0], r0[x1], r1[x0], r1[x1]);
-            for ch in 0..4 {
-                let v = a[ch] as u32 * w00
-                    + b[ch] as u32 * w10
-                    + c[ch] as u32 * w01
-                    + d[ch] as u32 * w11;
-                o[ch] = ((v + 32768) >> 16) as u8;
-            }
-        }
-    }
+    let ((x, w), (y, h)) = (span(x, w, sw, dw), span(y, h, sh, dh));
+    [x, y, w, h]
 }
 
 #[cfg(test)]
@@ -311,19 +288,30 @@ mod tests {
         assert_eq!(stage_size([1290, 660], 0.9), [1434, 734]);
     }
 
+    /// A stage that changed in one region: resampling what reads it gives
+    /// the window a whole resample does.
     #[test]
-    fn resample_keeps_a_flat_color_and_blends_an_edge() {
-        let src = [
-            [10, 20, 30, 255],
-            [10, 20, 30, 255],
-            [250, 0, 0, 255],
-            [250, 0, 0, 255],
-        ];
-        let mut dst = [[0u8; 4]; 8];
-        resample(&src, [4, 1], &mut dst, [8, 1], 2.0);
-        assert_eq!(dst[0], [10, 20, 30, 255]);
-        assert_eq!(dst[7], [250, 0, 0, 255]);
-        // Pixel 3 sits at 1.25 in the layer: a quarter of the way to red.
-        assert_eq!(dst[3], [70, 15, 23, 255]);
+    fn a_region_of_the_stage_lands_in_its_region_of_the_window() {
+        for zoom in [0.8f32, 1.1, 1.25, 1.5, 2.0] {
+            let window = [97, 61];
+            let stage = stage_size(window, zoom);
+            let whole = [0, 0, window[0], window[1]];
+            let shade = |i: usize| [(i * 37 % 251) as u8, (i * 91 % 241) as u8, 7, 255];
+            let mut src: Vec<[u8; 4]> = (0..stage[0] * stage[1]).map(shade).collect();
+            let mut dst = vec![[0u8; 4]; window[0] * window[1]];
+            resample(&src, stage, &mut dst, window, zoom, whole);
+            let last = [stage[0] - 5, stage[1] - 4, 5, 4];
+            for area @ [x, y, w, h] in [[0, 0, 3, 2], [10, 7, 6, 5], last] {
+                for row in y..y + h {
+                    src[row * stage[0] + x..][..w].fill([255, 0, 255, 255]);
+                }
+                let landed = resampled(area, stage, window, zoom);
+                assert!(landed[2] * landed[3] < window[0] * window[1] / 4);
+                resample(&src, stage, &mut dst, window, zoom, landed);
+                let mut want = vec![[0u8; 4]; window[0] * window[1]];
+                resample(&src, stage, &mut want, window, zoom, whole);
+                assert!(dst == want, "zoom {zoom}, {area:?} on {landed:?}");
+            }
+        }
     }
 }

@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use egui::{ViewportId, ViewportInfo};
-use egui_software_backend::{ColorFieldOrder, EguiSoftwareRender};
 use egui_winit::accesskit_winit;
 use egui_winit::winit;
 use winit::application::ApplicationHandler;
@@ -17,12 +16,13 @@ use crate::bench;
 use crate::window::hotkeys::Signal;
 use crate::window::tray::TrayAction;
 
+use super::compose::Compositor;
 #[cfg(target_os = "linux")]
 use super::platform::edge_press;
 use super::platform::{
     context_menu_key, drape, geometry, is_shortcut_press, is_stray_repeat, take_content_lost,
 };
-use super::present::{backdrop_op, Canvas, Faults};
+use super::present::{Canvas, Faults};
 use super::window_ops::close_shell;
 use super::{Live, Runner, UserEvent};
 
@@ -116,18 +116,9 @@ impl ApplicationHandler<UserEvent> for Runner {
             info,
             info_fresh: true,
             shell,
-            render: EguiSoftwareRender::new(ColorFieldOrder::Bgra)
-                .with_glyph_coverage(crate::ui::text::coverage_tables())
-                .with_backdrop(Box::new(backdrop_op)),
-            textures: Default::default(),
-            overlay_render: None,
-            overlay_textures: Default::default(),
-            overlay_shown: false,
+            pixels: Compositor::new(),
             actions: Vec::new(),
             full_present: true,
-            stage_zoom: 1.0,
-            stage: Vec::new(),
-            overlay_backdrop: Vec::new(),
             modifiers: egui::Modifiers::NONE,
             held: winit::keyboard::ModifiersState::empty(),
             #[cfg(target_os = "linux")]
@@ -160,11 +151,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                     self.repaint_at(when);
                 }
             }
-            UserEvent::VBlank => {
-                if std::mem::take(&mut self.armed) && self.next_repaint.is_some() {
-                    self.next_repaint = Some(Instant::now());
-                }
-            }
+            UserEvent::VBlank => self.on_vblank(),
             UserEvent::AccessKit(event) => {
                 let Some(live) = &mut self.live else { return };
                 match event.window_event {

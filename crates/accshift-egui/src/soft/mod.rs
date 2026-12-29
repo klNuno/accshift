@@ -4,6 +4,7 @@
 //! No GPU driver is loaded: an OpenGL driver took about 300 ms before the
 //! first frame and most of the 100 MB working set.
 
+mod compose;
 mod events;
 mod paint;
 mod platform;
@@ -17,7 +18,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use egui::ViewportInfo;
-use egui_software_backend::EguiSoftwareRender;
 use egui_winit::accesskit_winit;
 use egui_winit::winit;
 use winit::event_loop::{EventLoop, EventLoopProxy};
@@ -27,6 +27,7 @@ use winit::window::Window;
 use crate::window::tray::{Tray, TrayAction};
 use crate::{bench, Shell};
 
+use compose::Compositor;
 use present::{Canvas, Faults};
 
 pub enum UserEvent {
@@ -79,6 +80,7 @@ pub fn run(
         next_repaint: None,
         last_paint: None,
         frame_interval: Duration::from_secs_f64(1.0 / 60.0),
+        fluid: false,
         vblank: None,
         armed: false,
         pacing_ready: false,
@@ -118,24 +120,9 @@ struct Live {
     /// `info` was just populated by `resumed`, so frame 0 skips a second query.
     info_fresh: bool,
     shell: Shell,
-    render: EguiSoftwareRender,
-    /// Texture changes not rasterized yet (a minimized window has no pixels).
-    textures: egui::TexturesDelta,
-    /// Unscaled overlay pass renderer (onboarding, AFK, streamer, PIN lock),
-    /// built on the first frame an overlay actually draws.
-    overlay_render: Option<EguiSoftwareRender>,
-    overlay_textures: egui::TexturesDelta,
-    /// Whether the overlay pass drew onto the window buffer last frame.
-    overlay_shown: bool,
+    pixels: Compositor,
     actions: Vec<egui_winit::ActionRequested>,
     full_present: bool,
-    /// The UI zoom of the last frame, and the stage it rendered at that
-    /// zoom before the resample ([`crate::zoom`]).
-    stage_zoom: f32,
-    stage: Vec<[u8; 4]>,
-    /// The stage's root pixels scaled into the window, an overlay's blur
-    /// source while one shows on a zoomed stage.
-    overlay_backdrop: Vec<[u8; 4]>,
     /// The held modifiers, for the keys egui-winit drops.
     modifiers: egui::Modifiers,
     /// winit's held modifiers, for a shortcut capture's presses.
@@ -164,14 +151,6 @@ impl Live {
     }
 }
 
-impl Drop for Live {
-    fn drop(&mut self) {
-        // Deltas of frames a minimized or closing window never drew.
-        self.textures.clear();
-        self.overlay_textures.clear();
-    }
-}
-
 struct Runner {
     ctx: egui::Context,
     proxy: EventLoopProxy<UserEvent>,
@@ -185,6 +164,9 @@ struct Runner {
     /// covering a vblank that never comes.
     last_paint: Option<Instant>,
     frame_interval: Duration,
+    /// The last frame followed the hand: the next one may come a refresh
+    /// later, else [`crate::ui::anim::calm_interval`] later.
+    fluid: bool,
     vblank: Option<crate::vblank::Clock>,
     /// The last frame asked for the next one on the vblank.
     armed: bool,

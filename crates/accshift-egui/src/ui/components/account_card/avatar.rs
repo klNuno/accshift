@@ -222,7 +222,6 @@ fn paint_loaders(card: &Card, painter: &Painter, centre: Pos2, st: &mut State) {
         0.0,
     );
     paint_loader(painter, centre, turn, fade, v);
-    ctx.request_repaint();
 }
 
 /// The picture: its fade in, its hover zoom and its filter, the blurred copy

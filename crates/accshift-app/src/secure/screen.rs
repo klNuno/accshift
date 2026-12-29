@@ -280,9 +280,10 @@ impl SecureScreen {
             && !self.render_suspended()
     }
 
-    /// Animations are paused.
-    pub fn motion_paused(&self) -> bool {
-        !self.window_renderable() || self.render_suspended()
+    /// A cover's letters may wave: the window is in use. Behind another app
+    /// or out of sight they rest, and the cover stays.
+    pub fn waves(&self) -> bool {
+        self.window_foreground() && self.window_renderable() && !self.render_suspended()
     }
 
     /// The AFK wave text runs (it keeps running for

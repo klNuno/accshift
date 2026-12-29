@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use super::compose::{Compositor, Pass};
 use super::platform::{is_shortcut_press, is_stray_repeat};
 use super::present::{frame_buffer, holds_last_frame, Faults, Present, LOGGED_FAULTS};
 use super::window_ops::{hide_covered, take_minimize};
@@ -99,13 +100,29 @@ struct Stage {
     ctx: egui::Context,
     shell: crate::Shell,
     scale: f32,
-    /// Frames so far: the clock runs at 60 frames a second whatever the
-    /// machine does, so two runs draw the same frames.
-    frames: u32,
+    /// The window in points.
+    size: egui::Vec2,
+    /// The clock runs at 60 frames a second whatever the machine does, so
+    /// two runs draw the same frames.
+    time: f64,
     /// Deltas for the persistent renderer, cleared once applied.
     textures: egui::TexturesDelta,
     /// Every delta so far, for a renderer built fresh each frame.
     every_texture: egui::TexturesDelta,
+    /// The same two for the overlay pass.
+    overlay_textures: egui::TexturesDelta,
+    every_overlay_texture: egui::TexturesDelta,
+}
+
+/// One frame of a [`Stage`].
+struct Drawn {
+    stage: Pass,
+    overlay: Option<Pass>,
+    zoom: f32,
+    /// Seconds until the frame it asks for.
+    wait: f64,
+    /// Whether the next frame comes at the screen's own rate.
+    fluid: bool,
 }
 
 impl Stage {
@@ -127,9 +144,12 @@ impl Stage {
             ctx,
             shell: crate::Shell::new(screen, None),
             scale,
-            frames: 0,
+            size: egui::vec2(860.0, 440.0),
+            time: 0.0,
             textures: Default::default(),
             every_texture: Default::default(),
+            overlay_textures: Default::default(),
+            every_overlay_texture: Default::default(),
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         let mut streak = 0;
@@ -146,26 +166,28 @@ impl Stage {
     }
 
     fn pixels(&self) -> [usize; 2] {
-        [(860.0 * self.scale) as usize, (440.0 * self.scale) as usize]
+        [self.size.x, self.size.y].map(|n| (n * self.scale) as usize)
     }
 
     /// One frame with the pointer at `pointer` (points): its primitives and
     /// pixels per point.
     fn frame(&mut self, pointer: egui::Pos2) -> (Vec<egui::ClippedPrimitive>, f32) {
-        self.frames += 1;
+        self.time += 1.0 / 60.0;
+        self.run(Some(pointer), true).stage
+    }
+
+    /// One frame at [`Self::time`], both passes of it.
+    fn run(&mut self, pointer: Option<egui::Pos2>, focused: bool) -> Drawn {
         let mut raw = egui::RawInput {
-            focused: true,
-            time: Some(f64::from(self.frames) / 60.0),
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(860.0, 440.0),
-            )),
-            events: vec![egui::Event::PointerMoved(pointer)],
+            focused,
+            time: Some(self.time),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+            events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
             ..Default::default()
         };
         let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
         vp.native_pixels_per_point = Some(self.scale);
-        vp.focused = Some(true);
+        vp.focused = Some(focused);
         let zoom = self.shell.stage_zoom(&self.ctx);
         self.shell.input_hook(&self.ctx, &mut raw, zoom);
         crate::zoom::begin_frame(&self.ctx, zoom, &raw);
@@ -174,10 +196,76 @@ impl Stage {
         let delta = std::mem::take(&mut out.textures_delta);
         self.every_texture.append(delta.clone());
         self.textures.append(delta);
-        (
-            self.ctx.tessellate(out.shapes, out.pixels_per_point),
-            out.pixels_per_point,
+        let overlay = self.shell.take_overlay().map(|(ctx, mut out)| {
+            let delta = std::mem::take(&mut out.textures_delta);
+            self.every_overlay_texture.append(delta.clone());
+            self.overlay_textures.append(delta);
+            (
+                ctx.tessellate(out.shapes, out.pixels_per_point),
+                out.pixels_per_point,
+            )
+        });
+        let ppp = out.pixels_per_point;
+        Drawn {
+            stage: (self.ctx.tessellate(out.shapes, ppp), ppp),
+            overlay,
+            zoom,
+            wait: out.viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+                .as_secs_f64(),
+            fluid: crate::ui::anim::take_fluid(&self.ctx),
+        }
+    }
+
+    /// What `paint` does with `frame`: the regions drawn.
+    fn compose(
+        &mut self,
+        pixels: &mut Compositor,
+        window: &mut [[u8; 4]],
+        frame: &Drawn,
+        full: bool,
+    ) -> Vec<[usize; 4]> {
+        pixels.queue_textures(std::mem::take(&mut self.textures));
+        pixels.queue_overlay_textures(std::mem::take(&mut self.overlay_textures));
+        let overlay = frame.overlay.as_ref();
+        pixels.draw(
+            window,
+            self.pixels(),
+            frame.zoom,
+            &frame.stage,
+            overlay,
+            full,
         )
+    }
+
+    /// `frame` as a compositor that never drew makes it.
+    fn alone(&self, frame: &Drawn) -> Vec<[u8; 4]> {
+        let mut pixels = Compositor::new();
+        pixels.queue_textures(self.every_texture.clone());
+        pixels.queue_overlay_textures(self.every_overlay_texture.clone());
+        let size = self.pixels();
+        let mut window = vec![[0u8; 4]; size[0] * size[1]];
+        let overlay = frame.overlay.as_ref();
+        pixels.draw(&mut window, size, frame.zoom, &frame.stage, overlay, true);
+        window
+    }
+
+    fn secure(&self) -> &accshift_app::secure::SecureScreen {
+        let crate::Screen::App(app) = &self.shell.screen else {
+            panic!("expected Screen::App");
+        };
+        &app.booted().unwrap().secure
+    }
+
+    /// Frames until the AFK cover came: its timer runs on the wall clock.
+    fn wait_for_the_cover(&mut self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !self.secure().afk_overlay_visible() {
+            assert!(std::time::Instant::now() < deadline, "never covered");
+            std::thread::sleep(Duration::from_millis(20));
+            self.time += 0.02;
+            self.run(None, true);
+        }
     }
 }
 
@@ -185,6 +273,8 @@ impl Drop for Stage {
     fn drop(&mut self) {
         self.textures.clear();
         self.every_texture.clear();
+        self.overlay_textures.clear();
+        self.every_overlay_texture.clear();
     }
 }
 
@@ -436,5 +526,180 @@ fn swapped_window_buffers_keep_no_old_card() {
             );
             frames += 1;
         }
+    }
+}
+
+/// Pixels of `window` more than two levels off `expected`: a cached canvas
+/// can land a level off a fresh one on a few edge pixels.
+fn stale(window: &[[u8; 4]], expected: &[[u8; 4]]) -> usize {
+    let off = |(a, b): &(&[u8; 4], &[u8; 4])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2);
+    window.iter().zip(expected).filter(off).count()
+}
+
+/// A cover over the grid, from its first frame to the grid again: the window,
+/// fed only what each frame draws, holds what a new compositor makes of the
+/// frame. The app is blurred once as the cover comes, and the wave draws the
+/// letters alone.
+#[test]
+fn a_cover_blurs_the_app_once_and_its_wave_draws_the_letters_alone() {
+    for (afk, percent) in [(true, 125), (false, 100)] {
+        let mut scene = Stage::scene("streamer-glass-dark-100");
+        scene.streaming = !afk;
+        scene.seed = Some(serde_json::json!({ "SETTINGS": {
+            "inactivityBlurSeconds": i32::from(afk),
+            "streamerMode": if afk { "off" } else { "auto" },
+            "animations": "on",
+            "uiScalePercent": percent,
+        }}));
+        let mut stage = Stage::of(&scene, 1.0);
+        let size = stage.pixels();
+        let mut pixels = Compositor::new();
+        let mut window = vec![[0u8; 4]; size[0] * size[1]];
+        let frame = stage.run(None, true);
+        stage.compose(&mut pixels, &mut window, &frame, true);
+        if afk {
+            stage.wait_for_the_cover();
+        }
+        let name = if afk { "afk" } else { "streamer" };
+        let mut play = |stage: &mut Stage, pointer: Option<egui::Pos2>, frames: usize, fps: f64| {
+            let mut most = 0;
+            for n in 0..frames {
+                stage.time += 1.0 / fps;
+                let frame = stage.run(pointer, true);
+                let drawn = stage.compose(&mut pixels, &mut window, &frame, false);
+                most = most.max(drawn.iter().map(|r| r[2] * r[3]).sum());
+                if n % 7 == 0 || n + 1 == frames {
+                    let wrong = stale(&window, &stage.alone(&frame));
+                    let at = stage.time;
+                    assert_eq!(wrong, 0, "{name} {percent}% at {at:.2}: {wrong} pixels");
+                }
+            }
+            (most, pixels.filter_runs())
+        };
+        // The fades, then the wave: the AFK letters show after 2.5 s.
+        play(&mut stage, None, 60, 13.0);
+        let (most, runs) = play(&mut stage, None, 14, 30.0);
+        assert!(most > 0, "{name} {percent}%: the letters are still");
+        let whole = size[0] * size[1];
+        assert!(most < whole / 3, "{name}: the wave draws {most} of {whole}");
+        assert!(runs <= 2, "{name} {percent}%: {runs} blurs for one cover");
+        if afk {
+            let (_, after) = play(&mut stage, Some(egui::pos2(430.0, 8.0)), 24, 17.0);
+            assert!(!stage.secure().is_obscured());
+            assert_eq!(after, runs, "{name} {percent}%: a blur as the cover goes");
+        }
+    }
+}
+
+/// Processor time of the whole process so far in milliseconds, every thread.
+#[cfg(target_os = "linux")]
+fn cpu_ms() -> f64 {
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    let ns = |task: std::io::Result<std::fs::DirEntry>| -> Option<f64> {
+        let stat = std::fs::read_to_string(task.ok()?.path().join("schedstat")).ok()?;
+        stat.split_whitespace().next()?.parse().ok()
+    };
+    tasks.filter_map(ns).sum::<f64>() / 1e6
+}
+
+/// What the AFK cover costs the processor, on a 240 Hz screen: the frames the
+/// app asks for, drawn as `paint` does and copied as a blit would. The share
+/// is the one of 16 logical processors, as the Task Manager counts.
+/// `ACCSHIFT_COST=4k` measures the largest window instead. `cargo test
+/// --release -p accshift-egui --lib cover_frame_cost -- --ignored
+/// --nocapture`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn cover_frame_cost() {
+    egui_software_backend::start_threads();
+    let large = std::env::var("ACCSHIFT_COST").is_ok_and(|v| v == "4k");
+    let (name, points) = if large {
+        ("3840x2160", egui::vec2(3840.0, 2160.0))
+    } else {
+        ("1140x979", egui::vec2(1140.0, 979.0))
+    };
+    for (hover, percent) in [(false, 100), (true, 100), (false, 110)] {
+        let mut scene = Stage::scene("secure-afk-early-glass-dark-100");
+        scene.seed = Some(serde_json::json!({ "SETTINGS": {
+            "inactivityBlurSeconds": 4,
+            "animations": "on",
+            "uiScalePercent": percent,
+        }}));
+        if hover {
+            // Its fourth name overflows the card and runs.
+            scene.scenario = "dev".into();
+        }
+        let mut stage = Stage::of(&scene, 1.0);
+        stage.size = points;
+        let size = stage.pixels();
+        let mut pixels = Compositor::new();
+        let mut window = vec![[0u8; 4]; size[0] * size[1]];
+        let mut screen = window.clone();
+        let mut full = true;
+        let mut run = |stage: &mut Stage,
+                       label: &str,
+                       secs: f64,
+                       at: Option<egui::Pos2>,
+                       on: bool| {
+            let (cpu, end) = (cpu_ms(), stage.time + secs);
+            let (mut frames, mut drawn, mut at) = (0u32, 0usize, at);
+            while stage.time < end {
+                let pointer = if label == "hovering" {
+                    // Over a row of cards, 500 points a second.
+                    let x = 120.0 + ((stage.time * 500.0) % 1800.0 - 900.0).abs();
+                    Some(egui::pos2(x as f32, 150.0))
+                } else {
+                    at.take()
+                };
+                let frame = stage.run(pointer, on);
+                let regions = stage.compose(&mut pixels, &mut window, &frame, full);
+                full = false;
+                for [x, y, w, h] in regions {
+                    drawn += w * h;
+                    for row in y..y + h {
+                        let at = row * size[0] + x;
+                        screen[at..at + w].copy_from_slice(&window[at..at + w]);
+                    }
+                }
+                frames += 1;
+                // egui asks for a frame at once after its first ones.
+                let least = if frame.fluid { 240.0 } else { 60.0 };
+                let wait = if label == "hovering" { 0.0 } else { frame.wait };
+                let wait = wait.clamp(1.0 / least, 1.0);
+                // The app's timers run on the wall clock: one near enough to
+                // look like a screen that draws passes for real.
+                if wait < 0.2 {
+                    std::thread::sleep(Duration::from_secs_f64(wait));
+                }
+                stage.time += wait;
+            }
+            let cpu = cpu_ms() - cpu;
+            println!(
+                "{name} {percent}% hover {hover} {label}: {:.0} fps, {:.2} ms a frame, {:.0} ms in {secs} s = {:.2}% of the processor, {} px a frame",
+                f64::from(frames) / secs,
+                cpu / f64::from(frames),
+                cpu,
+                cpu / secs / 160.0,
+                drawn / frames as usize,
+            );
+        };
+        let at = if hover {
+            egui::pos2(700.0, 150.0)
+        } else {
+            egui::pos2(430.0, 8.0)
+        };
+        run(&mut stage, "grid", 0.5, Some(at), true);
+        run(&mut stage, "grid at rest", 2.0, None, true);
+        run(&mut stage, "hovering", 2.0, None, true);
+        stage.wait_for_the_cover();
+        run(&mut stage, "blur in", 1.0, None, true);
+        run(&mut stage, "letters in", 3.0, None, true);
+        run(&mut stage, "wave", 4.0, None, true);
+        run(&mut stage, "focus lost", 1.0, None, false);
+        run(&mut stage, "no focus", 4.0, None, false);
+        run(&mut stage, "focus back", 1.0, None, true);
+        let away = Some(at + egui::vec2(1.0, 0.0));
+        run(&mut stage, "cover gone", 1.0, away, true);
     }
 }

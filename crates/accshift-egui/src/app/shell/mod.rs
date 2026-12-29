@@ -9,7 +9,7 @@
 //!     title bar         Windows and Linux
 //!     panel             the workspace, settings or personas
 //!     sheen             the Liquid Glass sheen
-//!     frost             over the panel while the screen is obscured
+//!     frost             over the panel while the secure screen obscures it
 //!     bulk edit bar, toasts, dialogs, command palette, context menu
 //!   obscured filter     blur and scale over the stage
 //!   onboarding
@@ -20,7 +20,8 @@
 //! The obscured shell (the secure screen or streamer mode: a 10 px blur,
 //! 82% saturation, a 1.01 scale, 320 ms ease-out) is a [`Mark::Filter`]
 //! after the shell's shapes: the software renderer filters them as one
-//! layer.
+//! layer, once. While it shows, nothing loops in the shell
+//! ([`anim::hold_loops`]).
 //!
 //! No entrance fade: the first frame after the boot payload is the final
 //! one. Before the boot payload lands nothing but the stand-in desktop of a
@@ -53,7 +54,7 @@ use overlays::{run_overlay_pass, tour_platforms, SecureView};
 use stage::Stage;
 
 /// The obscured shell's filter and scale: 320 ms ease-out.
-const OBSCURE: Transition = Transition::new(0.32, Timing::EASE_OUT);
+const OBSCURE: Transition = Transition::new(0.32, Timing::EASE_OUT).at_most(60.0);
 /// The cover of a reopened window: easing in would show the names first,
 /// easing out would blur every reopening.
 const AT_ONCE: Transition = Transition::new(0.0, Timing::EASE_OUT);
@@ -272,6 +273,8 @@ pub(super) fn draw(app: &mut AppModel, ui: &mut Ui, now: f64) -> Vec<Action> {
     let secure = SecureView::read(booted, app.backend.as_ref());
     let pin_focus = std::mem::take(&mut app.pin_focus);
     let streaming = secure.streamer.active;
+    let cover = Cover::read(&ctx, &secure);
+    anim::hold_loops(&ctx, cover.up);
     let tour_names =
         tour_open.then(|| tour_platforms(&booted.platforms, &booted.detected_platforms, fv.os));
     let tour_detected = !booted.detected_platforms.is_empty();
@@ -316,7 +319,7 @@ pub(super) fn draw(app: &mut AppModel, ui: &mut Ui, now: f64) -> Vec<Action> {
         liquid: &app.liquid,
         theme,
         modal,
-        obscured: secure.obscured,
+        frost: cover.frost,
         stores,
         accounts,
         ws,
@@ -382,13 +385,7 @@ pub(super) fn draw(app: &mut AppModel, ui: &mut Ui, now: f64) -> Vec<Action> {
     }
     // Under the lock and streamer mode the stage gets no input at all.
     app.overlay_captures = secure.pin.is_some() || streaming;
-    paint_obscured(
-        ui,
-        &ctx,
-        window,
-        secure.obscured || streaming,
-        secure.checking,
-    );
+    cover.paint(ui, window);
     let want_overlay = tour_open
         || secure.pin.is_some()
         || streaming
@@ -503,27 +500,58 @@ fn covers_panel(app: &AppModel, tour_open: bool, bulk_step: Option<BarStep>) -> 
             .is_some_and(|p| p.descriptor_preview.is_some() || p.theme_editor.is_some())
 }
 
-/// The obscured shell's blur, saturation and scale over the stage.
-fn paint_obscured(ui: &Ui, ctx: &Context, window: Rect, obscured: bool, checking: bool) {
-    let id = egui::Id::unique("app-shell/obscured");
-    let checked = id.with("checked");
-    let was_checking = ctx.data_mut(|d| {
-        let was: bool = d.get_temp(checked).unwrap_or_default();
-        d.insert_temp(checked, checking);
-        was
-    });
-    let ease = if checking || was_checking {
-        &AT_ONCE
-    } else {
-        &OBSCURE
-    };
-    let k = anim::transition_bool(ctx, id, obscured || checking, ease);
-    if k > 0.0 {
-        Mark::Filter {
-            sigma: 10.0 * k * ctx.pixels_per_point(),
-            saturate: 1.0 - 0.18 * k,
-            scale: 1.0 + 0.01 * k,
+/// The obscured shell this frame.
+struct Cover {
+    /// The shell is obscured, or still fading back.
+    up: bool,
+    /// How much of the filter shows.
+    amount: f32,
+    /// The secure screen's frost is in the filter.
+    frost: bool,
+}
+
+impl Cover {
+    fn read(ctx: &Context, secure: &SecureView) -> Cover {
+        let id = egui::Id::unique("app-shell/obscured");
+        let (checked, frosted) = (id.with("checked"), id.with("frosted"));
+        let checking = secure.checking;
+        let was_checking = ctx.data_mut(|d| {
+            let was: bool = d.get_temp(checked).unwrap_or_default();
+            d.insert_temp(checked, checking);
+            was
+        });
+        let ease = if checking || was_checking {
+            &AT_ONCE
+        } else {
+            &OBSCURE
+        };
+        let obscured = secure.obscured || secure.streamer.active || checking;
+        let amount = anim::transition_bool(ctx, id, obscured, ease);
+        // The filter fades back with the frost it came with.
+        let frost = ctx.data_mut(|d| {
+            let frost = d.get_temp_mut_or_default::<bool>(frosted);
+            if obscured || amount <= 0.0 {
+                *frost = secure.obscured;
+            }
+            *frost
+        });
+        Cover {
+            up: obscured || amount > 0.0,
+            amount,
+            frost,
         }
-        .paint(ui.painter(), window);
+    }
+
+    /// The blur, the saturation and the scale over the stage.
+    fn paint(&self, ui: &Ui, window: Rect) {
+        if self.amount > 0.0 {
+            Mark::Filter {
+                sigma: 10.0 * ui.ctx().pixels_per_point(),
+                saturate: 0.82,
+                scale: 1.01,
+                amount: self.amount,
+            }
+            .paint(ui.painter(), window);
+        }
     }
 }
