@@ -120,8 +120,10 @@ struct Drawn {
     overlay: Option<Pass>,
     zoom: f32,
     /// Seconds until the frame it asks for.
+    #[cfg(target_os = "linux")]
     wait: f64,
     /// Whether the next frame comes at the screen's own rate.
+    #[cfg(target_os = "linux")]
     fluid: bool,
 }
 
@@ -210,9 +212,11 @@ impl Stage {
             stage: (self.ctx.tessellate(out.shapes, ppp), ppp),
             overlay,
             zoom,
+            #[cfg(target_os = "linux")]
             wait: out.viewport_output[&egui::ViewportId::ROOT]
                 .repaint_delay
                 .as_secs_f64(),
+            #[cfg(target_os = "linux")]
             fluid: crate::ui::anim::take_fluid(&self.ctx),
         }
     }
