@@ -304,6 +304,7 @@ pub fn afk_overlay(ui: &Ui, stage: Rect, props: &AfkProps) {
     let target = if props.visible { 0.92 } else { 0.0 };
     let text_opacity = anim::transition(ctx, id.with("text"), target, &reveal);
     // The cover is there before its letters show: no frame for its fade.
+    // Only the letters read it, and they come once it would be over.
     let overlay_id = id.with("overlay");
     if props.visible && text_opacity == 0.0 && props.reveal_delay >= T_AFK.duration {
         ctx.data_mut(|d| d.insert_temp(overlay_id, anim::TransitionState::settled(1.0f32)));
