@@ -210,6 +210,7 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
         }
 
         let rect = found_rect && !vert_col_vary; // vert_col_vary not supported by rect render
+        draw.last_quad = i + 6 == indices.len();
 
         #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
         stats.start_raster();
@@ -257,6 +258,10 @@ pub struct DrawInfo {
     pub const_vert_color: Vec4,
     pub const_vert_color_u8x4: [u8; 4],
     pub const_tri_color_u8x4: [u8; 4],
+    /// The last quad of its mesh: a picture or a moving letter, which samples
+    /// where its triangles would. The ones before it, a line's glyphs, snap
+    /// back to the pixels when they start less than half a pixel after one.
+    pub last_quad: bool,
 }
 
 impl DrawInfo {
@@ -280,6 +285,7 @@ impl DrawInfo {
             const_vert_color: Vec4::ONE,
             const_vert_color_u8x4: [255; 4],
             const_tri_color_u8x4: [255; 4],
+            last_quad: false,
         }
     }
 }

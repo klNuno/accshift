@@ -3470,8 +3470,10 @@ mod layer_tests {
         let id = egui::TextureId::Managed(7);
         let mut delta = white();
         let texels = (0..16 * 12).map(|i| {
-            let (x, y) = (i % 16, i / 12);
-            Color32::from_rgba_premultiplied(9 * x, 11 * y, 40, 150 + 5 * x)
+            let (x, y) = (i % 16, i / 16);
+            // Neighbours far apart: a sample off by a hair shows.
+            let light = if (x + y) % 2 == 0 { 0 } else { 100 };
+            Color32::from_rgba_premultiplied(light + 3 * x, light + 4 * y, 40, 150 + 5 * x)
         });
         delta.set.insert(
             id,
@@ -3488,6 +3490,7 @@ mod layer_tests {
             ("in place", boxed(20.0, 30.0, 36.0, 42.0), full, plain),
             ("off by a half", boxed(20.5, 30.5, 36.5, 42.5), full, plain),
             ("off by a bit", boxed(20.3, 30.7, 36.3, 42.7), full, plain),
+            ("off by less", boxed(20.0, 30.25, 36.0, 42.25), full, plain),
             ("larger", boxed(20.0, 30.0, 61.0, 57.0), full, plain),
             (
                 "out of the window",
