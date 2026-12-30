@@ -21,8 +21,9 @@
 //! its next frame with [`request_loop_frame`]: none while a cover hides the
 //! app ([`hold_loops`]).
 //!
-//! All of it runs at the screen's own rate while someone uses the app
-//! ([`in_use`]), and at [`calm_interval`] otherwise.
+//! It runs at the screen's own rate while someone uses the app
+//! ([`in_use`]), and at [`calm_interval`] otherwise; a transition can ask
+//! for fewer frames with [`Transition::at_most`].
 //!
 //! [`own_from`] and [`forget`] tie the state written here to a mount: egui
 //! never drops temp data, and a remount takes a fresh id, so the mount's
