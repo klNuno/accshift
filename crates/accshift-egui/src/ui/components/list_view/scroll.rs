@@ -13,14 +13,14 @@ use crate::ui::snap;
 /// The wheel over `target`, the visible part of the panel: a notch eases, a
 /// pixel delta applies at once, as in Chromium. The pointer is followed
 /// through the frame's events, so a wheel after a move counts where the
-/// pointer went.
+/// pointer went. True while a notch still eases.
 pub(super) fn wheel(
     ctx: &egui::Context,
     target: Rect,
     panel: Rect,
     state: &mut ListState,
     max_scroll: f32,
-) {
+) -> bool {
     let wheel = ctx.input(|i| {
         let mut at = state.pointer;
         let mut wheel = smooth_scroll::Wheel::default();
@@ -38,8 +38,11 @@ pub(super) fn wheel(
     });
     state.pointer = ctx.input(|i| i.pointer.latest_pos());
     let mut scroll = state.scroll;
-    smooth_scroll::apply(ctx, Id::unique("list-view"), &mut scroll, wheel, max_scroll);
-    state.scroll = scroll.clamp(0.0, max_scroll).round();
+    let id = Id::unique("list-view");
+    let easing = smooth_scroll::apply(ctx, id, &mut scroll, wheel, max_scroll);
+    let scroll = scroll.clamp(0.0, max_scroll);
+    state.scroll = if easing { scroll } else { scroll.round() };
+    easing
 }
 
 /// Scrolls the row the arrow keys moved to into view, when asked to.

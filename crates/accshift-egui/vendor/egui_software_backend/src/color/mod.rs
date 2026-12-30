@@ -236,3 +236,49 @@ pub fn unorm_mult(mut a: u32, b: u32) -> u32 {
 pub fn swizzle_rgba_bgra(a: [u8; 4]) -> [u8; 4] {
     [a[2], a[1], a[0], a[3]]
 }
+
+#[cfg(test)]
+mod blend_tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    /// Every instruction set blends a run of pixels, of any length, as the
+    /// generic code blends each one alone.
+    #[test]
+    fn every_kernel_blends_the_same() {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 16
+        };
+        // Premultiplied colours, transparent and opaque ones among them.
+        let mut pixels = |n: usize| -> Vec<[u8; 4]> {
+            let mut one = || {
+                let a = [0, 255, next() & 255][next() as usize % 3];
+                let mut channel = || (next() % (a + 1)) as u8;
+                [channel(), channel(), channel(), a as u8]
+            };
+            (0..n).map(|_| one()).collect()
+        };
+        for simd_impl in available_instrs() {
+            for n in 0..40 {
+                let (src, under) = (pixels(n), pixels(n));
+                let blend = |src: &dyn Fn(usize) -> [u8; 4]| -> Vec<[u8; 4]> {
+                    let each = under.iter().enumerate();
+                    each.map(|(i, dst)| GenericImpl.egui_blend_u8(src(i), *dst))
+                        .collect()
+                };
+                let mut run = under.clone();
+                dispatch_simd_impl!(*simd_impl, |s| s.egui_blend_u8_slice(&src, &mut run));
+                assert_eq!(run, blend(&|i| src[i]), "{simd_impl}, {n} pixels");
+                for color in [[0, 0, 0, 0], [3, 2, 1, 0], [9, 40, 80, 130], [1, 2, 3, 255]] {
+                    let mut run = under.clone();
+                    dispatch_simd_impl!(*simd_impl, |s| {
+                        s.egui_blend_u8_slice_one_src(color, &mut run);
+                    });
+                    assert_eq!(run, blend(&|_| color), "{simd_impl}, {color:?} on {n}");
+                }
+            }
+        }
+    }
+}

@@ -67,7 +67,7 @@ impl Workspace {
         let wheel = self.wheel(ui, rect, page);
         self.pointer = f.ctx.input(|i| i.pointer.latest_pos());
         let before_wheel = self.scroll;
-        smooth_scroll::apply(
+        let easing = smooth_scroll::apply(
             &f.ctx,
             Id::unique("workspace-scroll"),
             &mut self.scroll,
@@ -80,7 +80,7 @@ impl Workspace {
         self.follow_focus(focus, page);
         self.scrollbar(ui, rect, f.v, content_h, max_scroll);
         let clamped = self.scroll.clamp(0.0, max_scroll);
-        self.scroll = if self.scroll_revealed {
+        self.scroll = if self.scroll_revealed || easing {
             (clamped * f.ppp).round() / f.ppp
         } else {
             clamped.round()

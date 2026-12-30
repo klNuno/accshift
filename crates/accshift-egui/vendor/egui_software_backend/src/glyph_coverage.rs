@@ -126,12 +126,15 @@ impl GlyphAtlas {
     /// Classes drawn by glyph vertices of `meshes` that have no copy yet.
     pub fn missing_classes<'a>(&self, meshes: impl Iterator<Item = &'a Mesh>) -> [bool; CLASSES] {
         let mut missing = [false; CLASSES];
+        // A line of text has one colour: its class is worked out once.
+        let mut last = None;
         for mesh in meshes {
             if mesh.texture_id != egui::TextureId::default() {
                 continue;
             }
             for v in &mesh.vertices {
-                if is_glyph_uv(v.uv) {
+                if last != Some(v.color) && is_glyph_uv(v.uv) {
+                    last = Some(v.color);
                     let class = class_of(v.color);
                     if self.slot_of_class[class] == u8::MAX {
                         missing[class] = true;

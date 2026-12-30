@@ -56,8 +56,8 @@ The command-line tool, checksums and older versions are on the
 | EA app            |  Beta   |       |       |
 | Rockstar Games    |  Beta   |       |       |
 | ChatGPT           |  Beta   |       |       |
-| Claude            |  Alpha  |       |       |
-| Antigravity       |  Alpha  |       |       |
+| Claude            |  Beta   |       |       |
+| Antigravity       |  Beta   |       |       |
 | Genshin Impact    |  Alpha  |       |       |
 | Honkai: Star Rail |  Alpha  |       |       |
 | Zenless Zone Zero |  Alpha  |       |       |

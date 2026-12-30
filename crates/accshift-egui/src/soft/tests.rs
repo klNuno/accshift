@@ -112,6 +112,8 @@ struct Stage {
     /// The same two for the overlay pass.
     overlay_textures: egui::TexturesDelta,
     every_overlay_texture: egui::TexturesDelta,
+    /// What the next frame hears besides the pointer.
+    events: Vec<egui::Event>,
 }
 
 /// One frame of a [`Stage`].
@@ -124,7 +126,10 @@ struct Drawn {
     wait: f64,
     /// Whether the next frame comes at the screen's own rate.
     #[cfg(target_os = "linux")]
-    fluid: bool,
+    in_use: bool,
+    /// Milliseconds the interface took, then the tessellation.
+    #[cfg(target_os = "linux")]
+    took: [f64; 2],
 }
 
 impl Stage {
@@ -152,6 +157,7 @@ impl Stage {
             every_texture: Default::default(),
             overlay_textures: Default::default(),
             every_overlay_texture: Default::default(),
+            events: Vec::new(),
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         let mut streak = 0;
@@ -184,7 +190,9 @@ impl Stage {
             focused,
             time: Some(self.time),
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
-            events: pointer.map(egui::Event::PointerMoved).into_iter().collect(),
+            events: (pointer.map(egui::Event::PointerMoved).into_iter())
+                .chain(self.events.drain(..))
+                .collect(),
             ..Default::default()
         };
         let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -194,7 +202,11 @@ impl Stage {
         self.shell.input_hook(&self.ctx, &mut raw, zoom);
         crate::zoom::begin_frame(&self.ctx, zoom, &raw);
         let shell = &mut self.shell;
+        #[cfg(target_os = "linux")]
+        let started = std::time::Instant::now();
         let mut out = self.ctx.run_ui(raw, |ui| shell.frame(ui));
+        #[cfg(target_os = "linux")]
+        let ui_done = std::time::Instant::now();
         let delta = std::mem::take(&mut out.textures_delta);
         self.every_texture.append(delta.clone());
         self.textures.append(delta);
@@ -208,8 +220,9 @@ impl Stage {
             )
         });
         let ppp = out.pixels_per_point;
+        let stage = (self.ctx.tessellate(out.shapes, ppp), ppp);
         Drawn {
-            stage: (self.ctx.tessellate(out.shapes, ppp), ppp),
+            stage,
             overlay,
             zoom,
             #[cfg(target_os = "linux")]
@@ -217,7 +230,9 @@ impl Stage {
                 .repaint_delay
                 .as_secs_f64(),
             #[cfg(target_os = "linux")]
-            fluid: crate::ui::anim::take_fluid(&self.ctx),
+            in_use: crate::ui::anim::in_use(&self.ctx),
+            #[cfg(target_os = "linux")]
+            took: [ui_done - started, ui_done.elapsed()].map(|t| t.as_secs_f64() * 1000.0),
         }
     }
 
@@ -298,10 +313,10 @@ fn present(
     textures: &mut egui::TexturesDelta,
     full: bool,
 ) -> Vec<[usize; 4]> {
-    render.render_to_canvas(w, h, prims, textures, *ppp);
-    textures.clear();
     let mut buffer = egui_software_backend::BufferMutRef::new(window, w, h);
-    render.copy_canvas_to_buffer(&mut buffer, full)
+    let drawn = render.render_to_buffer(&mut buffer, full, prims, textures, *ppp);
+    textures.clear();
+    drawn
 }
 
 /// The window hides after its last frame: with streamer mode on and nothing
@@ -451,7 +466,7 @@ fn a_hovered_glass_card_presents_only_what_changed() {
 }
 
 /// A glass card hovered for 150 frames, the pointer jiggling a pixel, the
-/// first 30 left out: renderer time (`render_to_canvas` and the copy into
+/// first 30 left out: renderer time (`render_to_buffer`, which copies into
 /// the window buffer) and presented pixels per frame. `cargo test
 /// --release -p accshift-egui --lib hovered_glass_card_frame_cost --
 /// --ignored --nocapture`.
@@ -668,7 +683,7 @@ fn cover_frame_cost() {
                 }
                 frames += 1;
                 // egui asks for a frame at once after its first ones.
-                let least = if frame.fluid { 240.0 } else { 60.0 };
+                let least = if frame.in_use { 240.0 } else { 60.0 };
                 let wait = if label == "hovering" { 0.0 } else { frame.wait };
                 let wait = wait.clamp(1.0 / least, 1.0);
                 // The app's timers run on the wall clock: one near enough to
@@ -705,5 +720,139 @@ fn cover_frame_cost() {
         run(&mut stage, "focus back", 1.0, None, true);
         let away = Some(at + egui::vec2(1.0, 0.0));
         run(&mut stage, "cover gone", 1.0, away, true);
+    }
+}
+
+/// What a frame costs while the app is in use, by phase: a list that
+/// scrolls, cards the pointer crosses, a page that opens. A 240 Hz screen
+/// leaves 4.17 ms to each. `ACCSHIFT_COST=4k` measures the largest window.
+/// `cargo test --release -p accshift-egui --lib use_frame_cost -- --ignored
+/// --nocapture`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn use_frame_cost() {
+    egui_software_backend::start_threads();
+    let large = std::env::var("ACCSHIFT_COST").is_ok_and(|v| v == "4k");
+    let size_px = if large {
+        [3840.0, 2160.0]
+    } else {
+        [1140.0, 979.0]
+    };
+    for (name, scale) in [
+        ("workspace-huge-100", 1.0f32),
+        ("workspace-huge-100", 1.5),
+        ("list-glass-dark-100", 1.5),
+    ] {
+        // Large enough for the 200 accounts not to fit.
+        let scale = if large { scale + 1.0 } else { scale };
+        let mut scene = Stage::scene(name);
+        scene.scenario = "huge".into();
+        let view = if name.starts_with("list") {
+            "list"
+        } else {
+            "grid"
+        };
+        scene.seed = Some(serde_json::json!({
+            "SETTINGS": { "animations": "on" },
+            "VIEW_MODE": view,
+        }));
+        let mut stage = Stage::of(&scene, scale);
+        stage.size = egui::vec2(size_px[0], size_px[1]) / scale;
+        let size = stage.pixels();
+        let mut pixels = Compositor::new();
+        let mut window = vec![[0u8; 4]; size[0] * size[1]];
+        let mut screen = window.clone();
+        let mut full = true;
+        let mut run =
+            |stage: &mut Stage,
+             label: &str,
+             frames: usize,
+             input: &dyn Fn(usize) -> (Option<egui::Pos2>, Vec<egui::Event>)| {
+                let mut took = vec![Vec::new(); 5];
+                let mut drawn = 0usize;
+                let cpu = cpu_ms();
+                for i in 0..frames {
+                    stage.time += 1.0 / 240.0;
+                    let (at, events) = input(i);
+                    stage.events = events;
+                    let frame = stage.run(at, true);
+                    let started = std::time::Instant::now();
+                    let regions = stage.compose(&mut pixels, &mut window, &frame, full);
+                    let composed = std::time::Instant::now();
+                    full = false;
+                    for [x, y, w, h] in regions {
+                        drawn += w * h;
+                        for row in y..y + h {
+                            let at = row * size[0] + x;
+                            screen[at..at + w].copy_from_slice(&window[at..at + w]);
+                        }
+                    }
+                    let ms = [
+                        frame.took[0],
+                        frame.took[1],
+                        (composed - started).as_secs_f64() * 1000.0,
+                        composed.elapsed().as_secs_f64() * 1000.0,
+                    ];
+                    took[4].push(ms.iter().sum::<f64>());
+                    for (all, ms) in took.iter_mut().zip(ms) {
+                        all.push(ms);
+                    }
+                }
+                let cpu = (cpu_ms() - cpu) / frames as f64;
+                let at = |all: &mut Vec<f64>, part: usize| {
+                    all.sort_by(f64::total_cmp);
+                    all[(all.len() * part / 100).min(all.len() - 1)]
+                };
+                let [ui, tess, raster, copy] = [0, 1, 2, 3].map(|n| at(&mut took[n], 50));
+                println!(
+                "{name} {}x{} @{scale} {label}: frame p50 {:.2} p95 {:.2} max {:.2} ms (ui {ui:.2}, tessellate {tess:.2}, raster {raster:.2}, copy {copy:.2}), {cpu:.2} ms of processor, {:.0}% of the window",
+                size[0],
+                size[1],
+                at(&mut took[4], 50),
+                at(&mut took[4], 95),
+                at(&mut took[4], 100),
+                100.0 * drawn as f64 / frames as f64 / (size[0] * size[1]) as f64,
+            );
+            };
+        let middle = egui::pos2(stage.size.x / 2.0, stage.size.y / 2.0);
+        let still = |_: usize| (None, Vec::new());
+        run(&mut stage, "settling", 240, &|i| {
+            ((i == 0).then_some(middle), Vec::new())
+        });
+        // A notch every 25 frames, down then up.
+        run(&mut stage, "scrolling", 480, &|i| {
+            let turn = if i < 240 { -1.0 } else { 1.0 };
+            let notch = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, turn),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            };
+            (
+                Some(middle),
+                if i % 25 == 0 { vec![notch] } else { Vec::new() },
+            )
+        });
+        run(&mut stage, "at rest", 120, &still);
+        run(&mut stage, "hovering", 480, &|i| {
+            let x = 120.0 + ((i as f32 * 2.0) % 1200.0 - 600.0).abs();
+            (Some(egui::pos2(x, 150.0)), Vec::new())
+        });
+        let press = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(87.0, 18.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut stage, "opening the settings", 120, &|i| {
+            let events = match i {
+                1 => vec![press(true)],
+                2 => vec![press(false)],
+                _ => Vec::new(),
+            };
+            (Some(egui::pos2(87.0, 18.0)), events)
+        });
     }
 }

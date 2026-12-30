@@ -81,6 +81,15 @@ lto = "fat"
 opt-level = "z"
 strip = true
 
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.emath]
+opt-level = 3
+
+[profile.release.package.ecolor]
+opt-level = 3
+
 [profile.release.package.accshift-paint]
 opt-level = 3
 

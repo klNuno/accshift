@@ -322,13 +322,14 @@ pub fn list_view(
     let row_w = panel.width() - 2.0 * PAD - if scrolls { SCROLLBAR } else { 0.0 };
 
     let scroll_before = state.scroll;
-    scroll::wheel(
+    let easing = scroll::wheel(
         &ctx,
         panel.intersect(ui.clip_rect()),
         panel,
         state,
         max_scroll,
     );
+    let eased = easing.then_some(state.scroll);
     scroll::reveal_kb_focus(state, &places, props, panel.height(), max_scroll);
 
     let view = rows::Viewport {
@@ -376,7 +377,10 @@ pub fn list_view(
     } else {
         state.thumb_drag = None;
     }
-    state.scroll = state.scroll.clamp(0.0, max_scroll).round();
+    // An easing offset is on a device pixel already.
+    if eased != Some(state.scroll) {
+        state.scroll = state.scroll.clamp(0.0, max_scroll).round();
+    }
     if state.scroll != scroll_before {
         ctx.request_repaint();
     }

@@ -45,6 +45,18 @@ impl Avx2Impl {
         }
 
         let mut i = 0;
+        // Eight at a time (accshift patch: a scroll blends the whole page on
+        // every frame), those that change nothing skipped.
+        while i + 7 < n {
+            let src_ptr = unsafe { src.as_ptr().add(i) }.cast::<__m256i>();
+            let src8 = unsafe { read_unaligned(src_ptr) };
+            if _mm256_testz_si256(src8, src8) == 0 {
+                let dst_ptr = unsafe { dst.as_mut_ptr().add(i) }.cast::<__m256i>();
+                let dst8 = unsafe { read_unaligned(dst_ptr) };
+                unsafe { write_unaligned(dst_ptr, egui_blend_8_u8x4(src8, dst8)) };
+            }
+            i += 8;
+        }
         while i + 3 < n {
             // Load 4 src pixels
             let src_ptr = unsafe { src.as_ptr().add(i) }.cast::<__m128i>();
@@ -185,6 +197,19 @@ impl Avx2Impl {
                 i += 8;
             }
         } else {
+            // Eight at a time (accshift patch), to the bit as below.
+            let src8 = _mm256_set1_epi32(i32::from_le_bytes(src));
+            let zero = _mm256_setzero_si256();
+            let half = |dst16| x16_div_255_approx(a16_times_b16_plus_128(dst16, alpha_compl16));
+            while i + 7 < n {
+                let dst_ptr = unsafe { dst.as_mut_ptr().add(i) }.cast::<__m256i>();
+                let dst8 = unsafe { read_unaligned(dst_ptr) };
+                let lo = half(_mm256_unpacklo_epi8(dst8, zero));
+                let hi = half(_mm256_unpackhi_epi8(dst8, zero));
+                let dst8 = _mm256_adds_epu8(_mm256_packus_epi16(lo, hi), src8);
+                unsafe { write_unaligned(dst_ptr, dst8) };
+                i += 8;
+            }
             let src8 = _mm_set1_epi32(i32::from_le_bytes(src));
             while i + 3 < n {
                 // Load 4 dst pixels
@@ -275,6 +300,29 @@ fn egui_blend_4_u16x4(src8: __m128i, src16: __m256i, dst16: __m256i) -> __m128i 
     let dst8 = x16_pack8(res16);
 
     a8_saturatingadd_b8(dst8, src8)
+}
+
+/// [`egui_blend_4_u16x4`] on eight pixels, to the bit.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn egui_blend_8_u8x4(src8: __m256i, dst8: __m256i) -> __m256i {
+    let zero = _mm256_setzero_si256();
+    // 255 - A in each channel of its pixel.
+    let alphas = _mm256_setr_epi8(
+        3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15, 3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11,
+        11, 15, 15, 15, 15,
+    );
+    let compl = _mm256_xor_si256(_mm256_shuffle_epi8(src8, alphas), _mm256_set1_epi8(-1));
+    let half = |dst16, compl16| x16_div_255_approx(a16_times_b16_plus_128(dst16, compl16));
+    let lo = half(
+        _mm256_unpacklo_epi8(dst8, zero),
+        _mm256_unpacklo_epi8(compl, zero),
+    );
+    let hi = half(
+        _mm256_unpackhi_epi8(dst8, zero),
+        _mm256_unpackhi_epi8(compl, zero),
+    );
+    _mm256_adds_epu8(_mm256_packus_epi16(lo, hi), src8)
 }
 
 /// a.saturating_add(b)

@@ -99,17 +99,14 @@ impl Compositor {
                 .any(|p| matches!(p.primitive, egui::epaint::Primitive::Callback(_)))
         });
         self.render.keep_root_frame(layered);
-        self.render
-            .render_to_canvas(canvas[0], canvas[1], prims, &self.textures, *ppp);
-        // Applied: epaint asserts a dropped delta was handled.
-        self.textures.clear();
         let drawn = if zoomed {
             // The stage, then the compositor's scale into the window.
             let pixels = canvas[0] * canvas[1];
             let full = full || self.stage.len() != pixels;
             self.stage.resize(pixels, [0; 4]);
             let mut stage = BufferMutRef::new(&mut self.stage, canvas[0], canvas[1]);
-            let drawn = self.render.copy_canvas_to_buffer(&mut stage, full);
+            let render = &mut self.render;
+            let drawn = render.render_to_buffer(&mut stage, full, prims, &self.textures, *ppp);
             let land = |r: Region| {
                 let area = resampled(r, canvas, size, zoom);
                 resample(&self.stage, canvas, window, size, zoom, area);
@@ -119,8 +116,11 @@ impl Compositor {
         } else {
             self.stage = Vec::new();
             let mut target = BufferMutRef::new(window, size[0], size[1]);
-            self.render.copy_canvas_to_buffer(&mut target, full)
+            let render = &mut self.render;
+            render.render_to_buffer(&mut target, full, prims, &self.textures, *ppp)
         };
+        // Applied: epaint asserts a dropped delta was handled.
+        self.textures.clear();
         let Some((prims, ppp)) = overlay else {
             if std::mem::take(&mut self.overlay_shown) {
                 if let Some(render) = &mut self.overlay_render {
