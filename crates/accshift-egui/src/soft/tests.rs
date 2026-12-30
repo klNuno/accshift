@@ -748,7 +748,15 @@ fn use_frame_cost() {
         let scale = if large { scale + 1.0 } else { scale };
         let mut scene = Stage::scene(name);
         scene.scenario = "huge".into();
-        scene.seed = Some(serde_json::json!({ "SETTINGS": { "animations": "on" } }));
+        let view = if name.starts_with("list") {
+            "list"
+        } else {
+            "grid"
+        };
+        scene.seed = Some(serde_json::json!({
+            "SETTINGS": { "animations": "on" },
+            "VIEW_MODE": view,
+        }));
         let mut stage = Stage::of(&scene, scale);
         stage.size = egui::vec2(size_px[0], size_px[1]) / scale;
         let size = stage.pixels();
