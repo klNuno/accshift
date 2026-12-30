@@ -78,6 +78,9 @@ pub enum ColorFieldOrder {
 pub struct EguiSoftwareRender {
     textures: HashMap<egui::TextureId, EguiTexture>,
     cached_primitives: HashMap<u32, CachedPrimitive>,
+    /// The last frame's jobs by [`job_hash`]: what the cache holds of each,
+    /// `None` when it draws nothing.
+    cached_jobs: HashMap<u64, Option<CachedJob>>,
     tiles_dim: [usize; 2],
     dirty_tiles: Vec<u8>,
     target_size: Vec2,
@@ -99,8 +102,16 @@ pub struct EguiSoftwareRender {
     overlay_blurs: Vec<Option<OverlayBlur>>,
     /// How many layer backdrops `render_overlay` has blurred.
     overlay_blur_runs: usize,
+    /// The last overlay pass, and the scale and window it was drawn for,
+    /// `None` when it had a layer ([`Self::overlay_changes`]).
+    overlay_jobs: Vec<OverlayJob>,
+    overlay_frame: Option<(u32, [usize; 2])>,
+    /// What the last `render_to_canvas` drew.
+    last_frame: Option<FrameKey>,
     /// How many first-layer backdrops `render_to_canvas` has blurred.
     blur_runs: usize,
+    /// How many times `render_to_canvas` has drawn a filter's levels.
+    filter_runs: usize,
     #[cfg(feature = "raster_stats")]
     pub stats: RasterStats,
 }
@@ -111,6 +122,67 @@ fn pixels_hash(pixels: &[[u8; 4]]) -> u64 {
     let mut h = ahash::AHasher::default();
     h.write(pixels.as_flattened());
     h.finish()
+}
+
+/// A hash of what `job` draws, 0 for a callback.
+fn job_hash(job: &egui::ClippedPrimitive) -> u64 {
+    use core::hash::{Hash, Hasher};
+    let egui::epaint::Primitive::Mesh(mesh) = &job.primitive else {
+        return 0;
+    };
+    let mut h = ahash::AHasher::default();
+    let c = job.clip_rect;
+    for v in [c.min.x, c.min.y, c.max.x, c.max.y] {
+        h.write_u32(v.to_bits());
+    }
+    mesh.texture_id.hash(&mut h);
+    h.write_usize(mesh.indices.len());
+    for pair in mesh.indices.chunks(2) {
+        h.write_u64(u64::from(pair[0]) << 32 | u64::from(pair.get(1).copied().unwrap_or(0)));
+    }
+    for v in &mesh.vertices {
+        let pair = |a: f32, b: f32| u64::from(a.to_bits()) << 32 | u64::from(b.to_bits());
+        h.write_u64(pair(v.pos.x, v.pos.y));
+        h.write_u64(pair(v.uv.x, v.uv.y));
+        h.write_u32(u32::from_le_bytes(v.color.to_array()));
+    }
+    h.finish()
+}
+
+/// Where the cache holds a job.
+#[derive(Clone, Copy)]
+struct CachedJob {
+    /// Its key in [`EguiSoftwareRender::cached_primitives`].
+    hash: u32,
+    min_x: usize,
+    min_y: usize,
+}
+
+/// [`job_hash`] of several jobs, in order.
+fn jobs_hash(jobs: &[egui::ClippedPrimitive]) -> u64 {
+    use core::hash::Hasher;
+    let mut h = ahash::AHasher::default();
+    for job in jobs {
+        h.write_u64(job_hash(job));
+    }
+    h.finish()
+}
+
+/// A job of an overlay pass ([`EguiSoftwareRender::overlay_changes`]).
+struct OverlayJob {
+    /// [`job_hash`].
+    hash: u64,
+    /// Where it draws.
+    region: Region,
+    /// Its texture got other pixels since the last pass.
+    repainted: bool,
+}
+
+impl OverlayJob {
+    /// Whether it draws what `last` drew.
+    fn same(&self, last: &OverlayJob) -> bool {
+        self.hash == last.hash && self.region == last.region && !self.repainted
+    }
 }
 
 /// A `render_overlay` layer's blurred backdrop, kept while what lies under
@@ -136,8 +208,8 @@ struct DirectMesh {
     clip: egui::Rect,
     mesh: Mesh,
     low_precision: bool,
-    min_y: f32,
-    max_y: f32,
+    /// What its vertices span.
+    bounds: egui::Rect,
 }
 
 /// The frame's top-level layers in paint order. A `Begin` inside a layer
@@ -278,24 +350,20 @@ struct Backdrop {
     blurred: Vec<[u8; 4]>,
     /// Size, filter and root of `blurred`.
     key: Option<(usize, usize, backdrop::BeginKey, Option<usize>)>,
-    /// The filtered element landed on what lies under it.
-    filtered: Vec<[u8; 4]>,
-    /// Size, filter bits and root of `filtered`.
-    filter_key: Option<FilterKey>,
+    /// The filter's levels ([`EguiSoftwareRender::compose_filter`]).
+    filter: Option<Filtered>,
     /// Index of the last `BackdropOp::Root` in the frame's base jobs, so an
     /// overlay pass (`render_overlay`) can blur only what lies above the root.
     last_root: Option<usize>,
     /// The frame from that root on as it rendered, when a filter or a layer
     /// came after it: the cached primitives alone miss both.
     root_frame: Option<Vec<[u8; 4]>>,
-    /// The filtered element alone, before it landed (same key as `filtered`).
-    root_filtered: Vec<[u8; 4]>,
     /// What `out` holds from the last frame (accshift patch: a hovered
     /// glass card copied the whole canvas into `out`, then `out` into the
     /// window, on every frame).
     out_kind: OutKind,
     /// The regions of `out` that differ from what it was copied from (the
-    /// canvas, or `filtered`): where the layers landed and the jobs after
+    /// canvas, or the whole filter): where the layers landed and the jobs after
     /// them drew, as `[x, y, width, height]`.
     touched: Vec<Region>,
     /// The regions of `out` this frame changed, `None` for all of it.
@@ -314,10 +382,31 @@ struct Backdrop {
     root_frame_skipped: bool,
 }
 
-type FilterKey = (usize, usize, [u32; 3], Option<usize>);
+/// A filter drawn once, at half its strength and at all of it, landed on
+/// what lies under the backdrop root. A fade mixes the two and the canvas
+/// (accshift patch: it blurred the whole window on every frame).
+struct Filtered {
+    /// Size, filter bits, root and veil.
+    key: (usize, usize, [u32; 3], Option<usize>, u64),
+    levels: [Vec<[u8; 4]>; 2],
+    /// The same two before they landed, when something lies under the root.
+    bare: Option<[Vec<[u8; 4]>; 2]>,
+    /// The canvas changed since, under a fade.
+    stale: bool,
+}
+
+/// What a frame's pixels come from, to tell the same frame drawn again.
+#[derive(PartialEq)]
+struct FrameKey {
+    size: [usize; 2],
+    pixels_per_point: u32,
+    /// [`job_hash`] of each job.
+    jobs: Vec<u64>,
+    ops: Vec<(usize, BackdropOp)>,
+}
 
 /// `[x, y, width, height]` in device pixels.
-type Region = [usize; 4];
+pub type Region = [usize; 4];
 
 /// What `Backdrop::out` holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -327,13 +416,20 @@ enum OutKind {
     None,
     /// The canvas with the layers landed ([`EguiSoftwareRender::compose_backdrop`]).
     Layers,
-    /// `filtered` with the jobs after the filter ([`EguiSoftwareRender::compose_filter`]).
+    /// The whole filter with the jobs after it ([`EguiSoftwareRender::compose_filter`]).
     Filter,
+    /// The filter fading: every pixel changes from a frame to the next.
+    Fade,
 }
 
 /// Pixels a drawn mesh may reach past its vertices' box: the rasterizer's
 /// rounding, kept generous since a region too small leaves a stale pixel.
 const DRAW_MARGIN: usize = 2;
+
+/// The most pixels drawn on one thread. Waking the pool for less takes more
+/// processor time than the drawing does.
+#[cfg(feature = "rayon")]
+const DRAWN_ALONE: usize = 1 << 19;
 
 /// `span` as a region.
 fn region([columns, rows]: &[Range<usize>; 2]) -> Region {
@@ -379,6 +475,20 @@ fn distinct(mut regions: Vec<Region>) -> Vec<Region> {
         .collect()
 }
 
+/// The smallest region that holds `regions`, empty without any.
+pub fn bounds(regions: impl IntoIterator<Item = Region>) -> Region {
+    regions
+        .into_iter()
+        .filter(|r| r[2] > 0 && r[3] > 0)
+        .reduce(|a, b| {
+            let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+            let right = (a[0] + a[2]).max(b[0] + b[2]);
+            let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+            [x, y, right - x, bottom - y]
+        })
+        .unwrap_or_default()
+}
+
 /// Copies `regions` of `src` into `dst`, both `width` pixels wide.
 fn copy_regions(dst: &mut [[u8; 4]], src: &[[u8; 4]], width: usize, regions: &[Region]) {
     for &[x, y, w, h] in regions {
@@ -389,14 +499,32 @@ fn copy_regions(dst: &mut [[u8; 4]], src: &[[u8; 4]], width: usize, regions: &[R
     }
 }
 
+/// The most threads that draw. Each one more looks for work it seldom finds:
+/// on sixteen, a scroll takes twice the processor time for the same frames.
+#[cfg(feature = "rayon")]
+const MOST_THREADS: usize = 4;
+
 /// Starts the rasterizer's threads now, so the first frame does not wait for
 /// them. Local change (accshift).
 pub fn start_threads() {
     #[cfg(feature = "rayon")]
-    rayon::spawn(|| {});
+    {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        // An error means the pool runs already.
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(cores.min(MOST_THREADS))
+            .build_global();
+        rayon::spawn(|| {});
+    }
 }
 
 impl EguiSoftwareRender {
+    /// How many times a filter was blurred: a cover blurs once, however long
+    /// it fades and stays.
+    pub fn filter_runs(&self) -> usize {
+        self.filter_runs
+    }
+
     /// Bytes the renderer holds between frames: the primitive cache (its
     /// count, its bytes, how many of its buffers reach 1 MiB), the
     /// textures' bytes and the backdrop buffers' bytes.
@@ -411,9 +539,15 @@ impl EguiSoftwareRender {
             .flatten()
             .map(|o| o.pixels.capacity())
             .sum();
-        let backdrop = (b.out.capacity() + b.blurred.capacity() + b.filtered.capacity() + overlay)
-            * 4
-            + (b.root_filtered.capacity() + b.root_frame.as_ref().map_or(0, Vec::capacity)) * 4;
+        let filter: usize = b
+            .filter
+            .iter()
+            .flat_map(|f| f.levels.iter().chain(f.bare.iter().flatten()))
+            .map(Vec::capacity)
+            .sum();
+        let root_frame = b.root_frame.as_ref().map_or(0, Vec::capacity);
+        let backdrop =
+            (b.out.capacity() + b.blurred.capacity() + filter + root_frame + overlay) * 4;
         [
             self.cached_primitives.len(),
             sizes.sum(),
@@ -430,6 +564,7 @@ impl EguiSoftwareRender {
         EguiSoftwareRender {
             textures: Default::default(),
             cached_primitives: Default::default(),
+            cached_jobs: Default::default(),
             tiles_dim: Default::default(),
             dirty_tiles: Default::default(),
             target_size: Default::default(),
@@ -446,7 +581,11 @@ impl EguiSoftwareRender {
             backdrop: Backdrop::default(),
             overlay_blurs: Vec::new(),
             overlay_blur_runs: 0,
+            overlay_jobs: Vec::new(),
+            overlay_frame: None,
+            last_frame: None,
             blur_runs: 0,
+            filter_runs: 0,
             #[cfg(feature = "raster_stats")]
             stats: Default::default(),
         }
@@ -571,6 +710,28 @@ impl EguiSoftwareRender {
         assert!(height > 0);
         assert!(pixels_per_point > 0.0);
 
+        let ops = self.backdrop_ops(paint_jobs);
+        let frame = FrameKey {
+            size: [width, height],
+            pixels_per_point: pixels_per_point.to_bits(),
+            jobs: paint_jobs.iter().map(job_hash).collect(),
+            ops,
+        };
+        if textures_delta.is_empty()
+            && self.last_frame.as_ref() == Some(&frame)
+            && (self.backdrop.skip_root_frame || !self.backdrop.root_frame_skipped)
+        {
+            // The same frame again (a cover waves over a still stage): the
+            // canvas holds it.
+            for mask in &mut self.dirty_tiles {
+                *mask &= !Self::DIRTY_TILE_MASK;
+            }
+            self.backdrop.damage = Some(Vec::new());
+            self.backdrop.restore = Vec::new();
+            self.backdrop.force_full = false;
+            return;
+        }
+
         self.redraw_everything_this_frame = self.canvas.resize(width, height);
         // Upstream never resets this, so every frame after the first
         // recomposited its dirty tiles anyway; the reset plus the dirty-tile
@@ -595,25 +756,19 @@ impl EguiSoftwareRender {
         // A backdrop layer splits the frame: what comes before it goes
         // through the cache as usual, the layer and what follows are drawn
         // over a copy.
-        let ops: Vec<(usize, BackdropOp)> = match &self.backdrop_classifier {
-            Some(classify) => paint_jobs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, job)| match &job.primitive {
-                    egui::epaint::Primitive::Callback(cb) => classify(cb).map(|op| (i, op)),
-                    egui::epaint::Primitive::Mesh(_) => None,
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let ops = &frame.ops;
         let filter = ops
             .iter()
             .find_map(|&(i, op)| matches!(op, BackdropOp::Filter { .. }).then_some((i, op)));
         let layers = if filter.is_none() {
-            backdrop_layers(&ops, paint_jobs.len())
+            backdrop_layers(ops, paint_jobs.len())
         } else {
             Vec::new()
         };
+        let mark = |wanted: BackdropOp| ops.iter().find(|&&(_, op)| op == wanted).map(|&(i, _)| i);
+        let veil = mark(BackdropOp::Veil)
+            .zip(mark(BackdropOp::VeilEnd))
+            .map(|(start, end)| start..end.max(start));
         let base_end = filter
             .map(|(i, _)| i)
             .or(layers.first().map(|l| l.begin))
@@ -621,7 +776,14 @@ impl EguiSoftwareRender {
         let paint_jobs_all = paint_jobs;
         let paint_jobs = &paint_jobs_all[..base_end];
 
-        self.render_prims_to_cache(paint_jobs, pixels_per_point);
+        if self
+            .last_frame
+            .as_ref()
+            .is_none_or(|last| last.pixels_per_point != frame.pixels_per_point)
+        {
+            self.cached_jobs.clear();
+        }
+        self.render_prims_to_cache(paint_jobs, &frame.jobs, veil.as_ref(), pixels_per_point);
 
         self.update_dirty_tiles();
         self.clear_unused_cached_prims();
@@ -658,6 +820,7 @@ impl EguiSoftwareRender {
                 sigma,
                 saturate,
                 scale,
+                amount,
             },
         )) = filter
         {
@@ -670,12 +833,16 @@ impl EguiSoftwareRender {
                 paint_jobs_all,
                 f,
                 root,
+                veil,
                 [sigma, saturate, scale],
+                amount,
                 pixels_per_point,
                 reinit_canvas,
             );
             self.backdrop.active = true;
         } else if let Some(first) = layers.first() {
+            // The next filter blurs the page it finds, not the last one's.
+            self.backdrop.filter = None;
             let root = ops
                 .iter()
                 .filter(|&&(i, op)| i < first.begin && op == BackdropOp::Root)
@@ -684,6 +851,7 @@ impl EguiSoftwareRender {
             self.compose_backdrop(
                 paint_jobs_all,
                 &layers,
+                veil.unwrap_or_default(),
                 root,
                 pixels_per_point,
                 reinit_canvas,
@@ -705,16 +873,29 @@ impl EguiSoftwareRender {
             // reads: the next one rebuilds them.
             self.backdrop.out = Vec::new();
             self.backdrop.blurred = Vec::new();
-            self.backdrop.filtered = Vec::new();
-            self.backdrop.root_filtered = Vec::new();
             self.backdrop.key = None;
-            self.backdrop.filter_key = None;
+            self.backdrop.filter = None;
             self.backdrop.out_kind = OutKind::None;
             self.backdrop.touched = Vec::new();
             self.backdrop.damage = None;
         }
+        self.last_frame = Some(frame);
 
         self.free_textures(textures_delta);
+    }
+
+    /// The backdrop operations among `jobs`, with their index.
+    fn backdrop_ops(&self, jobs: &[egui::ClippedPrimitive]) -> Vec<(usize, BackdropOp)> {
+        let Some(classify) = &self.backdrop_classifier else {
+            return Vec::new();
+        };
+        jobs.iter()
+            .enumerate()
+            .filter_map(|(i, job)| match &job.primitive {
+                egui::epaint::Primitive::Callback(cb) => classify(cb).map(|op| (i, op)),
+                egui::epaint::Primitive::Mesh(_) => None,
+            })
+            .collect()
     }
 
     /// The pixels painted after the frame's `BackdropOp::Root`, if one was
@@ -740,15 +921,89 @@ impl EguiSoftwareRender {
         self.backdrop.skip_root_frame = !keep;
     }
 
-    /// Drops the blurs `render_overlay` kept, once no overlay shows.
-    pub fn forget_overlay_backdrops(&mut self) {
+    /// Drops what the overlay passes kept, once no overlay shows.
+    pub fn forget_overlay(&mut self) {
         self.overlay_blurs = Vec::new();
+        self.overlay_jobs = Vec::new();
+        self.overlay_frame = None;
+    }
+
+    /// Where the overlay pass `paint_jobs` differs from the last one asked
+    /// about: the box around every job that came, went or changed (accshift
+    /// patch: the letters of a cover's wave redrew the whole window).
+    pub fn overlay_changes(
+        &mut self,
+        width: usize,
+        height: usize,
+        paint_jobs: &[egui::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+        pixels_per_point: f32,
+    ) -> Region {
+        // A new texture comes with a new job, and the font atlas only gains
+        // glyphs until it starts over.
+        let repainted = |id: egui::TextureId| {
+            let grows = id == egui::TextureId::default();
+            textures_delta.set.iter().any(|(set, deltas)| {
+                let rewrites = !grows || deltas.iter().any(|d| d.pos.is_none());
+                *set == id && rewrites && self.textures.contains_key(&id)
+            })
+        };
+        let jobs: Vec<OverlayJob> = paint_jobs
+            .iter()
+            .map(|job| {
+                let span = group_span(core::slice::from_ref(job), pixels_per_point, width, height);
+                OverlayJob {
+                    hash: job_hash(job),
+                    region: region(&grown(span, DRAW_MARGIN, width, height)),
+                    repainted: match &job.primitive {
+                        egui::epaint::Primitive::Mesh(mesh) => repainted(mesh.texture_id),
+                        egui::epaint::Primitive::Callback(_) => false,
+                    },
+                }
+            })
+            .collect();
+        // A layer reads and covers more than its jobs.
+        let layered = !self.backdrop_ops(paint_jobs).is_empty();
+        let frame = (!layered).then_some((pixels_per_point.to_bits(), [width, height]));
+        let last_frame = core::mem::replace(&mut self.overlay_frame, frame);
+        let last = core::mem::replace(&mut self.overlay_jobs, jobs);
+        let jobs = &self.overlay_jobs;
+        if jobs.is_empty() && last.is_empty() {
+            return [0; 4];
+        }
+        if layered || last_frame != frame {
+            return [0, 0, width, height];
+        }
+        let head = last
+            .iter()
+            .zip(jobs)
+            .take_while(|(old, new)| new.same(old))
+            .count();
+        let tail = last[head..]
+            .iter()
+            .rev()
+            .zip(jobs[head..].iter().rev())
+            .take_while(|(old, new)| new.same(old))
+            .count();
+        let (old, new) = (
+            &last[head..last.len() - tail],
+            &jobs[head..jobs.len() - tail],
+        );
+        if old.len() == new.len() {
+            // The same jobs, some of them moved.
+            let moved = old.iter().zip(new).filter(|(old, new)| !new.same(old));
+            bounds(moved.flat_map(|(old, new)| [old.region, new.region]))
+        } else {
+            bounds(old.iter().chain(new).map(|job| job.region))
+        }
     }
 
     /// Composites an overlay pass (`paint_jobs` at `pixels_per_point`) directly
     /// over `base` (`width` x `height` premultiplied pixels), honouring
     /// `BackdropOp::Begin`/`Group`/`End` layers (with `backdrop_root` as the
     /// blur source when present so anything below `Mark::Root` stays sharp).
+    /// Only `area` is drawn, all of it with a layer: `base` holds the rest
+    /// from the last pass ([`Self::overlay_changes`]).
     #[allow(clippy::too_many_arguments)]
     pub fn render_overlay(
         &mut self,
@@ -759,6 +1014,7 @@ impl EguiSoftwareRender {
         paint_jobs: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
         pixels_per_point: f32,
+        area: Region,
     ) {
         assert!(width > 0);
         assert!(height > 0);
@@ -768,26 +1024,17 @@ impl EguiSoftwareRender {
         self.set_textures(textures_delta);
         self.ensure_glyph_classes(paint_jobs);
 
-        let ops: Vec<(usize, BackdropOp)> = match &self.backdrop_classifier {
-            Some(classify) => paint_jobs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, job)| match &job.primitive {
-                    egui::epaint::Primitive::Callback(cb) => classify(cb).map(|op| (i, op)),
-                    egui::epaint::Primitive::Mesh(_) => None,
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let ops = self.backdrop_ops(paint_jobs);
         let layers = backdrop_layers(&ops, paint_jobs.len());
         // A layer's blur is kept while its backdrop and filter stay: a
         // still overlay (the tour's welcome) blurs once, not every frame.
         self.overlay_blurs.resize_with(layers.len(), || None);
         if layers.is_empty() {
-            self.draw_jobs_direct(
+            self.draw_jobs_in(
                 &mut BufferMutRef::new(base, width, height),
                 paint_jobs,
                 pixels_per_point,
+                area,
             );
         } else {
             let mut under = backdrop_root.map(|r| r.to_vec());
@@ -878,11 +1125,13 @@ impl EguiSoftwareRender {
     ///
     /// `out` keeps the last frame: only the canvas's dirty tiles and the
     /// regions the layers touched, this frame or the last, are copied from
-    /// the canvas and drawn again (`damage`).
+    /// the canvas and drawn again (`damage`). The jobs in `veil` are left
+    /// out.
     fn compose_backdrop(
         &mut self,
         paint_jobs: &[egui::ClippedPrimitive],
         layers: &[Layer],
+        veil: Range<usize>,
         root: Option<usize>,
         pixels_per_point: f32,
         canvas_changed: bool,
@@ -986,21 +1235,23 @@ impl EguiSoftwareRender {
                 _ => continue,
             };
             backdrop::land_span(&mut out, &pixels, opacity, width, span.clone());
-            let next = layers.get(n + 1).map_or(paint_jobs.len(), |l| l.begin);
-            let after = paint_jobs.get(layer.end + 1..next).unwrap_or(&[]);
             if let Some(under) = under.as_mut() {
                 backdrop::land_span(under, &pixels, opacity, width, span);
-                self.draw_jobs_direct(
-                    &mut BufferMutRef::new(under, width, height),
-                    after,
-                    pixels_per_point,
-                );
             }
-            self.draw_jobs_direct(
-                &mut BufferMutRef::new(&mut out, width, height),
-                after,
-                pixels_per_point,
-            );
+            let from = layer.end + 1;
+            let next = layers.get(n + 1).map_or(paint_jobs.len(), |l| l.begin);
+            let to = next.max(from);
+            let unveiled = [
+                from..veil.start.clamp(from, to),
+                veil.end.clamp(from, to)..to,
+            ];
+            for part in unveiled {
+                let jobs = paint_jobs.get(part).unwrap_or(&[]);
+                for onto in [under.as_mut(), Some(&mut out)].into_iter().flatten() {
+                    let onto = &mut BufferMutRef::new(onto, width, height);
+                    self.draw_jobs_direct(onto, jobs, pixels_per_point);
+                }
+            }
         }
         self.backdrop.out = out;
         self.backdrop.out_kind = OutKind::Layers;
@@ -1115,17 +1366,7 @@ impl EguiSoftwareRender {
         jobs: &[egui::ClippedPrimitive],
         pixels_per_point: f32,
     ) {
-        let ops: Vec<(usize, BackdropOp)> = match &self.backdrop_classifier {
-            Some(classify) => jobs
-                .iter()
-                .enumerate()
-                .filter_map(|(i, job)| match &job.primitive {
-                    egui::epaint::Primitive::Callback(cb) => classify(cb).map(|op| (i, op)),
-                    egui::epaint::Primitive::Mesh(_) => None,
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let ops = self.backdrop_ops(jobs);
         let mut at = 0;
         for layer in backdrop_layers(&ops, jobs.len()) {
             self.draw_jobs_direct(
@@ -1165,71 +1406,94 @@ impl EguiSoftwareRender {
 
     /// The filter of `paint_jobs[f]` on the element from `root` on, landed
     /// on what came before `root`, then the jobs after `f` drawn on top.
-    /// While the filtered pixels stay, `out` keeps the last frame and only
-    /// the regions the jobs after `f` drew, this frame or the last, are
-    /// drawn again.
+    ///
+    /// The filter is drawn once, when it comes: a fade mixes its levels with
+    /// the canvas, and what changes under one waits for its end. While the
+    /// whole filter stays, `out` keeps the last frame and only the regions
+    /// the jobs after `f` drew, this frame or the last, are drawn again.
+    #[allow(clippy::too_many_arguments)]
     fn compose_filter(
         &mut self,
         paint_jobs: &[egui::ClippedPrimitive],
         f: usize,
         root: Option<usize>,
+        veil: Option<Range<usize>>,
         [sigma, saturate, scale]: [f32; 3],
+        amount: f32,
         pixels_per_point: f32,
         canvas_changed: bool,
     ) {
         let (width, height) = (self.canvas.width, self.canvas.height);
         let bits = [sigma.to_bits(), saturate.to_bits(), scale.to_bits()];
-        let key = (width, height, bits, root);
-        let refilter = canvas_changed || self.backdrop.filter_key != Some(key);
-        if refilter {
-            let filtered = match root {
-                Some(r) => {
-                    let element = self.composite_where(|z| z > r);
-                    let mut under = self.composite_where(|z| z < r);
-                    let filtered =
-                        backdrop::filter(&element, width, height, sigma, saturate, scale);
-                    backdrop::land(&mut under, &filtered, 1.0);
-                    self.backdrop.root_filtered = filtered;
-                    under
-                }
-                // Landing on transparent at full opacity is the layer itself.
-                None => backdrop::filter(&self.canvas.data, width, height, sigma, saturate, scale),
-            };
-            if root.is_none() {
-                self.backdrop.root_filtered = Vec::new();
+        let veil = veil.filter(|v| v.end <= f);
+        let veil_jobs = veil.clone().map_or(&[][..], |v| &paint_jobs[v]);
+        let key = (width, height, bits, root, jobs_hash(veil_jobs));
+        let whole = amount >= 1.0;
+        let kept = self.backdrop.filter.take().filter(|k| {
+            let stale = k.stale || canvas_changed;
+            k.key == key && !(whole && stale)
+        });
+        let refilter = kept.is_none();
+        let filtered = match kept {
+            Some(mut kept) => {
+                kept.stale |= canvas_changed;
+                kept
             }
-            self.backdrop.filtered = filtered;
-            self.backdrop.filter_key = Some(key);
-        }
+            None => {
+                self.filter_runs += 1;
+                let veil = veil.map(|v| (v, veil_jobs));
+                let halves = [sigma, saturate, scale];
+                let (levels, bare) = self.filter_levels(root, veil, halves, pixels_per_point);
+                Filtered {
+                    key,
+                    levels,
+                    bare,
+                    stale: false,
+                }
+            }
+        };
         let after = paint_jobs.get(f + 1..).unwrap_or(&[]);
         let drawn = group_span(after, pixels_per_point, width, height);
         let touched = distinct(vec![region(&grown(drawn, DRAW_MARGIN, width, height))]);
         let mut out = core::mem::take(&mut self.backdrop.out);
-        let damage = if !refilter
+        let mut damage = None;
+        if !whole {
+            backdrop::fade(&mut out, &self.canvas.data, &filtered.levels, amount);
+        } else if !refilter
             && self.backdrop.out_kind == OutKind::Filter
             && out.len() == width * height
         {
             let mut regions = self.backdrop.touched.clone();
             regions.extend_from_slice(&touched);
             let regions = distinct(regions);
-            copy_regions(&mut out, &self.backdrop.filtered, width, &regions);
-            Some(regions)
+            copy_regions(&mut out, &filtered.levels[1], width, &regions);
+            damage = Some(regions);
         } else {
             out.clear();
-            out.extend_from_slice(&self.backdrop.filtered);
-            None
-        };
+            out.extend_from_slice(&filtered.levels[1]);
+        }
         self.draw_jobs_direct(
             &mut BufferMutRef::new(&mut out, width, height),
             after,
             pixels_per_point,
         );
         self.backdrop.out = out;
-        self.backdrop.out_kind = OutKind::Filter;
+        self.backdrop.out_kind = if whole {
+            OutKind::Filter
+        } else {
+            OutKind::Fade
+        };
         self.backdrop.touched = touched;
         self.backdrop.damage = damage;
-        if root.is_some() && !self.backdrop.skip_root_frame {
-            let mut frame = self.backdrop.root_filtered.clone();
+        if let Some(root) = root.filter(|_| !self.backdrop.skip_root_frame) {
+            let levels = filtered.bare.as_ref().unwrap_or(&filtered.levels);
+            let mut frame = if whole {
+                levels[1].clone()
+            } else {
+                let mut frame = Vec::new();
+                backdrop::fade(&mut frame, &self.composite_after(root), levels, amount);
+                frame
+            };
             self.draw_jobs_direct(
                 &mut BufferMutRef::new(&mut frame, width, height),
                 after,
@@ -1238,6 +1502,63 @@ impl EguiSoftwareRender {
             self.backdrop.root_frame = Some(frame);
         }
         self.backdrop.root_frame_skipped = root.is_some() && self.backdrop.skip_root_frame;
+        self.backdrop.filter = Some(filtered);
+    }
+
+    /// The levels of a filter ([`Filtered`]) on the canvas from `root` on,
+    /// `veil` drawn in it at its place in the paint order.
+    #[allow(clippy::type_complexity)]
+    fn filter_levels(
+        &mut self,
+        root: Option<usize>,
+        veil: Option<(Range<usize>, &[egui::ClippedPrimitive])>,
+        [sigma, saturate, scale]: [f32; 3],
+        pixels_per_point: f32,
+    ) -> ([Vec<[u8; 4]>; 2], Option<[Vec<[u8; 4]>; 2]>) {
+        let (width, height) = (self.canvas.width, self.canvas.height);
+        let above = |z: usize| root.is_none_or(|r| z > r);
+        let prims = || self.cached_primitives.values().map(|p| p.z_order);
+        let under = prims().any(|z| !above(z));
+        // What draws over the veil: a dialog, a toast.
+        let over = veil
+            .as_ref()
+            .is_some_and(|(at, _)| prims().any(|z| z >= at.end));
+        let element = under.then(|| self.composite_where(above));
+        let veiled = veil.map(|(at, jobs)| {
+            let mut pixels = if over {
+                self.composite_where(|z| above(z) && z < at.start)
+            } else {
+                element.as_ref().unwrap_or(&self.canvas.data).clone()
+            };
+            self.draw_jobs_direct(
+                &mut BufferMutRef::new(&mut pixels, width, height),
+                jobs,
+                pixels_per_point,
+            );
+            if over {
+                backdrop::land(&mut pixels, &self.composite_where(|z| z >= at.end), 1.0);
+            }
+            pixels
+        });
+        let element = element.as_ref().unwrap_or(&self.canvas.data);
+        let levels = backdrop::filter_halves(
+            element,
+            veiled.as_deref().unwrap_or(element),
+            [width, height],
+            sigma,
+            saturate,
+            scale,
+        );
+        if !under {
+            return (levels, None);
+        }
+        let below = self.composite_where(|z| !above(z));
+        let landed = levels.each_ref().map(|level| {
+            let mut pixels = below.clone();
+            backdrop::land(&mut pixels, level, 1.0);
+            pixels
+        });
+        (landed, Some(levels))
     }
 
     /// The cached primitives painted after `after`, over transparent.
@@ -1451,6 +1772,17 @@ impl EguiSoftwareRender {
         regions
     }
 
+    /// Copies `area` of the last frame drawn into `buffer`.
+    pub fn copy_frame_to_buffer(&self, buffer: &mut BufferMutRef, area: Region) {
+        let frame = if self.backdrop.active {
+            &self.backdrop.out
+        } else {
+            &self.canvas.data
+        };
+        assert_eq!(buffer.data.len(), frame.len());
+        copy_regions(buffer.data, frame, buffer.width, &[area]);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn blit_tile(
         &self,
@@ -1511,18 +1843,40 @@ impl EguiSoftwareRender {
         paint_jobs: &[egui::ClippedPrimitive],
         pixels_per_point: f32,
     ) {
-        #[cfg(feature = "rayon")]
-        use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-        #[cfg(feature = "rayon")]
-        let jobs = paint_jobs.par_iter();
-        #[cfg(not(feature = "rayon"))]
-        let jobs = paint_jobs.iter();
-        let meshes: Vec<DirectMesh> = jobs
-            .filter_map(|job| self.direct_mesh(job, pixels_per_point))
-            .collect();
+        let whole = [0, 0, direct_draw_buffer.width, direct_draw_buffer.height];
+        self.draw_jobs_in(direct_draw_buffer, paint_jobs, pixels_per_point, whole);
+    }
+
+    /// [`Self::draw_jobs_direct`] on the pixels of `area` alone. A small one
+    /// is drawn here: waking the pool for it costs more than it saves.
+    fn draw_jobs_in(
+        &mut self,
+        direct_draw_buffer: &mut BufferMutRef,
+        paint_jobs: &[egui::ClippedPrimitive],
+        pixels_per_point: f32,
+        area: Region,
+    ) {
+        let [x, top, w, h] = area;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let mesh = |job| self.direct_mesh(job, pixels_per_point);
+        let meshes: Vec<DirectMesh> = paint_jobs.iter().filter_map(mesh).collect();
         if meshes.is_empty() {
             return;
         }
+        #[cfg(feature = "rayon")]
+        let alone = {
+            let area = egui::Rect::from_min_size(
+                Pos2::new(x as f32, top as f32),
+                vec2(w as f32, h as f32),
+            );
+            let drawn = |m: &DirectMesh| {
+                let part = m.bounds.intersect(m.clip).intersect(area);
+                part.width().max(0.0) * part.height().max(0.0)
+            };
+            meshes.iter().map(drawn).sum::<f32>() <= DRAWN_ALONE as f32
+        };
         let (simd_impl, textures) = (self.simd_impl, &self.textures);
         let (opt, rects) = (self.allow_raster_opt, self.convert_tris_to_rects);
         #[cfg_attr(
@@ -1558,49 +1912,50 @@ impl EguiSoftwareRender {
                 );
             }
         };
+        // The rows from `y0` on that `data` holds, cut to the area. Integer
+        // offsets: every vertex moves exactly, the clip keeps its rounding
+        // (start truncated, end ceiled) in the band's rows.
+        let width = direct_draw_buffer.width;
+        let (x0, x1) = (x as f32, (x + w) as f32);
+        #[cfg_attr(
+            not(all(feature = "raster_stats", not(feature = "rayon"))),
+            allow(unused_mut)
+        )]
+        let mut draw_band = |y0: usize, data: &mut [[u8; 4]]| {
+            let height = data.len() / width;
+            let (y0, y1) = (y0 as f32, (y0 + height) as f32);
+            let mut buffer = BufferMutRef::new(data, width, height);
+            for m in &meshes {
+                if m.clip.max.y <= y0
+                    || m.clip.min.y >= y1
+                    || m.bounds.max.y < y0 - 1.0
+                    || m.bounds.min.y > y1 + 1.0
+                    || m.clip.max.x <= x0
+                    || m.clip.min.x >= x1
+                {
+                    continue;
+                }
+                let clip = egui::Rect::from_min_max(
+                    Pos2::new(m.clip.min.x.max(x0), m.clip.min.y.max(y0) - y0),
+                    Pos2::new(m.clip.max.x.min(x1), m.clip.max.y.min(y1) - y0),
+                );
+                draw(&mut buffer, m, &clip, -y0);
+            }
+        };
+        let rows = &mut direct_draw_buffer.data[top * width..(top + h) * width];
         #[cfg(feature = "rayon")]
-        {
+        if !alone {
             use rayon::{
                 iter::{IndexedParallelIterator, ParallelIterator},
                 slice::ParallelSliceMut,
             };
-            let width = direct_draw_buffer.width;
-            let rows = direct_draw_buffer
-                .height
-                .div_ceil(rayon::current_num_threads() * 2)
-                .max(16);
-            direct_draw_buffer
-                .data
-                .par_chunks_mut(width * rows)
+            let band = h.div_ceil(rayon::current_num_threads() * 2).max(16);
+            rows.par_chunks_mut(width * band)
                 .enumerate()
-                .for_each(|(band, data)| {
-                    let height = data.len() / width;
-                    let y0 = (band * rows) as f32;
-                    let y1 = y0 + height as f32;
-                    let mut buffer = BufferMutRef::new(data, width, height);
-                    for m in &meshes {
-                        // Integer offsets: every vertex moves exactly, the
-                        // clip keeps its rounding (start truncated, end
-                        // ceiled) in the band's rows.
-                        if m.clip.max.y <= y0
-                            || m.clip.min.y >= y1
-                            || m.max_y < y0 - 1.0
-                            || m.min_y > y1 + 1.0
-                        {
-                            continue;
-                        }
-                        let clip = egui::Rect::from_min_max(
-                            Pos2::new(m.clip.min.x, m.clip.min.y.max(y0) - y0),
-                            Pos2::new(m.clip.max.x, m.clip.max.y.min(y1) - y0),
-                        );
-                        draw(&mut buffer, m, &clip, -y0);
-                    }
-                });
+                .for_each(|(i, data)| draw_band(top + i * band, data));
+            return;
         }
-        #[cfg(not(feature = "rayon"))]
-        for m in &meshes {
-            draw(direct_draw_buffer, m, &m.clip, 0.0);
-        }
+        draw_band(top, rows);
     }
 
     /// One job as [`draw_jobs_direct`] draws it: its mesh in device pixels,
@@ -1638,8 +1993,7 @@ impl EguiSoftwareRender {
             clip,
             mesh,
             low_precision: mesh_size.x > 4096.0 || mesh_size.y > 4096.0,
-            min_y: mesh_min.y,
-            max_y: mesh_max.y,
+            bounds: egui::Rect::from_min_max(mesh_min.to_pos2(), mesh_max.to_pos2()),
         })
     }
 
@@ -1691,206 +2045,226 @@ impl EguiSoftwareRender {
         px_mesh
     }
 
+    /// Draws the jobs the cache does not hold yet, those of the `veil`
+    /// aside: they belong to the filter alone. `hashes` holds the
+    /// [`job_hash`] of each job.
     fn render_prims_to_cache(
         &mut self,
         paint_jobs: &[egui::ClippedPrimitive],
+        hashes: &[u64],
+        veil: Option<&Range<usize>>,
         pixels_per_point: f32,
     ) {
         #[cfg(feature = "raster_stats")]
         let start = std::time::Instant::now();
 
-        struct CacheReuse {
-            seen_this_frame: bool,
-            z_order: usize,
-            min_x: usize,
-            min_y: usize,
-            rendered_this_frame: bool,
-            hash: u32,
-        }
-
         enum CacheUpdate {
-            CacheReuse(CacheReuse),
-            New(u32, CachedPrimitive),
+            CacheReuse(CachedJob),
+            New(CachedJob, CachedPrimitive),
             None,
         }
 
-        // Render paint jobs in parallel
-        #[cfg(feature = "rayon")]
-        use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
-        #[cfg(feature = "rayon")]
-        let iter = paint_jobs.par_iter().enumerate();
+        // What the last frame drew too only moves in the paint order.
+        let mut known = core::mem::take(&mut self.cached_jobs);
+        known.retain(|_, job| job.is_none_or(|job| self.cached_primitives.contains_key(&job.hash)));
+        let mut missing: Vec<usize> = Vec::new();
+        for (prim_idx, hash) in hashes.iter().enumerate().take(paint_jobs.len()) {
+            if veil.is_some_and(|v| v.contains(&prim_idx)) {
+                continue;
+            }
+            match known.get(hash) {
+                Some(Some(job)) => self.reuse_prim(*job, prim_idx),
+                Some(None) => {}
+                None => missing.push(prim_idx),
+            }
+        }
 
-        #[cfg(not(feature = "rayon"))]
-        let iter = paint_jobs.iter().enumerate();
-
-        let updates: Vec<CacheUpdate> = iter
-            .map(
-                |(
-                    prim_idx,
-                    egui::ClippedPrimitive {
-                        clip_rect,
-                        primitive,
-                    },
-                )| {
-                    let input_mesh = match primitive {
-                        egui::epaint::Primitive::Mesh(input_mesh) => input_mesh,
-                        egui::epaint::Primitive::Callback(_) => {
-                            #[cfg(feature = "log")]
-                            log::error!(
-                                "egui::epaint::Primitive::Callback(PaintCallback) not supported"
-                            );
-                            return CacheUpdate::None;
-                        }
-                    };
-
-                    if input_mesh.vertices.is_empty() || input_mesh.indices.is_empty() {
-                        return CacheUpdate::None;
-                    }
-
-                    let clip_rect = egui::Rect {
-                        min: clip_rect.min * pixels_per_point,
-                        max: clip_rect.max * pixels_per_point,
-                    };
-
-                    let mut mesh_min = egui::Vec2::splat(f32::MAX);
-                    let mut mesh_max = egui::Vec2::splat(-f32::MAX);
-
-                    let px_mesh = self.prepare_px_mesh(
-                        pixels_per_point,
-                        input_mesh,
-                        &mut mesh_min,
-                        &mut mesh_max,
-                    );
-
-                    let cropped_min = mesh_min.max(clip_rect.min.to_vec2());
-                    let cropped_max = mesh_max.min(clip_rect.max.to_vec2());
-                    let clip_rect = egui::Rect {
-                        min: Pos2::ZERO,
-                        max: (cropped_max - cropped_min).to_pos2() + egui::Vec2::splat(0.5),
-                    };
-
-                    let hash = {
-                        let mut hasher = Hash32::new_fnv();
-
-                        hasher.hash_wrap(clip_rect.min.x.to_bits());
-                        hasher.hash_wrap(clip_rect.min.y.to_bits());
-                        hasher.hash_wrap(clip_rect.max.x.to_bits());
-                        hasher.hash_wrap(clip_rect.max.y.to_bits());
-                        hasher.hash_wrap(match px_mesh.texture_id {
-                            egui::TextureId::Managed(id) => id as u32,
-                            egui::TextureId::User(id) => id as u32 + 9358476,
-                        });
-                        for ind in &px_mesh.indices {
-                            let v = px_mesh.vertices[*ind as usize];
-
-                            // Tried to do this to avoid full redraws when moving a window but it was resulting in some
-                            // meshes to be matches incorrectly in the ui gradient portion of the egui color test:
-                            //let pos = v.pos - cropped_min;
-
-                            // It's much faster to not wrap for every field. General ordering should be sufficiently preserved.
-                            hasher.hash(v.pos.x.to_bits());
-                            hasher.hash(v.pos.y.to_bits());
-                            hasher.hash(v.uv.x.to_bits());
-                            hasher.hash(v.uv.y.to_bits());
-                            hasher.hash(u32::from_le_bytes(v.color.to_array()));
-                            hasher.fnv_wrap();
-                        }
-                        hasher.hash_wrap(px_mesh.indices.len() as u32);
-                        hasher.finalize()
-                    };
-
-                    if self.cached_primitives.contains_key(&hash) {
-                        CacheUpdate::CacheReuse(CacheReuse {
-                            hash,
-                            seen_this_frame: true,
-                            z_order: prim_idx,
-                            min_x: cropped_min.x as usize,
-                            min_y: cropped_min.y as usize,
-                            rendered_this_frame: false,
-                        })
-                    } else {
-                        let min_x = cropped_min.x as usize;
-                        let min_y = cropped_min.y as usize;
-                        let width = (cropped_max.x.ceil() as usize) - min_x;
-                        let height = (cropped_max.y.ceil() as usize) - min_y;
-
-                        if width > 8192 || height > 8192 {
-                            // TODO it occasionally tries to make giant buffers in the first couple frames initially for some reason.
-                            return CacheUpdate::None;
-                        }
-
-                        if width == 0 || height == 0 {
-                            return CacheUpdate::None;
-                        }
-
-                        let render_in_low_precision = width > 4096 || height > 4096;
-
-                        let mut prim = CachedPrimitive::new(min_x, min_y, width, height, prim_idx);
-                        let mut buffer_ref = BufferMutRef {
-                            data: &mut prim.buffer,
-                            width,
-                            height,
-                            width_extent: width - 1,
-                            height_extent: height - 1,
-                        };
-
-                        let offset = -vec2(cropped_min.x.floor(), cropped_min.y.floor());
-
-                        if render_in_low_precision {
-                            // Seems to not be an issue in direct draw? Seems like a bug.
-                            draw_egui_mesh::<2>(
-                                self.simd_impl,
-                                &self.textures,
-                                &mut buffer_ref,
-                                &clip_rect,
-                                &px_mesh,
-                                offset,
-                                self.allow_raster_opt,
-                                self.convert_tris_to_rects,
-                                #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
-                                &mut self.stats,
-                            );
-                        } else {
-                            draw_egui_mesh::<8>(
-                                self.simd_impl,
-                                &self.textures,
-                                &mut buffer_ref,
-                                &clip_rect,
-                                &px_mesh,
-                                offset,
-                                self.allow_raster_opt,
-                                self.convert_tris_to_rects,
-                                #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
-                                &mut self.stats,
-                            );
-                        }
-                        prim.update_occupied_tiles(self.tiles_dim[0], self.tiles_dim[1]);
-                        CacheUpdate::New(hash, prim)
-                    }
-                },
-            )
-            .collect::<Vec<_>>();
-
-        updates.into_iter().for_each(|update| match update {
-            CacheUpdate::CacheReuse(cache_reuse) => {
-                if let Some(cached_primitive) = self.cached_primitives.get_mut(&cache_reuse.hash) {
-                    cached_primitive.seen_this_frame = cache_reuse.seen_this_frame;
-                    cached_primitive.z_order = cache_reuse.z_order;
-                    cached_primitive.min_x = cache_reuse.min_x;
-                    cached_primitive.min_y = cache_reuse.min_y;
-                    cached_primitive.rendered_this_frame = cache_reuse.rendered_this_frame;
+        #[cfg_attr(
+            not(all(feature = "raster_stats", not(feature = "rayon"))),
+            allow(unused_mut)
+        )]
+        let mut draw = |&prim_idx: &usize| {
+            let egui::ClippedPrimitive {
+                clip_rect,
+                primitive,
+            } = &paint_jobs[prim_idx];
+            let input_mesh = match primitive {
+                egui::epaint::Primitive::Mesh(input_mesh) => input_mesh,
+                egui::epaint::Primitive::Callback(_) => {
+                    #[cfg(feature = "log")]
+                    log::error!("egui::epaint::Primitive::Callback(PaintCallback) not supported");
+                    return CacheUpdate::None;
                 }
+            };
+
+            if input_mesh.vertices.is_empty() || input_mesh.indices.is_empty() {
+                return CacheUpdate::None;
             }
-            CacheUpdate::New(hash, prim) => {
-                self.prims_updated_this_frame += 1;
-                self.cached_primitives.insert(hash, prim);
+
+            let clip_rect = egui::Rect {
+                min: clip_rect.min * pixels_per_point,
+                max: clip_rect.max * pixels_per_point,
+            };
+
+            let mut mesh_min = egui::Vec2::splat(f32::MAX);
+            let mut mesh_max = egui::Vec2::splat(-f32::MAX);
+
+            let px_mesh =
+                self.prepare_px_mesh(pixels_per_point, input_mesh, &mut mesh_min, &mut mesh_max);
+
+            let cropped_min = mesh_min.max(clip_rect.min.to_vec2());
+            let cropped_max = mesh_max.min(clip_rect.max.to_vec2());
+            let clip_rect = egui::Rect {
+                min: Pos2::ZERO,
+                max: (cropped_max - cropped_min).to_pos2() + egui::Vec2::splat(0.5),
+            };
+
+            let hash = {
+                let mut hasher = Hash32::new_fnv();
+
+                hasher.hash_wrap(clip_rect.min.x.to_bits());
+                hasher.hash_wrap(clip_rect.min.y.to_bits());
+                hasher.hash_wrap(clip_rect.max.x.to_bits());
+                hasher.hash_wrap(clip_rect.max.y.to_bits());
+                hasher.hash_wrap(match px_mesh.texture_id {
+                    egui::TextureId::Managed(id) => id as u32,
+                    egui::TextureId::User(id) => id as u32 + 9358476,
+                });
+                for ind in &px_mesh.indices {
+                    let v = px_mesh.vertices[*ind as usize];
+
+                    // Tried to do this to avoid full redraws when moving a window but it was resulting in some
+                    // meshes to be matches incorrectly in the ui gradient portion of the egui color test:
+                    //let pos = v.pos - cropped_min;
+
+                    // It's much faster to not wrap for every field. General ordering should be sufficiently preserved.
+                    hasher.hash(v.pos.x.to_bits());
+                    hasher.hash(v.pos.y.to_bits());
+                    hasher.hash(v.uv.x.to_bits());
+                    hasher.hash(v.uv.y.to_bits());
+                    hasher.hash(u32::from_le_bytes(v.color.to_array()));
+                    hasher.fnv_wrap();
+                }
+                hasher.hash_wrap(px_mesh.indices.len() as u32);
+                hasher.finalize()
+            };
+
+            let min_x = cropped_min.x as usize;
+            let min_y = cropped_min.y as usize;
+            let job = CachedJob { hash, min_x, min_y };
+            if self.cached_primitives.contains_key(&hash) {
+                CacheUpdate::CacheReuse(job)
+            } else {
+                let width = (cropped_max.x.ceil() as usize) - min_x;
+                let height = (cropped_max.y.ceil() as usize) - min_y;
+
+                if width > 8192 || height > 8192 {
+                    // TODO it occasionally tries to make giant buffers in the first couple frames initially for some reason.
+                    return CacheUpdate::None;
+                }
+
+                if width == 0 || height == 0 {
+                    return CacheUpdate::None;
+                }
+
+                let render_in_low_precision = width > 4096 || height > 4096;
+
+                let mut prim = CachedPrimitive::new(min_x, min_y, width, height, prim_idx);
+                let mut buffer_ref = BufferMutRef {
+                    data: &mut prim.buffer,
+                    width,
+                    height,
+                    width_extent: width - 1,
+                    height_extent: height - 1,
+                };
+
+                let offset = -vec2(cropped_min.x.floor(), cropped_min.y.floor());
+
+                if render_in_low_precision {
+                    // Seems to not be an issue in direct draw? Seems like a bug.
+                    draw_egui_mesh::<2>(
+                        self.simd_impl,
+                        &self.textures,
+                        &mut buffer_ref,
+                        &clip_rect,
+                        &px_mesh,
+                        offset,
+                        self.allow_raster_opt,
+                        self.convert_tris_to_rects,
+                        #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
+                        &mut self.stats,
+                    );
+                } else {
+                    draw_egui_mesh::<8>(
+                        self.simd_impl,
+                        &self.textures,
+                        &mut buffer_ref,
+                        &clip_rect,
+                        &px_mesh,
+                        offset,
+                        self.allow_raster_opt,
+                        self.convert_tris_to_rects,
+                        #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
+                        &mut self.stats,
+                    );
+                }
+                prim.update_occupied_tiles(self.tiles_dim[0], self.tiles_dim[1]);
+                CacheUpdate::New(job, prim)
             }
-            CacheUpdate::None => (),
-        });
+        };
+        #[cfg(not(feature = "rayon"))]
+        let updates: Vec<CacheUpdate> = missing.iter().map(draw).collect();
+        #[cfg(feature = "rayon")]
+        let updates: Vec<CacheUpdate> = {
+            use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+            let [w, h] = [self.canvas.width, self.canvas.height];
+            let area = |i: &usize| {
+                let span = group_span(&paint_jobs[*i..*i + 1], pixels_per_point, w, h);
+                span[0].len() * span[1].len()
+            };
+            if missing.iter().map(area).sum::<usize>() <= DRAWN_ALONE {
+                missing.iter().map(draw).collect()
+            } else {
+                missing.par_iter().map(draw).collect()
+            }
+        };
+
+        for (prim_idx, update) in missing.into_iter().zip(updates) {
+            let job = match update {
+                CacheUpdate::CacheReuse(job) => {
+                    self.reuse_prim(job, prim_idx);
+                    Some(job)
+                }
+                CacheUpdate::New(job, prim) => {
+                    self.prims_updated_this_frame += 1;
+                    self.cached_primitives.insert(job.hash, prim);
+                    Some(job)
+                }
+                CacheUpdate::None => None,
+            };
+            known.insert(hashes[prim_idx], job);
+        }
+        // Only what this frame drew: `clear_unused_cached_prims` drops the
+        // rest from the cache.
+        self.cached_jobs = hashes
+            .iter()
+            .filter_map(|hash| Some((*hash, *known.get(hash)?)))
+            .collect();
 
         #[cfg(feature = "raster_stats")]
         {
             self.stats.render_prims_to_cache = start.elapsed().as_secs_f32();
+        }
+    }
+
+    /// The cache holds what job `z_order` draws.
+    fn reuse_prim(&mut self, job: CachedJob, z_order: usize) {
+        if let Some(prim) = self.cached_primitives.get_mut(&job.hash) {
+            prim.seen_this_frame = true;
+            prim.z_order = z_order;
+            prim.min_x = job.min_x;
+            prim.min_y = job.min_y;
+            prim.rendered_this_frame = false;
         }
     }
 
@@ -1912,52 +2286,57 @@ impl EguiSoftwareRender {
                 iter::{IndexedParallelIterator, ParallelIterator},
                 slice::ParallelSliceMut,
             };
-            // composite rows of tiles in parallel
+            // composite rows of tiles, in parallel when they are many
 
             let full_height = self.canvas.height;
 
             let width = canvas.width;
             let px_per_row_of_tiles = width * TILE_SIZE;
 
-            canvas
-                .data
-                .par_chunks_mut(px_per_row_of_tiles)
-                .enumerate()
-                .for_each(|(tile_row, tile_height_row)| {
-                    let height = tile_height_row.len() / width; // Might be less than TILE_SIZE
-                    let canvas_tile_row = &mut BufferMutRef::new(tile_height_row, width, height);
+            let composite = |(tile_row, tile_height_row): (usize, &mut [[u8; 4]])| {
+                let height = tile_height_row.len() / width; // Might be less than TILE_SIZE
+                let canvas_tile_row = &mut BufferMutRef::new(tile_height_row, width, height);
 
-                    let dirty_tile_row_start = tile_row * self.tiles_dim[0];
-                    let dirty_tile_row_end = dirty_tile_row_start + self.tiles_dim[0];
+                let dirty_tile_row_start = tile_row * self.tiles_dim[0];
+                let dirty_tile_row_end = dirty_tile_row_start + self.tiles_dim[0];
 
-                    self.dirty_tiles
-                        .iter()
-                        .enumerate()
-                        .skip(dirty_tile_row_start)
-                        .take(dirty_tile_row_end)
-                        .filter(|(_, mask)| **mask & Self::DIRTY_TILE_MASK != 0)
-                        .map(|(idx, _)| idx)
-                        .for_each(|tile_idx| {
-                            let tile_y = tile_idx / self.tiles_dim[0];
+                self.dirty_tiles
+                    .iter()
+                    .enumerate()
+                    .skip(dirty_tile_row_start)
+                    .take(dirty_tile_row_end)
+                    .filter(|(_, mask)| **mask & Self::DIRTY_TILE_MASK != 0)
+                    .map(|(idx, _)| idx)
+                    .for_each(|tile_idx| {
+                        let tile_y = tile_idx / self.tiles_dim[0];
 
-                            if tile_y != tile_row {
-                                return;
-                            }
-                            let canvas_row_offset = tile_row * TILE_SIZE;
+                        if tile_y != tile_row {
+                            return;
+                        }
+                        let canvas_row_offset = tile_row * TILE_SIZE;
 
-                            let tile_x = tile_idx % self.tiles_dim[0];
+                        let tile_x = tile_idx % self.tiles_dim[0];
 
-                            update_canvas_tile(
-                                simd_impl,
-                                &sorted_prim_cache,
-                                canvas_tile_row,
-                                tile_x,
-                                tile_y,
-                                full_height,
-                                canvas_row_offset,
-                            );
-                        });
-                });
+                        update_canvas_tile(
+                            simd_impl,
+                            &sorted_prim_cache,
+                            canvas_tile_row,
+                            tile_x,
+                            tile_y,
+                            full_height,
+                            canvas_row_offset,
+                        );
+                    });
+            };
+            let dirty = |mask: &&u8| **mask & Self::DIRTY_TILE_MASK != 0;
+            let dirty = self.dirty_tiles.iter().filter(dirty).count();
+            if dirty * TILE_SIZE * TILE_SIZE <= DRAWN_ALONE {
+                let rows = canvas.data.chunks_mut(px_per_row_of_tiles);
+                rows.enumerate().for_each(composite);
+            } else {
+                let rows = canvas.data.par_chunks_mut(px_per_row_of_tiles);
+                rows.enumerate().for_each(composite);
+            }
         }
 
         #[cfg(not(feature = "rayon"))]
@@ -2485,6 +2864,7 @@ mod layer_tests {
             core::slice::from_ref(&rect_job),
             &tex_delta,
             1.0,
+            [0, 0, w, h],
         );
         tex_delta.clear();
         // Outside overlay stays untouched; inside takes overlay color.
@@ -2502,7 +2882,7 @@ mod layer_tests {
             }),
         };
         let jobs = [cb(begin(0.5)), rect_job, cb(BackdropOp::End)];
-        render.render_overlay(&mut buf2, None, w, h, &jobs, &tex_delta, 1.0);
+        render.render_overlay(&mut buf2, None, w, h, &jobs, &tex_delta, 1.0, [0, 0, w, h]);
         assert_eq!(buf2[0], [20, 40, 60, 255]);
         // Half opacity blends [200, 100, 50] over [20, 40, 60] -> ~[110, 70, 55].
         let center = buf2[8 * w + 8];
@@ -2552,6 +2932,7 @@ mod layer_tests {
             sigma: 0.0,
             saturate: 0.0,
             scale: 1.0,
+            amount: 1.0,
         };
         render.render_to_canvas(
             w,
@@ -2612,7 +2993,8 @@ mod layer_tests {
         let frame = |render: &mut EguiSoftwareRender, root: &[[u8; 4]], sigma: f32| {
             let mut buf = root.to_vec();
             let jobs = [cb(blur(sigma)), cb(BackdropOp::End)];
-            render.render_overlay(&mut buf, Some(root), w, h, &jobs, &tex, 1.0);
+            let area = [0, 0, w, h];
+            render.render_overlay(&mut buf, Some(root), w, h, &jobs, &tex, 1.0, area);
             buf
         };
         let root = striped(0);
@@ -2860,5 +3242,411 @@ mod layer_tests {
             .count();
         assert_eq!(wrong, 0, "the layer still blurs the old order");
         assert_eq!(render.blur_runs, 2);
+    }
+
+    const W: usize = 192;
+    const H: usize = 128;
+
+    fn boxed(x0: f32, y0: f32, x1: f32, y1: f32) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    }
+
+    fn whole() -> egui::Rect {
+        boxed(0.0, 0.0, W as f32, H as f32)
+    }
+
+    fn mark(op: BackdropOp) -> egui::ClippedPrimitive {
+        egui::ClippedPrimitive {
+            clip_rect: whole(),
+            primitive: egui::epaint::Primitive::Callback(egui::PaintCallback {
+                rect: whole(),
+                callback: alloc::sync::Arc::new(op),
+            }),
+        }
+    }
+
+    fn fill(at: egui::Rect, color: Color32) -> egui::ClippedPrimitive {
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(at, color);
+        egui::ClippedPrimitive {
+            clip_rect: whole(),
+            primitive: egui::epaint::Primitive::Mesh(mesh),
+        }
+    }
+
+    /// A renderer that knows the marks and the white texture.
+    fn marked() -> EguiSoftwareRender {
+        let mut render =
+            EguiSoftwareRender::new(ColorFieldOrder::Rgba).with_backdrop(alloc::boxed::Box::new(
+                |cb: &egui::PaintCallback| cb.callback.downcast_ref::<BackdropOp>().copied(),
+            ));
+        let mut delta = white();
+        render.set_textures(&delta);
+        delta.clear();
+        render
+    }
+
+    /// The font atlas, one white texel.
+    fn white() -> egui::TexturesDelta {
+        let mut delta = egui::TexturesDelta::default();
+        delta.set.insert(
+            egui::TextureId::Managed(0),
+            [egui::epaint::ImageDelta::full(
+                egui::ImageData::Color(alloc::sync::Arc::new(egui::ColorImage::filled(
+                    [1, 1],
+                    Color32::WHITE,
+                ))),
+                egui::TextureOptions::NEAREST,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        delta
+    }
+
+    /// Draws `jobs` and copies what changed into `window`: the regions.
+    fn step(
+        render: &mut EguiSoftwareRender,
+        window: &mut [[u8; 4]],
+        jobs: &[egui::ClippedPrimitive],
+    ) -> Vec<Region> {
+        let none = egui::TexturesDelta::default();
+        render.render_to_canvas(W, H, jobs, &none, 1.0);
+        render.copy_canvas_to_buffer(&mut BufferMutRef::new(window, W, H), false)
+    }
+
+    /// The frame `jobs` make in a renderer that never drew.
+    fn alone(jobs: &[egui::ClippedPrimitive]) -> Vec<[u8; 4]> {
+        let mut window = vec![[0u8; 4]; W * H];
+        step(&mut marked(), &mut window, jobs);
+        window
+    }
+
+    fn channel_gap(a: &[[u8; 4]], b: &[[u8; 4]]) -> u8 {
+        let pairs = a.as_flattened().iter().zip(b.as_flattened());
+        pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    /// A page with a dot, veiled, under a filter that shows by `amount`.
+    fn covered(dot: u8, amount: f32) -> Vec<egui::ClippedPrimitive> {
+        let mut jobs = vec![
+            fill(whole(), Color32::from_rgb(40, 50, 70)),
+            fill(
+                boxed(60.0, 30.0, 130.0, 90.0),
+                Color32::from_rgb(230, 220, 40),
+            ),
+            fill(
+                boxed(10.0, 10.0, 40.0, 40.0),
+                Color32::from_rgb(dot, 200, 0),
+            ),
+            mark(BackdropOp::Veil),
+            fill(whole(), Color32::from_rgba_premultiplied(0, 0, 90, 128)),
+            mark(BackdropOp::VeilEnd),
+            fill(
+                boxed(150.0, 90.0, 180.0, 120.0),
+                Color32::from_rgb(250, 250, 250),
+            ),
+        ];
+        if amount > 0.0 {
+            jobs.push(mark(BackdropOp::Filter {
+                sigma: 10.0,
+                saturate: 0.82,
+                scale: 1.01,
+                amount,
+            }));
+        }
+        jobs
+    }
+
+    /// A cover comes, stays and goes: one blur, whatever moves under it as
+    /// it fades, and the frames it settles on are the ones drawn in one go.
+    #[test]
+    fn a_fading_filter_blurs_once() {
+        let mut render = marked();
+        let mut window = vec![[0u8; 4]; W * H];
+        step(&mut render, &mut window, &covered(0, 0.0));
+        let sharp = window.clone();
+        assert_eq!(sharp[(60 * W) + 95], [230, 220, 40, 255], "no veil");
+        let mut last = sharp.clone();
+        for n in 1..=10u8 {
+            // The dot changes for the first half of the fade.
+            let dot = n.min(5) * 40;
+            step(&mut render, &mut window, &covered(dot, f32::from(n) / 10.0));
+            assert_ne!(window, last, "step {n} of the fade");
+            // The dot aside, no step jumps.
+            let at = 60 * W + 58;
+            let moved = window[at].iter().zip(last[at]).map(|(a, b)| a.abs_diff(b));
+            assert!(moved.max().unwrap() < 40, "step {n}");
+            last.copy_from_slice(&window);
+        }
+        assert_eq!(render.filter_runs(), 2, "as it comes, and once it is whole");
+        assert_eq!(window, alone(&covered(200, 1.0)));
+        assert!(step(&mut render, &mut window, &covered(200, 1.0)).is_empty());
+        for n in (0..10u8).rev() {
+            step(&mut render, &mut window, &covered(200, f32::from(n) / 10.0));
+        }
+        assert_eq!(render.filter_runs(), 2, "and none as it goes");
+        assert_eq!(window, alone(&covered(200, 0.0)), "sharp again");
+    }
+
+    /// The same with a glass panel under the veil, which takes the frames
+    /// without a filter down the way of the layers: no veil shows on them,
+    /// and the next cover blurs the page as it is by then.
+    #[test]
+    fn a_veil_over_a_layer_waits_for_its_filter() {
+        let page = |dot: u8, amount: f32| {
+            let mut jobs = covered(dot, amount);
+            let begin = BackdropOp::Begin {
+                sigma: 2.0,
+                opacity: 1.0,
+                saturate: 1.0,
+                clip: None,
+            };
+            let panel = fill(
+                boxed(100.0, 20.0, 170.0, 60.0),
+                Color32::from_rgba_premultiplied(20, 20, 20, 60),
+            );
+            jobs.splice(3..3, [mark(begin), panel, mark(BackdropOp::End)]);
+            jobs
+        };
+        let unveiled = |dot: u8| {
+            let mut jobs = page(dot, 0.0);
+            jobs.drain(6..9);
+            alone(&jobs)
+        };
+        let mut render = marked();
+        let mut window = vec![[0u8; 4]; W * H];
+        step(&mut render, &mut window, &page(0, 0.0));
+        assert!(window == unveiled(0), "no veil without the filter");
+        step(&mut render, &mut window, &page(0, 1.0));
+        assert!(window == alone(&page(0, 1.0)), "covered");
+        step(&mut render, &mut window, &page(200, 0.0));
+        assert!(window == unveiled(200), "sharp again");
+        step(&mut render, &mut window, &page(200, 0.5));
+        assert!(window == alone(&page(200, 0.5)), "the page of today");
+    }
+
+    /// Half way, the frame is the filter at half its strength.
+    #[test]
+    fn half_a_filter_is_half_as_strong() {
+        let bare = |sigma, saturate, scale, amount| {
+            let mut jobs = covered(90, 0.0);
+            jobs.drain(3..6);
+            jobs.push(mark(BackdropOp::Filter {
+                sigma,
+                saturate,
+                scale,
+                amount,
+            }));
+            alone(&jobs)
+        };
+        let gap = channel_gap(&bare(10.0, 0.82, 1.01, 0.5), &bare(5.0, 0.91, 1.005, 1.0));
+        assert!(gap <= 12, "{gap} levels apart");
+    }
+
+    /// The same frame again draws nothing and asks for no copy.
+    #[test]
+    fn the_same_frame_again_changes_nothing() {
+        let mut render = marked();
+        let mut window = vec![[0u8; 4]; W * H];
+        for amount in [0.0, 1.0] {
+            let jobs = covered(20, amount);
+            assert!(!step(&mut render, &mut window, &jobs).is_empty());
+            assert!(step(&mut render, &mut window, &jobs).is_empty());
+            // A full copy still gets it all.
+            let mut other = vec![[0u8; 4]; W * H];
+            render.copy_canvas_to_buffer(&mut BufferMutRef::new(&mut other, W, H), true);
+            assert_eq!(other, window);
+        }
+        assert!(!step(&mut render, &mut window, &covered(21, 1.0)).is_empty());
+        assert_eq!(window, alone(&covered(21, 1.0)));
+    }
+
+    /// A quad on its own, the last of its mesh, goes the way of a rectangle:
+    /// it draws what its two triangles draw, whatever its place, its texture's
+    /// direction and its colours.
+    #[test]
+    fn a_lone_quad_draws_as_its_triangles() {
+        let id = egui::TextureId::Managed(7);
+        let mut delta = white();
+        let texels = (0..16 * 12).map(|i| {
+            let (x, y) = (i % 16, i / 16);
+            // Neighbours far apart: a sample off by a hair shows.
+            let light = if (x + y) % 2 == 0 { 0 } else { 100 };
+            Color32::from_rgba_premultiplied(light + 3 * x, light + 4 * y, 40, 150 + 5 * x)
+        });
+        delta.set.insert(
+            id,
+            [egui::epaint::ImageDelta::full(
+                egui::ColorImage::new([16, 12], texels.collect()),
+                egui::TextureOptions::LINEAR,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let plain = Color32::from_rgba_premultiplied(200, 180, 160, 220);
+        let full = [0.0, 0.0, 1.0, 1.0];
+        let quads = [
+            ("in place", boxed(20.0, 30.0, 36.0, 42.0), full, plain),
+            ("off by a half", boxed(20.5, 30.5, 36.5, 42.5), full, plain),
+            ("off by a bit", boxed(20.3, 30.7, 36.3, 42.7), full, plain),
+            ("off by less", boxed(20.0, 30.25, 36.0, 42.25), full, plain),
+            ("larger", boxed(20.0, 30.0, 61.0, 57.0), full, plain),
+            (
+                "out of the window",
+                boxed(-6.0, -3.0, 10.0, 9.0),
+                full,
+                plain,
+            ),
+            (
+                "mirrored",
+                boxed(20.0, 30.0, 36.0, 42.0),
+                [1.0, 0.0, 0.0, 1.0],
+                plain,
+            ),
+            ("one texel", boxed(20.5, 30.0, 60.0, 41.5), [0.3; 4], plain),
+            (
+                "two colours",
+                boxed(20.0, 30.0, 60.0, 42.0),
+                [0.3; 4],
+                Color32::RED,
+            ),
+        ];
+        let mut results = Vec::new();
+        for (name, rect, uv, last) in quads {
+            let mut mesh = egui::Mesh::with_texture(id);
+            let uv = egui::Rect::from_min_max(egui::pos2(uv[0], uv[1]), egui::pos2(uv[2], uv[3]));
+            mesh.add_rect_with_uv(rect, uv, plain);
+            mesh.vertices[3].color = last;
+            let jobs = [egui::ClippedPrimitive {
+                clip_rect: whole(),
+                primitive: egui::epaint::Primitive::Mesh(mesh),
+            }];
+            let draw = |rects: bool| {
+                let mut render = marked().with_convert_tris_to_rects(rects);
+                render.set_textures(&delta);
+                let mut out = vec![[30u8, 60, 90, 255]; W * H];
+                let none = egui::TexturesDelta::default();
+                render.render_overlay(&mut out, None, W, H, &jobs, &none, 1.0, [0, 0, W, H]);
+                out
+            };
+            let (rect, triangles) = (draw(true), draw(false));
+            let drawn = rect.iter().any(|px| *px != [30, 60, 90, 255]);
+            results.push((name, drawn, channel_gap(&rect, &triangles)));
+        }
+        delta.clear();
+        let right = |(_, drawn, gap): &(&str, bool, u8)| *drawn && *gap <= 3;
+        assert!(results.iter().all(right), "{results:?}");
+    }
+
+    /// A shadow is cut in slices of one picture: under a scale or between two
+    /// pixels they all sample where their triangles would, or the edge breaks
+    /// from one slice to the next.
+    #[test]
+    fn a_sliced_picture_draws_as_its_triangles() {
+        let id = egui::TextureId::Managed(7);
+        let mut delta = white();
+        let texels = (0..16 * 12).map(|i| {
+            let light = if (i % 16 + i / 16) % 2 == 0 { 0 } else { 100 };
+            Color32::from_rgba_premultiplied(light, light, 40, 200)
+        });
+        delta.set.insert(
+            id,
+            [egui::epaint::ImageDelta::full(
+                egui::ColorImage::new([16, 12], texels.collect()),
+                egui::TextureOptions::LINEAR,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let mut results = Vec::new();
+        for (name, y, height) in [("scaled", 20.3, 12.6), ("off by a bit", 20.3, 12.0)] {
+            let mut mesh = egui::Mesh::with_texture(id);
+            for (x0, x1, u0, u1) in [
+                (10.25, 18.25, 0.0, 0.5),
+                (18.25, 50.25, 0.5, 0.5),
+                (50.25, 58.25, 0.5, 1.0),
+            ] {
+                mesh.add_rect_with_uv(
+                    boxed(x0, y, x1, y + height),
+                    egui::Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            let jobs = [egui::ClippedPrimitive {
+                clip_rect: whole(),
+                primitive: egui::epaint::Primitive::Mesh(mesh),
+            }];
+            let draw = |rects: bool| {
+                let mut render = marked().with_convert_tris_to_rects(rects);
+                render.set_textures(&delta);
+                let mut out = vec![[30u8, 60, 90, 255]; W * H];
+                let none = egui::TexturesDelta::default();
+                render.render_overlay(&mut out, None, W, H, &jobs, &none, 1.0, [0, 0, W, H]);
+                out
+            };
+            results.push((name, channel_gap(&draw(true), &draw(false))));
+        }
+        delta.clear();
+        assert!(results.iter().all(|(_, gap)| *gap <= 3), "{results:?}");
+    }
+
+    /// Letters move over a still stage: only the box around them is drawn
+    /// again, and the window holds what a whole draw gives.
+    #[test]
+    fn an_overlay_draws_only_where_it_changed() {
+        let none = egui::TexturesDelta::default();
+        let stage: Vec<[u8; 4]> = (0..W * H)
+            .map(|i| [(i % W) as u8, (i / W) as u8, 90, 255])
+            .collect();
+        // A veil, three letters, a label that stays.
+        let jobs = |dy: [f32; 3]| {
+            let mut jobs = vec![fill(whole(), Color32::from_black_alpha(60))];
+            for (i, dy) in dy.into_iter().enumerate() {
+                let x = 40.0 + 20.0 * i as f32;
+                jobs.push(fill(
+                    boxed(x, 40.0 + dy, x + 12.5, 60.0 + dy),
+                    Color32::from_rgba_premultiplied(120, 120, 120, 128),
+                ));
+            }
+            jobs.push(fill(boxed(150.0, 110.0, 180.0, 116.0), Color32::WHITE));
+            jobs
+        };
+        let mut render = marked();
+        let mut window = stage.clone();
+        let mut draw = |jobs: &[egui::ClippedPrimitive]| {
+            let area = render.overlay_changes(W, H, jobs, &none, 1.0);
+            copy_regions(&mut window, &stage, W, &[area]);
+            render.render_overlay(&mut window, None, W, H, jobs, &none, 1.0, area);
+            let mut fresh = stage.clone();
+            let all = [0, 0, W, H];
+            marked().render_overlay(&mut fresh, None, W, H, jobs, &none, 1.0, all);
+            assert_eq!(window, fresh, "{area:?}");
+            area
+        };
+        assert_eq!(draw(&jobs([0.0; 3])), [0, 0, W, H]);
+        assert_eq!(draw(&jobs([0.0; 3])), [0; 4], "nothing moved");
+        let area = draw(&jobs([0.0, 3.25, -4.0]));
+        assert!(area[0] >= 56 && area[1] >= 32, "{area:?}");
+        assert!(area[2] <= 40 && area[3] <= 36, "{area:?}");
+        // One letter less: the ones after it are not where they were.
+        let mut fewer = jobs([0.0, 3.25, -4.0]);
+        fewer.remove(1);
+        let area = draw(&fewer);
+        assert!(area[2] * area[3] < W * H / 4, "{area:?}");
+        assert_eq!(draw(&jobs([5.0; 3])[..1]), [58, 34, 124, 84]);
+        // A texture the jobs use gets other pixels: they are drawn again.
+        let mut grey = white();
+        let textured = &jobs([5.0; 3])[1..2];
+        render.overlay_changes(W, H, textured, &none, 1.0);
+        let area = render.overlay_changes(W, H, textured, &grey, 1.0);
+        assert_eq!(area, [38, 43, 17, 24]);
+        assert_eq!(render.overlay_changes(W, H, textured, &none, 1.0), [0; 4]);
+        grey.clear();
+        // Forgotten, the next one is drawn whole.
+        render.forget_overlay();
+        let area = render.overlay_changes(W, H, &fewer, &none, 1.0);
+        assert_eq!(area, [0, 0, W, H]);
+        assert_eq!(render.overlay_changes(W, H, &fewer, &none, 1.0), [0; 4]);
     }
 }

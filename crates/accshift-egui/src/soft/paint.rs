@@ -1,35 +1,59 @@
 //! Frame pacing, egui pass execution, software rasterization, and damage presentation.
 
 use std::num::NonZeroU32;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{ViewportEvent, ViewportId};
-use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use egui_winit::winit::event_loop::ActiveEventLoop;
 
 use crate::bench;
+use crate::ui::anim::{calm_interval, take_fluid};
 
 #[cfg(target_os = "linux")]
 use super::platform::resize_edge;
 use super::platform::{frame_interval, hwnd, lift, os_wants_full_paint, show_window};
-use super::present::{backdrop_op, frame_buffer, holds_last_frame, read_pixels};
+use super::present::{frame_buffer, holds_last_frame, read_pixels};
 use super::window_ops::{take_minimize, Away};
 use super::{Live, Runner, UserEvent, HIDDEN_FRAME_INTERVAL, UNCLOAK_RETRY};
 
 impl Runner {
+    /// The shortest gap between two frames of a window that shows.
+    fn frame_gap(&self) -> Duration {
+        if self.fluid {
+            self.frame_interval
+        } else {
+            calm_interval(self.frame_interval)
+        }
+    }
+
     pub(super) fn repaint_at(&mut self, when: Instant) {
         let interval = if self.live.as_ref().is_some_and(Live::hidden) {
             HIDDEN_FRAME_INTERVAL
         } else if self.armed {
-            self.frame_interval * 2
+            self.frame_gap() + self.frame_interval
         } else {
-            self.frame_interval
+            self.frame_gap()
         };
         let when = match self.last_paint {
             Some(last) => when.max(last + interval),
             None => when,
         };
         self.next_repaint = Some(self.next_repaint.map_or(when, |t| t.min(when)));
+    }
+
+    /// The vblank the last frame armed came: the next frame starts, or waits
+    /// for a later one while it is not due.
+    pub(super) fn on_vblank(&mut self) {
+        if !std::mem::take(&mut self.armed) || self.next_repaint.is_none() {
+            return;
+        }
+        let gap = self.frame_gap() - self.frame_interval / 2;
+        let now = Instant::now();
+        if self.last_paint.is_some_and(|last| now < last + gap) {
+            self.armed = self.vblank.as_ref().is_some_and(|c| c.arm());
+        } else {
+            self.next_repaint = Some(now);
+        }
     }
 
     pub(super) fn paint(&mut self, event_loop: &ActiveEventLoop) {
@@ -48,11 +72,6 @@ impl Runner {
         raw.viewports.insert(ViewportId::ROOT, live.info.clone());
         live.info.events.clear();
         let zoom = live.shell.stage_zoom(&ctx);
-        let zoomed = (zoom - 1.0).abs() > 1e-6;
-        if (zoom - live.stage_zoom).abs() > 1e-6 {
-            live.stage_zoom = zoom;
-            live.full_present = true;
-        }
         let script_due = live.script.as_mut().and_then(|script| {
             let sf = live.window.scale_factor() as f32;
             let size = live.window.inner_size();
@@ -75,6 +94,7 @@ impl Runner {
             }
         });
         let ui_done = Instant::now();
+        self.fluid = take_fluid(&ctx);
         let mut overlay_continuous = false;
         let overlay_draw = live.shell.take_overlay().map(|(overlay_ctx, overlay_out)| {
             let overlay_hits = overlay_ctx.viewport(|vp| !vp.hits.contains_pointer.is_empty());
@@ -89,7 +109,8 @@ impl Runner {
                 .viewport_output
                 .get(&ViewportId::ROOT)
                 .is_some_and(|v| v.repaint_delay.is_zero());
-            live.overlay_textures.append(overlay_out.textures_delta);
+            live.pixels
+                .queue_overlay_textures(overlay_out.textures_delta);
             let prims = overlay_ctx.tessellate(overlay_out.shapes, overlay_out.pixels_per_point);
             (
                 prims,
@@ -142,7 +163,7 @@ impl Runner {
             // The app changed its zoom: the next frame lays out again.
             ctx.request_repaint();
         }
-        live.textures.append(out.textures_delta);
+        live.pixels.queue_textures(out.textures_delta);
         let viewport_output = out.viewport_output.remove(&ViewportId::ROOT);
         // An animation or a scroll asked for the next frame right away.
         let continuous = overlay_continuous
@@ -151,8 +172,8 @@ impl Runner {
                 .is_some_and(|v| v.repaint_delay.is_zero());
         let mut commands = viewport_output.map(|v| v.commands).unwrap_or_default();
         let minimize = take_minimize(&mut commands);
-        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
-        let overlay_active = overlay_draw.as_ref().is_some_and(|(p, _)| !p.is_empty());
+        let ppp = out.pixels_per_point;
+        let stage_draw = (ctx.tessellate(out.shapes, ppp), ppp);
         let tessellated = Instant::now();
         let rasterized;
         let mut damaged_px = 0usize;
@@ -182,108 +203,33 @@ impl Runner {
             _ => None,
         };
         if let Some((w, h, mut buffer)) = frame {
-            // A buffer that still holds the last frame only needs the tiles
-            // that changed; a new one (first frame, resize), an active or
-            // departing overlay, or a repaint the OS asked for gets everything.
+            // A buffer that still holds the last frame only needs what
+            // changed; a new one (first frame, resize) gets everything.
             let full = std::mem::take(&mut live.full_present)
                 || healing
                 || show
-                || overlay_active
-                || live.overlay_shown
-                || !holds_last_frame(buffer.age())
-                || os_wants_full_paint(&live.window);
+                || !holds_last_frame(buffer.age());
             // SAFETY: [u8; 4] has the size of u32 and a weaker alignment.
             let pixels = unsafe {
                 std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<[u8; 4]>(), buffer.len())
             };
             let window_px = [w.get() as usize, h.get() as usize];
-            let canvas_px = if zoomed {
-                crate::zoom::stage_size(window_px, zoom)
-            } else {
-                window_px
-            };
-            let mut textures = std::mem::take(&mut live.textures);
-            // Only an overlay's backdrop blur reads the stage's root
-            // pixels: without one, a glass layer skips their composite.
-            let overlay_backdrop = overlay_draw.as_ref().is_some_and(|(prims, _)| {
-                prims
-                    .iter()
-                    .any(|p| matches!(p.primitive, egui::epaint::Primitive::Callback(_)))
-            });
-            live.render.keep_root_frame(overlay_backdrop);
-            live.render.render_to_canvas(
-                canvas_px[0],
-                canvas_px[1],
-                &prims,
-                &textures,
-                out.pixels_per_point,
+            let drawn = live.pixels.draw(
+                pixels,
+                window_px,
+                zoom,
+                &stage_draw,
+                overlay_draw.as_ref(),
+                full,
             );
-            // Applied: epaint asserts a dropped delta was handled.
-            textures.clear();
-            // Premultiplied BGRA over transparent, and GDI keeps the alpha
-            // byte, so the acrylic shows through where egui paints nothing.
-            let tiles = if zoomed {
-                // The whole stage, then the compositor's scale into the
-                // window; the window presents in full.
-                live.stage.resize(canvas_px[0] * canvas_px[1], [0; 4]);
-                let mut stage = BufferMutRef::new(&mut live.stage, canvas_px[0], canvas_px[1]);
-                live.render.copy_canvas_to_buffer(&mut stage, true);
-                crate::zoom::resample(&live.stage, canvas_px, pixels, window_px, zoom);
+            // Windows invalidates the window it wants painted, maybe while
+            // this frame rendered. The present validates all of it, so it
+            // carries all of it; checked last to leave no frame in between.
+            let tiles = if os_wants_full_paint(&live.window) {
                 vec![[0, 0, window_px[0], window_px[1]]]
             } else {
-                let mut target = BufferMutRef::new(pixels, window_px[0], window_px[1]);
-                live.render.copy_canvas_to_buffer(&mut target, full)
+                drawn
             };
-            // Windows may have invalidated the window while this frame
-            // rendered. The present validates all of it, so it carries all
-            // of it; checked last to leave no frame in between.
-            let mut tiles = if !full && !zoomed && os_wants_full_paint(&live.window) {
-                let mut target = BufferMutRef::new(pixels, window_px[0], window_px[1]);
-                live.render.copy_canvas_to_buffer(&mut target, true)
-            } else {
-                tiles
-            };
-            if let Some((overlay_prims, overlay_ppp)) = &overlay_draw {
-                let mut overlay_textures = std::mem::take(&mut live.overlay_textures);
-                let root = overlay_backdrop
-                    .then(|| live.render.root_pixels())
-                    .flatten();
-                let backdrop_root = match root.as_deref() {
-                    Some(root) if zoomed => {
-                        // Kept across frames: it only reallocates on a resize.
-                        let scaled = &mut live.overlay_backdrop;
-                        scaled.resize(window_px[0] * window_px[1], [0; 4]);
-                        crate::zoom::resample(root, canvas_px, scaled, window_px, zoom);
-                        Some(&scaled[..])
-                    }
-                    root => root,
-                };
-                let overlay_render = live.overlay_render.get_or_insert_with(|| {
-                    EguiSoftwareRender::new(ColorFieldOrder::Bgra)
-                        .with_glyph_coverage(crate::ui::text::coverage_tables())
-                        .with_backdrop(Box::new(backdrop_op))
-                });
-                overlay_render.render_overlay(
-                    pixels,
-                    backdrop_root,
-                    window_px[0],
-                    window_px[1],
-                    overlay_prims,
-                    &overlay_textures,
-                    *overlay_ppp,
-                );
-                overlay_textures.clear();
-                if overlay_active {
-                    tiles = vec![[0, 0, window_px[0], window_px[1]]];
-                }
-            }
-            if live.overlay_shown && !overlay_active {
-                if let Some(overlay_render) = &mut live.overlay_render {
-                    overlay_render.forget_overlay_backdrops();
-                }
-                live.overlay_backdrop = Vec::new();
-            }
-            live.overlay_shown = overlay_active;
             let damage: Vec<softbuffer::Rect> = tiles
                 .into_iter()
                 .filter_map(|[x, y, width, height]| {
@@ -399,7 +345,7 @@ impl Runner {
                     ms(ui_done, tessellated),
                     ms(tessellated, rasterized),
                     ms(rasterized, done),
-                    live.render.held_bytes(),
+                    live.pixels.held_bytes(),
                 ),
             );
         }

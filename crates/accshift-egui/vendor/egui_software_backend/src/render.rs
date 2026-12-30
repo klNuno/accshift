@@ -136,8 +136,8 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
             continue;
         }
 
-        let mut vert_uvs_vary = !(draw.uv[0] == draw.uv[1] && draw.uv[0] == draw.uv[2]);
-        let mut vert_col_vary = !(color0_u8x4 == color1_u8x4 && color0_u8x4 == color2_u8x4);
+        let vert_uvs_vary = !(draw.uv[0] == draw.uv[1] && draw.uv[0] == draw.uv[2]);
+        let vert_col_vary = !(color0_u8x4 == color1_u8x4 && color0_u8x4 == color2_u8x4);
         let mut alpha_blend = true;
 
         if !vert_uvs_vary {
@@ -168,7 +168,7 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
             alpha_blend = false;
         }
 
-        let find_rects = convert_tris_to_rects && !vert_col_vary && i + 6 < indices.len();
+        let find_rects = convert_tris_to_rects && !vert_col_vary && i + 6 <= indices.len();
         let mut found_rect = false;
 
         if find_rects {
@@ -194,19 +194,15 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
                         continue; // early out of rects smaller than quarter px
                     }
 
-                    if !vert_uvs_vary {
-                        let tri2_uvs_match = tri[0].uv == tri2[0].uv
-                            && tri[0].uv == tri2[1].uv
-                            && tri[0].uv == tri2[2].uv;
-                        vert_uvs_vary = vert_uvs_vary && tri2_uvs_match;
-                    }
-
-                    if !vert_col_vary {
-                        let tri2_colors_match = tri[0].color == tri2[0].color
-                            && tri[0].color == tri2[1].color
-                            && tri[0].color == tri2[2].color;
-                        vert_col_vary = vert_col_vary && tri2_colors_match;
-                    }
+                    // One colour, and either one texel or a texture that
+                    // lies along the axes: anything else is two triangles.
+                    let one_color = tri2.iter().all(|v| v.color == tri[0].color);
+                    found_rect = one_color
+                        && if vert_uvs_vary {
+                            uvs_match_corners(tri_min, &tri, &tri2)
+                        } else {
+                            tri2.iter().all(|v| v.uv == tri[0].uv)
+                        };
                 } else {
                     found_rect = false;
                 }
@@ -214,6 +210,7 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
         }
 
         let rect = found_rect && !vert_col_vary; // vert_col_vary not supported by rect render
+        draw.snap = !texture.coverage.is_empty() && i + 6 < indices.len();
 
         #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
         stats.start_raster();
@@ -261,6 +258,10 @@ pub struct DrawInfo {
     pub const_vert_color: Vec4,
     pub const_vert_color_u8x4: [u8; 4],
     pub const_tri_color_u8x4: [u8; 4],
+    /// A line's glyph, which snaps back to the pixels when it starts less
+    /// than half a pixel after one. The last quad of a mesh (a moving letter)
+    /// and any picture sample where their triangles would.
+    pub snap: bool,
 }
 
 impl DrawInfo {
@@ -284,6 +285,7 @@ impl DrawInfo {
             const_vert_color: Vec4::ONE,
             const_vert_color_u8x4: [255; 4],
             const_tri_color_u8x4: [255; 4],
+            snap: false,
         }
     }
 }
@@ -319,4 +321,18 @@ fn tri_verts_match_corners(
         && (close(tri2[1].pos.y, tri_min.y) || close(tri2[1].pos.y, tri_max.y))
         && (close(tri2[2].pos.x, tri_min.x) || close(tri2[2].pos.x, tri_max.x))
         && (close(tri2[2].pos.y, tri_min.y) || close(tri2[2].pos.y, tri_max.y))
+}
+
+/// Whether the texture of a rectangle's two triangles runs from its top left
+/// to its bottom right, neither turned nor mirrored.
+fn uvs_match_corners(min: Vec2, tri: &[Vertex; 3], tri2: &[Vertex; 3]) -> bool {
+    let corners = || tri.iter().chain(tri2);
+    let uv_min = corners().fold(Pos2::new(f32::MAX, f32::MAX), |a, v| a.min(v.uv));
+    let uv_max = corners().fold(Pos2::new(f32::MIN, f32::MIN), |a, v| a.max(v.uv));
+    corners().all(|v| {
+        let left = v.pos.x == min.x;
+        let top = v.pos.y == min.y;
+        v.uv.x == if left { uv_min.x } else { uv_max.x }
+            && v.uv.y == if top { uv_min.y } else { uv_max.y }
+    })
 }

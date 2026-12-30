@@ -17,6 +17,7 @@ use crate::app::avatars::AvatarTextures;
 use crate::app::Action;
 use crate::theme::Rgba;
 use crate::ui::a11y;
+use crate::ui::anim;
 use crate::ui::components::account_card::{self, AvatarContent};
 use crate::ui::components::breadcrumb::{self, BreadcrumbProps};
 use crate::ui::components::controls::{button, FocusCtx};
@@ -329,7 +330,7 @@ fn paint_spinner(ui: &Ui, r: Rect, f: &Frame) {
     let painter = ui.painter();
     let c = r.center();
     painter.circle_stroke(c, 9.0, egui::Stroke::new(2.0, f.v.border.to_color32()));
-    let turn = (f.now / 0.7).fract() as f32 * std::f32::consts::TAU;
+    let turn = (anim::loop_time(ui.ctx()) / 0.7).fract() as f32 * std::f32::consts::TAU;
     let start = -3.0 * std::f32::consts::FRAC_PI_4 + turn;
     let points: Vec<egui::Pos2> = (0..=12)
         .map(|k| {
@@ -341,7 +342,7 @@ fn paint_spinner(ui: &Ui, r: Rect, f: &Frame) {
         points,
         egui::Stroke::new(2.0, f.accent.to_color32()),
     ));
-    ui.ctx().request_repaint();
+    anim::request_loop_frame(ui.ctx(), 0.0);
 }
 
 /// The loader's error: 13 px red text on a faint red box with 8 px corners

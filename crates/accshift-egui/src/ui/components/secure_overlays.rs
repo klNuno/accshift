@@ -3,15 +3,15 @@
 //!
 //! ```text
 //! frost            over the app shell: the background colour at 48% to
-//!                  62%, top to bottom; fades in over 620 ms ease-in-out,
-//!                  out over 220 ms ease-out
+//!                  62%, top to bottom; comes and goes with the shell's blur
 //! AFK cover        over the stage, fades over 900 ms
 //!   wordmark       centred, clamp(28, min(13% of the width, 20% of the
 //!                  height), 170) px, line height 1; 0.92 opaque after the
 //!                  reveal delay
 //!     wave text    the pixel font at 1.18 times that, weight 700, line
 //!                  height 0.9, letter spacing 0.03em, the AFK text colour
-//!                  at 35% with two glows; one box per letter, clipped to it
+//!                  at 35% with two glows; one box per letter, clipped to it;
+//!                  the letters ease to a rest while the window has no focus
 //! version strip    18 px from the bottom: 11 px, weight 600, letter
 //!                  spacing 0.08em; 0.25 opaque and 8 px up over 1200 ms
 //!                  after the same delay, gone at once
@@ -51,15 +51,12 @@ use crate::icons;
 use crate::theme::Rgba;
 use crate::ui::a11y;
 use crate::ui::anim::{self, Timing, Transition};
+use crate::ui::backdrop_filter::Mark;
 use crate::ui::paint::{Border, BoxShadow, BoxStyle, Corners};
 use crate::ui::snap;
 use crate::ui::text::{self, LineHeight, TextAlign, TextStyle, TextTransform, PIXEL_STACK};
 use crate::ui::text_shadow::{self, TextShadow};
 
-/// The frost fading in.
-const T_FROST_IN: Transition = Transition::new(0.62, Timing::EASE_IN_OUT);
-/// The frost fading out.
-const T_FROST_OUT: Transition = Transition::new(0.22, Timing::EASE_OUT);
 /// The PIN lock fading out as it unlocks, its card sliding and shrinking.
 const T_UNLOCK: Transition = Transition::new(0.24, Timing::EASE_IN_OUT);
 /// A caption button's background on hover.
@@ -68,19 +65,21 @@ const T_BUTTON: Transition = Transition::new(0.12, Timing::EASE);
 const FOCUS: Rgba = Rgba::new(234.0, 179.0, 8.0, 1.0);
 
 /// The AFK cover and its wordmark fading.
-const T_AFK: Transition = Transition::new(0.9, Timing::EASE_IN_OUT);
+const T_AFK: Transition = Transition::new(0.9, Timing::EASE_IN_OUT).at_most(30.0);
 /// The version strip fading in and rising.
-const T_STRIP: Transition = Transition::new(1.2, Timing::EASE_IN_OUT);
+const T_STRIP: Transition = Transition::new(1.2, Timing::EASE_IN_OUT).at_most(30.0);
 /// The wave: 22 px high, 0.3 turns a second, 0.7 rad from one letter to
 /// the next.
 const WAVE_AMPLITUDE: f32 = 22.0;
 const WAVE_SPEED: f64 = 0.3;
 const WAVE_PHASE_STEP: f64 = 0.7;
+/// The wave coming to a rest, and starting again.
+const T_WAVE: Transition = Transition::new(0.9, Timing::EASE_IN_OUT).at_most(30.0);
 /// The AFK wordmark.
 const WORDMARK: &str = "ACCSHIFT";
 
 /// The streamer overlay fading.
-const T_STREAMER: Transition = Transition::new(0.32, Timing::EASE_IN_OUT);
+const T_STREAMER: Transition = Transition::new(0.32, Timing::EASE_IN_OUT).at_most(60.0);
 /// The streamer panel's row gap and side padding, and the gap between its
 /// buttons.
 const PANEL_GAP: f32 = 18.0;
@@ -93,37 +92,49 @@ const CARD_GAP: f32 = 10.0;
 /// A caption button's side.
 const WIN_BUTTON: f32 = 36.0;
 
-/// The frost over `rect`, at its transitioned opacity.
-pub fn frost(ui: &Ui, rect: Rect, visible: bool, v: &Vars) {
-    let ctx = ui.ctx();
-    let spec = if visible { &T_FROST_IN } else { &T_FROST_OUT };
-    let opacity = anim::transition_bool(ctx, Id::unique("inactivity-frost"), visible, spec);
-    if opacity <= 0.0 {
-        return;
-    }
+/// The frost over `rect`, in the obscured shell's filter alone: it comes and
+/// goes with the blur.
+pub fn frost(ui: &Ui, rect: Rect, v: &Vars) {
     let gradient = linear_gradient(
         "to bottom",
         v.bg.mix(0.48, Rgba::TRANSPARENT),
         v.bg.mix(0.62, Rgba::TRANSPARENT),
     );
+    Mark::Veil.paint(ui.painter(), rect);
     BoxStyle {
         images: gradient.into_iter().collect(),
-        opacity,
         ..BoxStyle::default()
     }
-    .paint(ui.painter(), snap::rect(rect, ctx.pixels_per_point()));
+    .paint(ui.painter(), snap::rect(rect, ui.ctx().pixels_per_point()));
+    Mark::VeilEnd.paint(ui.painter(), rect);
 }
 
 pub struct AfkProps<'a> {
     pub vars: &'a Vars,
     /// The AFK cover is up.
     pub visible: bool,
-    /// The wordmark may wave: the wave is on and motion is not paused.
+    /// The wordmark may wave.
     pub wave: bool,
     /// Seconds before the wordmark and the version strip show.
     pub reveal_delay: f64,
     /// The version strip's text, if any.
     pub version: Option<&'a str>,
+}
+
+/// A cover's wave this frame.
+#[derive(Clone, Copy)]
+struct Wave {
+    /// Seconds since the cover came.
+    t: f64,
+    /// How much of its height the wave has: 1 as it waves, 0 at rest.
+    level: f32,
+}
+
+impl Wave {
+    /// How far letter `i` sits from its rest.
+    fn offset(&self, i: usize) -> f32 {
+        wave_offset(self.t, i) * self.level
+    }
 }
 
 /// How far letter `i` sits from its rest, `t` seconds into the wave.
@@ -192,9 +203,8 @@ impl WaveText {
 
     /// The letters from `at` (the parent line's top left), the AFK text
     /// colour at 35% with two glows, each clipped to its letter box.
-    /// `space` is the origin of the nearest transformed ancestor; `wave_t`
-    /// is [`wave_clock`], `None` at rest.
-    fn paint(&self, ui: &Ui, space: Pos2, at: Pos2, wave_t: Option<f64>, afk: Rgba, opacity: f32) {
+    /// `space` is the origin of the nearest transformed ancestor.
+    fn paint(&self, ui: &Ui, space: Pos2, at: Pos2, wave: Option<Wave>, afk: Rgba, opacity: f32) {
         let style = self
             .style
             .clone()
@@ -214,7 +224,7 @@ impl WaveText {
         let ppp = ui.ctx().pixels_per_point();
         let mut x = at.x;
         for (i, (letter, w)) in self.letters.iter().zip(&self.widths).enumerate() {
-            let dy = wave_t.map_or(0.0, |t| wave_offset(t, i));
+            let dy = wave.map_or(0.0, |w| w.offset(i));
             // Each letter is a composited layer of its own, and Blink
             // rounds such a layer's paint offset to the device grid of its
             // transform space (measured on the streamer title: -0.5 to +0.5
@@ -231,29 +241,32 @@ impl WaveText {
     }
 }
 
-/// The wave's clock: seconds since the wave started, `None` while the
-/// letters rest (inactive, reduced motion, or before `delay`). The delay
-/// counts on the clock, so the letters start mid-swing.
-fn wave_clock(ctx: &Context, id: Id, active: bool, delay: f64) -> Option<f64> {
-    let now = ctx.input(|i| i.time);
-    let waving = active && anim::motion(ctx) == anim::Motion::Full;
-    let start = ctx.data_mut(|d| {
-        let slot = d.get_temp_mut_or_insert_with(id, || None::<f64>);
-        match (waving, *slot) {
-            (false, _) => *slot = None,
-            (true, None) => *slot = Some(now),
-            (true, Some(_)) => {}
-        }
-        *slot
-    });
-    let t = now - start?;
-    if t >= delay {
-        anim::request_slow_frame(ctx);
-        Some(t)
-    } else {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - t));
-        None
+/// The wave of a cover on screen (`shown`), `None` while the letters rest:
+/// no cover, or reduced motion. The clock starts with the cover and `delay`
+/// counts on it, so the letters show mid-swing. When `on` changes, the wave
+/// eases to a rest or starts again; at rest it asks for no frame.
+fn wave(ctx: &Context, id: Id, shown: bool, on: bool, delay: f64) -> Option<Wave> {
+    let level_id = id.with("level");
+    if !shown || anim::motion(ctx) == anim::Motion::Reduced {
+        ctx.data_mut(|d| {
+            d.remove::<f64>(id);
+            d.remove::<anim::TransitionState<f32>>(level_id);
+        });
+        return None;
     }
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+    // The cover's first frame takes the level as it is.
+    let level = anim::transition_bool(ctx, level_id, on, &T_WAVE);
+    let t = now - start;
+    if level > 0.0 {
+        if t >= delay {
+            anim::request_slow_frame(ctx);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - t));
+        }
+    }
+    Some(Wave { t, level })
 }
 
 /// Seeds the hidden-state transitions for AFK and streamer overlays when the
@@ -283,7 +296,6 @@ pub fn afk_overlay(ui: &Ui, stage: Rect, props: &AfkProps) {
     let ppp = ctx.pixels_per_point();
     let v = props.vars;
     let id = Id::unique("afk");
-    let overlay = anim::transition_bool(ctx, id.with("overlay"), props.visible, &T_AFK);
     let reveal = if props.visible {
         T_AFK.with_delay(props.reveal_delay)
     } else {
@@ -291,21 +303,26 @@ pub fn afk_overlay(ui: &Ui, stage: Rect, props: &AfkProps) {
     };
     let target = if props.visible { 0.92 } else { 0.0 };
     let text_opacity = anim::transition(ctx, id.with("text"), target, &reveal);
-    // The letters rest until the reveal, then ride a clock that started
-    // with the wave.
-    let wave_t = wave_clock(ctx, id.with("wave"), props.wave, props.reveal_delay);
-
+    // The cover is there before its letters show: no frame for its fade.
+    // Only the letters read it, and they come once it would be over.
+    let overlay_id = id.with("overlay");
+    if props.visible && text_opacity == 0.0 && props.reveal_delay >= T_AFK.duration {
+        ctx.data_mut(|d| d.insert_temp(overlay_id, anim::TransitionState::settled(1.0f32)));
+    }
+    let overlay = anim::transition_bool(ctx, overlay_id, props.visible, &T_AFK);
     let opacity = overlay * text_opacity;
+    let shown = props.visible || opacity > 0.0;
+    let wave = wave(ctx, id.with("wave"), shown, props.wave, props.reveal_delay);
     if opacity > 0.0 {
         let viewport = ctx.content_rect();
         let size = (0.13 * viewport.width())
             .min(0.2 * viewport.height())
             .clamp(28.0, 170.0);
-        if let Some(wave) = WaveText::new(ctx, WORDMARK, size) {
+        if let Some(word) = WaveText::new(ctx, WORDMARK, size) {
             // Centred on the stage by a transform: a transform space of its
             // own.
-            let at = stage.center() - vec2(wave.width(), wave.height) / 2.0;
-            wave.paint(ui, at, at, wave_t, v.afk_text, opacity);
+            let at = stage.center() - vec2(word.width(), word.height) / 2.0;
+            word.paint(ui, at, at, wave, v.afk_text, opacity);
         }
     }
 
@@ -455,8 +472,8 @@ pub struct StreamerProps<'a> {
     pub locale: Locale,
     /// Streamer mode is on.
     pub active: bool,
-    /// Motion is not paused: the title may wave.
-    pub motion: bool,
+    /// The title may wave.
+    pub wave: bool,
     /// The buttons show their keyboard focus ring.
     pub focus_visible: bool,
 }
@@ -515,7 +532,7 @@ pub fn streamer_overlay(ui: &mut Ui, stage: Rect, props: &StreamerProps) -> Vec<
     let id = Id::unique("streamer");
     let mut events = Vec::new();
     let opacity = anim::transition_bool(&ctx, id.with("visible"), props.active, &T_STREAMER);
-    let wave_t = wave_clock(&ctx, id.with("wave"), props.active && props.motion, 0.0);
+    let wave = wave(&ctx, id.with("wave"), opacity > 0.0, props.wave, 0.0);
     if opacity <= 0.0 {
         return events;
     }
@@ -584,7 +601,7 @@ pub fn streamer_overlay(ui: &mut Ui, stage: Rect, props: &StreamerProps) -> Vec<
         &layer,
         stage.min,
         pos2(title_left, top),
-        wave_t,
+        wave,
         v.afk_text,
         1.0,
     );
@@ -1313,7 +1330,7 @@ mod tests {
                 vars: &self.vars,
                 locale: Locale::En,
                 active: self.active,
-                motion: true,
+                wave: true,
                 focus_visible: false,
             };
             let mut out = Vec::new();

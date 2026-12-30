@@ -39,7 +39,8 @@ pub(super) struct Stage<'a> {
     pub(super) theme: &'a ThemeState,
     /// An overlay covers the panel (see [`covers_panel`]).
     pub(super) modal: bool,
-    pub(super) obscured: bool,
+    /// The secure screen's frost is in the obscured shell's filter.
+    pub(super) frost: bool,
     // The panel.
     pub(super) stores: &'a ClientStores,
     pub(super) accounts: &'a mut Accounts,
@@ -102,7 +103,9 @@ impl Stage<'_> {
             crate::ui::liquid::paint_sheen(ui.painter(), stage);
         }
         // The frost, above the panel and the title bar.
-        secure_overlays::frost(ui, stage, self.obscured, &self.fv.vars);
+        if self.frost {
+            secure_overlays::frost(ui, stage, &self.fv.vars);
+        }
         // The bulk edit bar under the toasts, its settings dialog under the
         // confirm it can ask for.
         self.bulk_edit(ui, BarStep::Select);

@@ -2,7 +2,7 @@
 //! let the processor sleep: a screen at rest asks for no frame, and what
 //! keeps moving (the covers' wave) is capped.
 
-use super::zoom::{demo_shell, settle, step_shell, step_viewport, PIN_HASH_1234};
+use super::zoom::{demo_shell, settle, shell_over, step_shell, step_viewport, PIN_HASH_1234};
 use super::*;
 use crate::app::onboarding::OnboardingEvent;
 use crate::{Screen, Shell};
@@ -64,6 +64,8 @@ fn shell_at(ctx: &Context, name: &str, size: [f32; 2], animations: &str) -> (She
     for _ in 0..80 {
         t += 0.25;
         step_shell(&mut shell, ctx, size, t, Vec::new());
+        // The jobs of the boot and their saves end too, on the wall clock.
+        std::thread::sleep(Duration::from_millis(5));
     }
     (shell, t)
 }
@@ -86,19 +88,28 @@ fn tour(app: &mut AppModel, ctx: &Context, presses: usize) {
 #[derive(Clone, Copy, Debug)]
 enum Window {
     Shown,
+    /// In sight, another app in front of it or beside it.
+    Unfocused,
     Minimized,
     Tray,
+}
+
+impl Window {
+    fn edit(self, vp: &mut egui::ViewportInfo) {
+        match self {
+            Window::Shown => {}
+            Window::Unfocused => vp.focused = Some(false),
+            Window::Minimized => vp.minimized = Some(true),
+            Window::Tray => vp.occluded = Some(true),
+        }
+    }
 }
 
 /// The frames per second the shell asks for over two seconds on its own.
 fn frame_rate(shell: &mut Shell, ctx: &Context, mut t: f64, window: Window) -> f64 {
     let (start, mut frames) = (t, 0);
     while t < start + 2.0 {
-        let out = step_viewport(shell, ctx, SIZE, t, Vec::new(), |vp| match window {
-            Window::Shown => {}
-            Window::Minimized => vp.minimized = Some(true),
-            Window::Tray => vp.occluded = Some(true),
-        });
+        let out = step_viewport(shell, ctx, SIZE, t, Vec::new(), |vp| window.edit(vp));
         let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         let delay = delay.clamp(Duration::from_secs_f64(1.0 / HZ), Duration::from_secs(2));
         // The app's timers run on the wall clock: one near enough to look like
@@ -142,17 +153,111 @@ fn covers_wave_at_thirty_frames_a_second_at_most() {
 }
 
 #[test]
-fn covers_rest_while_the_window_is_out_of_sight() {
+fn covers_rest_without_the_focus_or_out_of_sight() {
     for name in ["afk", "streamer"] {
-        for window in [Window::Minimized, Window::Tray] {
+        for window in [Window::Unfocused, Window::Minimized, Window::Tray] {
             let ctx = Context::default();
             let (mut shell, t) = shell_on(&ctx, name);
-            // The cover fades out first.
+            // The cover fades out or its wave eases to a stop first.
             frame_rate(&mut shell, &ctx, t, window);
             let rate = frame_rate(&mut shell, &ctx, t + 2.0, window);
             assert!(rate <= AT_REST, "{name}, {window:?}: {rate:.0} fps");
         }
     }
+}
+
+/// Where each shape of the overlay's last frame starts, top to bottom.
+fn overlay_tops(shell: &mut Shell) -> Vec<f32> {
+    let Some((_, mut out)) = shell.take_overlay() else {
+        return Vec::new();
+    };
+    out.textures_delta.clear();
+    let shapes = out.shapes.iter();
+    shapes
+        .map(|s| s.shape.visual_bounding_rect().top())
+        .collect()
+}
+
+/// The focus leaves, then comes back: the letters never jump, they come to a
+/// rest and they start again.
+#[test]
+fn covers_ease_their_wave_out_and_in_with_the_focus() {
+    for name in ["afk", "streamer"] {
+        let ctx = Context::default();
+        let (mut shell, mut t) = shell_on(&ctx, name);
+        // The most a shape moved over a frame, and over the last of them.
+        let mut run = |window: Window| {
+            let mut steps = Vec::new();
+            step_viewport(&mut shell, &ctx, SIZE, t, Vec::new(), |vp| window.edit(vp));
+            let mut last = overlay_tops(&mut shell);
+            for _ in 0..120 {
+                t += 1.0 / 60.0;
+                step_viewport(&mut shell, &ctx, SIZE, t, Vec::new(), |vp| window.edit(vp));
+                let tops = overlay_tops(&mut shell);
+                assert_eq!(tops.len(), last.len(), "{name}: the cover stays");
+                let moved = tops.iter().zip(&last).map(|(a, b)| (a - b).abs());
+                steps.push(moved.fold(0.0f32, f32::max));
+                last = tops;
+            }
+            let most = steps.iter().copied().fold(0.0f32, f32::max);
+            (most, steps[119])
+        };
+        let (most, end) = run(Window::Shown);
+        assert!(
+            most > 0.3 && most < 2.5 && end > 0.1,
+            "{name} waves: {most} {end}"
+        );
+        let (most, end) = run(Window::Unfocused);
+        assert!(
+            most < 2.5,
+            "{name}: a letter jumps {most:.1} px as it stops"
+        );
+        assert!(end == 0.0, "{name}: the letters never rest");
+        let (most, end) = run(Window::Shown);
+        assert!(
+            most < 2.5,
+            "{name}: a letter jumps {most:.1} px as it starts"
+        );
+        assert!(end > 0.1, "{name}: the letters stay at rest");
+    }
+}
+
+/// What turns for ever on a hovered card stands still under a cover: each of
+/// its frames would blur the whole window again.
+#[test]
+fn nothing_loops_under_a_cover() {
+    const LOW: [f32; 2] = [860.0, 440.0];
+    let dev = include_str!("../../../parity/data/dev.json");
+    let rate = |blur: i64| {
+        let ctx = Context::default();
+        let settings = json!({ "animations": "on", "inactivityBlurSeconds": blur });
+        let mut shell = shell_over(&ctx, dev, settings, false, false);
+        let mut t = 1.0;
+        settle(&mut shell, &ctx, LOW, &mut t, |app| {
+            app.booted().is_some_and(|b| b.accounts.settled())
+        });
+        // The pointer rests on the long name before the cover comes.
+        let at = egui::pos2(700.0, 150.0);
+        step_shell(&mut shell, &ctx, LOW, t, vec![Event::PointerMoved(at)]);
+        settle(&mut shell, &ctx, LOW, &mut t, |app| {
+            blur == 0 || app.booted().unwrap().secure.afk_overlay_visible()
+        });
+        // The letters of the cover are in after four seconds.
+        for _ in 0..if blur == 0 { 20 } else { 100 } {
+            t += 0.05;
+            step_shell(&mut shell, &ctx, LOW, t, Vec::new());
+        }
+        // The name rests two seconds at either end: one of the three runs.
+        let turns = [0.0, 2.0, 4.0].map(|after| t + after);
+        turns
+            .map(|t| frame_rate(&mut shell, &ctx, t, Window::Shown))
+            .into_iter()
+            .fold(0.0, f64::max)
+    };
+    let open = rate(0);
+    assert!(open > 50.0, "the hovered name does not run: {open:.0} fps");
+    let covered = rate(1);
+    assert!(covered < 45.0, "under the cover: {covered:.0} fps");
 }
 
 /// The low window has no clip to draw frames for: the refused deal still

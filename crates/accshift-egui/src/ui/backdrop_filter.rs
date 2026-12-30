@@ -33,11 +33,18 @@ pub enum Mark {
     /// `filter: blur(sigma) saturate(saturate)` and `transform:
     /// scale(scale)` on everything since [`Mark::Root`] (`.app-shell`
     /// obscured), `sigma` in device pixels. What comes after draws on top.
+    /// An `amount` under 1 is the filter fading: it is drawn once and mixed
+    /// with the sharp shapes, so a fade changes `amount` alone.
     Filter {
         sigma: f32,
         saturate: f32,
         scale: f32,
+        amount: f32,
     },
+    /// Opens a veil: the shapes up to [`Mark::VeilEnd`] show in the filtered
+    /// shell only, and come with it.
+    Veil,
+    VeilEnd,
 }
 
 impl Mark {

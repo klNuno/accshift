@@ -16,8 +16,19 @@ pub(super) fn demo_shell(
     streaming: bool,
     onboarding: bool,
 ) -> Shell {
-    let mut fixture: Value =
-        serde_json::from_str(include_str!("../../../parity/data/demo.json")).unwrap();
+    let demo = include_str!("../../../parity/data/demo.json");
+    shell_over(ctx, demo, settings_patch, streaming, onboarding)
+}
+
+/// [`demo_shell`] over another scenario.
+pub(super) fn shell_over(
+    ctx: &Context,
+    scenario: &str,
+    settings_patch: Value,
+    streaming: bool,
+    onboarding: bool,
+) -> Shell {
+    let mut fixture: Value = serde_json::from_str(scenario).unwrap();
     fixture["spec"]["switchDelayMs"] = json!(0);
     let settings = &mut fixture["commands"]["get_boot_payload"][0]["result"]["storageSnapshot"]
         ["stores"]["client.settings"];
@@ -599,12 +610,12 @@ fn afk_overlay_fades_in_after_idle_frames() {
         .take_overlay()
         .expect("AFK overlay pass runs on first visible frame");
     overlay_out.textures_delta.clear();
-    let afk_opacity =
-        crate::ui::anim::peek::<f32>(&overlay_ctx, egui::Id::unique("afk").with("overlay"))
-            .expect("AFK overlay transition state present");
+    // The letters are all the cover draws.
+    let letters = crate::ui::anim::peek::<f32>(&overlay_ctx, egui::Id::unique("afk").with("text"))
+        .expect("AFK letters transition state present");
     assert!(
-        afk_opacity < 0.5,
-        "AFK overlay must fade in from below half opacity"
+        letters < 0.5,
+        "the AFK letters must fade in from below half opacity"
     );
 }
 

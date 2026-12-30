@@ -708,8 +708,7 @@ fn paint_dot(painter: &Painter, ctx: &Context, rect: Rect, s: &Surface) {
     let (scale, alpha) = if reduced {
         (1.0, 0.9)
     } else {
-        let now = ctx.input(|i| i.time);
-        let t = (now % PULSE) / PULSE;
+        let t = (anim::loop_time(ctx) % PULSE) / PULSE;
         let half = if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 };
         let p = Timing::EASE_IN_OUT.eval(half) as f32;
         (0.9 + 0.15 * p, 0.72 + 0.28 * p)
@@ -722,7 +721,7 @@ fn paint_dot(painter: &Painter, ctx: &Context, rect: Rect, s: &Surface) {
         color.alpha(color.a * alpha).to_color32(),
     );
     if !reduced {
-        ctx.request_repaint();
+        anim::request_loop_frame(ctx, 0.0);
     }
 }
 

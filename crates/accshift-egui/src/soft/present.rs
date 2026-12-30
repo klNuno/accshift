@@ -136,11 +136,15 @@ pub(super) fn backdrop_op(
             sigma,
             saturate,
             scale,
+            amount,
         } => BackdropOp::Filter {
             sigma,
             saturate,
             scale,
+            amount,
         },
+        Mark::Veil => BackdropOp::Veil,
+        Mark::VeilEnd => BackdropOp::VeilEnd,
     })
 }
 

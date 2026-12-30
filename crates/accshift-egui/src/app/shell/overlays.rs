@@ -23,8 +23,8 @@ pub(super) struct AfkView {
 /// What the streamer overlay draws this frame.
 pub(super) struct StreamerView {
     pub(super) active: bool,
-    /// The overlay's motion is not paused.
-    pub(super) motion: bool,
+    /// The title waves.
+    wave: bool,
 }
 
 /// What the PIN lock draws this frame.
@@ -56,7 +56,7 @@ impl SecureView {
         let s = &b.secure;
         let afk = (!s.render_suspended()).then(|| AfkView {
             visible: s.afk_overlay_visible(),
-            wave: s.afk_wave_active() && !s.motion_paused(),
+            wave: s.afk_wave_active() && s.waves(),
             reveal_delay: s.afk_text_reveal_delay_ms() as f64 / 1000.0,
             version: s.afk_version_label().map(str::to_string),
         });
@@ -75,7 +75,7 @@ impl SecureView {
         });
         let streamer = StreamerView {
             active: b.streamer.active(),
-            motion: !s.motion_paused(),
+            wave: s.waves(),
         };
         SecureView {
             obscured: s.is_obscured(),
@@ -291,7 +291,7 @@ fn draw_screen_overlays(
         vars: &fv.vars,
         locale: fv.locale,
         active: secure.streamer.active,
-        motion: secure.streamer.motion,
+        wave: secure.streamer.wave,
         focus_visible: fv.focus_visible,
     };
     actions.extend(
