@@ -19,6 +19,10 @@ const CELL: usize = 16;
 /// How far past what shows of it a moving primitive is drawn, in pixels.
 const AHEAD: isize = 256;
 
+/// The largest side the rasterizer draws finely: a larger one gets a quarter
+/// of a pixel instead of 1/256.
+pub(crate) const FINE: usize = 4096;
+
 /// The most two vertices may differ by to draw the same pixels: half the
 /// rasterizer's own step.
 const SAME: f32 = 1.0 / 512.0;
@@ -162,9 +166,20 @@ impl Outline {
             min: [min.x.floor() as isize, min.y.floor() as isize],
             max: [max.x.ceil() as isize, max.y.ceil() as isize],
         };
+        let ahead = shown
+            .size()
+            .map(|n| AHEAD.min(FINE.saturating_sub(n) as isize / 2));
         PxRect {
-            min: [0, 1].map(|i| (shown.min[i] - AHEAD).max(whole.min[i]).min(shown.min[i])),
-            max: [0, 1].map(|i| (shown.max[i] + AHEAD).min(whole.max[i]).max(shown.max[i])),
+            min: [0, 1].map(|i| {
+                (shown.min[i] - ahead[i])
+                    .max(whole.min[i])
+                    .min(shown.min[i])
+            }),
+            max: [0, 1].map(|i| {
+                (shown.max[i] + ahead[i])
+                    .min(whole.max[i])
+                    .max(shown.max[i])
+            }),
         }
     }
 }

@@ -26,7 +26,7 @@ use egui::{Color32, Mesh, Pos2, Vec2, vec2};
 use crate::stats::RasterStats;
 use crate::{
     backdrop::BackdropOp,
-    cache::{CachedPrimitive, Outline, PxRect, composite},
+    cache::{CachedPrimitive, FINE, Outline, PxRect, composite},
     color::{AvailableImpl, SelectedImpl, swizzle_rgba_bgra},
     egui_texture::EguiTexture,
     glyph_coverage::GlyphAtlas,
@@ -2253,7 +2253,7 @@ impl EguiSoftwareRender {
             let mut buffer = BufferMutRef::new(&mut prim.buffer, width, height);
             let clip = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(width as f32, height as f32));
             let offset = -vec2(window.min[0] as f32, window.min[1] as f32);
-            if width > 4096 || height > 4096 {
+            if width > FINE || height > FINE {
                 // Seems to not be an issue in direct draw? Seems like a bug.
                 draw_egui_mesh::<2>(
                     self.simd_impl,
@@ -3689,6 +3689,45 @@ mod layer_tests {
         render.copy_canvas_to_buffer(&mut BufferMutRef::new(&mut window, W, H), false);
         delta.clear();
         assert!(channel_gap(&window, &illustrated_alone(90, &page(4.0))) <= 1);
+    }
+
+    /// On a very tall window, what is drawn ahead leaves a moving shape as
+    /// fine as a still one.
+    #[test]
+    fn a_tall_page_scrolls_as_fine_as_it_stands() {
+        let (w, h) = (48, 3700);
+        let none = egui::TexturesDelta::default();
+        let jobs = |scroll: f32| {
+            let mut mesh = Mesh::default();
+            for n in 0..60 {
+                let (x, y) = (
+                    3.3 + (n % 7) as f32 * 0.37,
+                    n as f32 * 90.0 - 400.0 - scroll,
+                );
+                let from = mesh.vertices.len() as u32;
+                for (dx, dy) in [(0.0, 7.4), (39.2, 0.0), (31.7, 61.9)] {
+                    mesh.colored_vertex(egui::pos2(x + dx, y + dy), Color32::WHITE);
+                }
+                mesh.add_triangle(from, from + 1, from + 2);
+            }
+            let at = egui::Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32));
+            [egui::ClippedPrimitive {
+                clip_rect: at,
+                primitive: egui::epaint::Primitive::Mesh(mesh),
+            }]
+        };
+        let draw = |render: &mut EguiSoftwareRender, window: &mut [[u8; 4]], scroll: f32| {
+            let mut buffer = BufferMutRef::new(window, w, h);
+            render.render_to_buffer(&mut buffer, false, &jobs(scroll), &none, 1.0);
+        };
+        let mut render = marked();
+        let mut window = vec![[0u8; 4]; w * h];
+        for scroll in [0.0, 3.0, 11.0] {
+            draw(&mut render, &mut window, scroll);
+            let mut alone = vec![[0u8; 4]; w * h];
+            draw(&mut marked(), &mut alone, scroll);
+            assert!(window == alone, "scrolled by {scroll}");
+        }
     }
 
     /// A window that grows keeps what it drew and shows all of it.
