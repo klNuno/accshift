@@ -81,9 +81,6 @@ lto = "fat"
 opt-level = "z"
 strip = true
 
-[profile.release.package.accshift-egui]
-opt-level = 3
-
 [profile.release.package.egui]
 opt-level = 3
 
