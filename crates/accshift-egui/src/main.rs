@@ -125,7 +125,7 @@ fn main() {
     // threads run at once) overlaps CPU-only work with the event loop and
     // window creation, in the order the UI thread reaches each piece:
     // coverage tables -> UI Automation -> UI font book -> avatar pack ->
-    // DirectWrite factory and faces -> the rasterizer's threads.
+    // DirectWrite factory and faces.
     let text_warm = accshift_egui::ui::text::prepare_warm_up(move || {
         !scene_mode && accshift_egui::app::prefers_cjk()
     });
@@ -142,8 +142,9 @@ fn main() {
             pack.run();
         }
         dwrite.run();
-        egui_software_backend::start_threads();
     });
+    // This thread draws every frame: it is one of the rasterizer's.
+    egui_software_backend::start_threads();
     // The log rotation, "App setup started" and the panic hook, on a thread
     // while the window builds, waited for before anything else logs.
     // The `localStorage` of a v0.x install is read first, before the hook: a

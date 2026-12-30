@@ -80,7 +80,7 @@ pub fn run(
         next_repaint: None,
         last_paint: None,
         frame_interval: Duration::from_secs_f64(1.0 / 60.0),
-        fluid: false,
+        in_use: false,
         vblank: None,
         armed: false,
         pacing_ready: false,
@@ -164,9 +164,9 @@ struct Runner {
     /// covering a vblank that never comes.
     last_paint: Option<Instant>,
     frame_interval: Duration,
-    /// The last frame followed the hand: the next one may come a refresh
-    /// later, else [`crate::ui::anim::calm_interval`] later.
-    fluid: bool,
+    /// [`crate::ui::anim::in_use`] as of the last frame: the next one may
+    /// come a refresh later, else [`crate::ui::anim::calm_interval`] later.
+    in_use: bool,
     vblank: Option<crate::vblank::Clock>,
     /// The last frame asked for the next one on the vblank.
     armed: bool,

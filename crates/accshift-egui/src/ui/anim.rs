@@ -18,11 +18,11 @@
 //! only while something moves (or when a delay ends), never otherwise.
 //!
 //! What never ends (a spinner, a marquee) reads [`loop_time`] and asks for
-//! its next frame with [`request_loop_frame`]: 60 a second at most, and none
-//! while a cover hides the app ([`hold_loops`]).
+//! its next frame with [`request_loop_frame`]: none while a cover hides the
+//! app ([`hold_loops`]).
 //!
-//! On a fast screen the software runner draws what does not follow the hand
-//! at [`calm_interval`]; a scroll asks for every refresh ([`keep_fluid`]).
+//! All of it runs at the screen's own rate while someone uses the app
+//! ([`in_use`]), and at [`calm_interval`] otherwise.
 //!
 //! [`own_from`] and [`forget`] tie the state written here to a mount: egui
 //! never drops temp data, and a remount takes a fresh id, so the mount's
@@ -399,31 +399,16 @@ pub fn request_slow_frame(ctx: &Context) {
 
 // ---------------------------------------------------------------- pace
 
-/// The least frames a second of what does not follow the hand. A fast screen
-/// shows a hover's fade no better at its own rate, and each frame costs.
+/// The least frames a second of a window nobody uses.
 const CALM_FPS: f64 = 60.0;
 
-fn fluid_id() -> Id {
-    Id::unique("accshift::anim::fluid")
+/// Whether someone uses the app: its window has the focus, or the pointer.
+pub fn in_use(ctx: &Context) -> bool {
+    ctx.input(|i| i.focused || i.pointer.has_pointer())
 }
 
-/// This frame moved content with the hand (a scroll): the runner draws the
-/// next one at the screen's own rate.
-pub fn keep_fluid(ctx: &Context) {
-    ctx.data_mut(|d| d.insert_temp(fluid_id(), true));
-}
-
-/// Whether the frame that just ran moves with the hand: it asked for it
-/// ([`keep_fluid`]), or a pointer button is down.
-pub fn take_fluid(ctx: &Context) -> bool {
-    let asked = ctx
-        .data_mut(|d| d.remove_temp::<bool>(fluid_id()))
-        .is_some();
-    asked || ctx.input(|i| i.pointer.any_down())
-}
-
-/// The gap between two frames that need not follow the hand, on a screen
-/// that refreshes every `refresh`: whole refreshes, [`CALM_FPS`] or more.
+/// The gap between two frames of a window nobody uses, on a screen that
+/// refreshes every `refresh`: whole refreshes, [`CALM_FPS`] or more.
 pub fn calm_interval(refresh: std::time::Duration) -> std::time::Duration {
     let refreshes = (1.0 / CALM_FPS / refresh.as_secs_f64() + 0.05) as u32;
     refresh * refreshes.max(1)
@@ -476,7 +461,7 @@ pub fn loop_time(ctx: &Context) -> f64 {
 pub fn request_loop_frame(ctx: &Context, after: f64) {
     let loops: Loops = ctx.data(|d| d.get_temp(loops_id())).unwrap_or_default();
     if loops.held.is_none() {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(after.max(1.0 / 60.0)));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(after.max(0.0)));
     }
 }
 
@@ -506,13 +491,19 @@ impl Transition {
         Self { delay, ..self }
     }
 
-    /// `fps` frames a second at most: a transition over the whole window
-    /// costs too much at 240.
+    /// `fps` frames a second at most: a cover that comes over the whole
+    /// window as nobody uses it.
     pub const fn at_most(self, fps: f64) -> Self {
         Self {
             pace: 1.0 / fps,
             ..self
         }
+    }
+
+    /// A frame at every refresh of the screen: a cover that leaves, someone
+    /// is back.
+    pub const fn every_frame(self) -> Self {
+        Self { pace: 0.0, ..self }
     }
 }
 
@@ -930,6 +921,25 @@ mod tests {
         (a - b).abs() <= tol
     }
 
+    /// The focus is enough, and so is the pointer.
+    #[test]
+    fn a_used_window_is_one_with_the_focus_or_the_pointer() {
+        let ctx = Context::default();
+        let used = |focused: bool, event: egui::Event| {
+            let input = egui::RawInput {
+                focused,
+                events: vec![event],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |_| {}).textures_delta.clear();
+            in_use(&ctx)
+        };
+        let at = egui::Event::PointerMoved(egui::pos2(5.0, 5.0));
+        assert!(used(true, egui::Event::PointerGone));
+        assert!(used(false, at));
+        assert!(!used(false, egui::Event::PointerGone));
+    }
+
     /// Reference values from a 200-step bisection of the curve in f64 (the
     /// same numbers WebKit's and Chromium's tests use for `ease`).
     #[test]
@@ -1130,12 +1140,11 @@ mod tests {
         };
         assert!(close(frame(&ctx, 1.0, turn).0, 0.0, 1e-6));
         let (at, wait) = frame(&ctx, 3.0, turn);
-        assert!(close(at, 2.0, 1e-5) && close(wait, 1.0 / 60.0, 1e-3));
+        assert!(close(at, 2.0, 1e-5) && wait == 0.0);
+        // egui draws once more after a frame asked for at once.
+        frame(&ctx, 3.0, |ctx| hold_loops(ctx, true));
         for time in [3.0, 4.0, 8.0] {
-            let (at, wait) = frame(&ctx, time, |ctx| {
-                hold_loops(ctx, true);
-                turn(ctx)
-            });
+            let (at, wait) = frame(&ctx, time, turn);
             assert!(close(at, 2.0, 1e-5), "held at {time}: {at}");
             assert!(wait > 60.0, "held, it asks for a frame in {wait} s");
         }

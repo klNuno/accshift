@@ -299,7 +299,7 @@ pub fn afk_overlay(ui: &Ui, stage: Rect, props: &AfkProps) {
     let reveal = if props.visible {
         T_AFK.with_delay(props.reveal_delay)
     } else {
-        T_AFK
+        T_AFK.every_frame()
     };
     let target = if props.visible { 0.92 } else { 0.0 };
     let text_opacity = anim::transition(ctx, id.with("text"), target, &reveal);
@@ -309,7 +309,11 @@ pub fn afk_overlay(ui: &Ui, stage: Rect, props: &AfkProps) {
     if props.visible && text_opacity == 0.0 && props.reveal_delay >= T_AFK.duration {
         ctx.data_mut(|d| d.insert_temp(overlay_id, anim::TransitionState::settled(1.0f32)));
     }
-    let overlay = anim::transition_bool(ctx, overlay_id, props.visible, &T_AFK);
+    let fade = Transition {
+        delay: 0.0,
+        ..reveal
+    };
+    let overlay = anim::transition_bool(ctx, overlay_id, props.visible, &fade);
     let opacity = overlay * text_opacity;
     let shown = props.visible || opacity > 0.0;
     let wave = wave(ctx, id.with("wave"), shown, props.wave, props.reveal_delay);
@@ -531,7 +535,12 @@ pub fn streamer_overlay(ui: &mut Ui, stage: Rect, props: &StreamerProps) -> Vec<
     let v = props.vars;
     let id = Id::unique("streamer");
     let mut events = Vec::new();
-    let opacity = anim::transition_bool(&ctx, id.with("visible"), props.active, &T_STREAMER);
+    let fade = if props.active {
+        T_STREAMER
+    } else {
+        T_STREAMER.every_frame()
+    };
+    let opacity = anim::transition_bool(&ctx, id.with("visible"), props.active, &fade);
     let wave = wave(&ctx, id.with("wave"), opacity > 0.0, props.wave, 0.0);
     if opacity <= 0.0 {
         return events;

@@ -19,25 +19,25 @@ use core::ops::Range;
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 
-use ahash::HashMap;
+use ahash::{HashMap, HashSet};
 use egui::{Color32, Mesh, Pos2, Vec2, vec2};
 
 #[cfg(feature = "raster_stats")]
 use crate::stats::RasterStats;
 use crate::{
     backdrop::BackdropOp,
+    cache::{CachedPrimitive, Outline, PxRect, composite},
     color::{AvailableImpl, SelectedImpl, swizzle_rgba_bgra},
     egui_texture::EguiTexture,
     glyph_coverage::GlyphAtlas,
-    hash::Hash32,
     render::{draw_egui_mesh, egui_orient2df},
 };
 
 pub mod backdrop;
+mod cache;
 pub(crate) mod color;
 pub(crate) mod egui_texture;
 pub mod glyph_coverage;
-pub(crate) mod hash;
 pub(crate) mod math;
 pub(crate) mod raster;
 pub(crate) mod render;
@@ -77,10 +77,14 @@ pub enum ColorFieldOrder {
 /// Software render backend for egui.
 pub struct EguiSoftwareRender {
     textures: HashMap<egui::TextureId, EguiTexture>,
-    cached_primitives: HashMap<u32, CachedPrimitive>,
-    /// The last frame's jobs by [`job_hash`]: what the cache holds of each,
-    /// `None` when it draws nothing.
-    cached_jobs: HashMap<u64, Option<CachedJob>>,
+    /// What each job of the last frame drew, by [`FrameKey::jobs`].
+    cached_primitives: HashMap<u64, CachedPrimitive>,
+    /// Those that draw nothing.
+    blank_jobs: HashSet<u64>,
+    /// The tiles a primitive moved from this frame.
+    vacated_tiles: Vec<[u16; 2]>,
+    /// How many primitives `render_to_canvas` has rasterized.
+    prims_drawn: usize,
     tiles_dim: [usize; 2],
     dirty_tiles: Vec<u8>,
     target_size: Vec2,
@@ -124,38 +128,17 @@ fn pixels_hash(pixels: &[[u8; 4]]) -> u64 {
     h.finish()
 }
 
-/// A hash of what `job` draws, 0 for a callback.
-fn job_hash(job: &egui::ClippedPrimitive) -> u64 {
-    use core::hash::{Hash, Hasher};
-    let egui::epaint::Primitive::Mesh(mesh) = &job.primitive else {
-        return 0;
-    };
-    let mut h = ahash::AHasher::default();
-    let c = job.clip_rect;
-    for v in [c.min.x, c.min.y, c.max.x, c.max.y] {
-        h.write_u32(v.to_bits());
+/// The mesh `job` draws, `None` for a callback.
+fn job_outline(job: &egui::ClippedPrimitive) -> Option<Outline> {
+    match &job.primitive {
+        egui::epaint::Primitive::Mesh(mesh) => Some(Outline::of(mesh, &job.clip_rect)),
+        egui::epaint::Primitive::Callback(_) => None,
     }
-    mesh.texture_id.hash(&mut h);
-    h.write_usize(mesh.indices.len());
-    for pair in mesh.indices.chunks(2) {
-        h.write_u64(u64::from(pair[0]) << 32 | u64::from(pair.get(1).copied().unwrap_or(0)));
-    }
-    for v in &mesh.vertices {
-        let pair = |a: f32, b: f32| u64::from(a.to_bits()) << 32 | u64::from(b.to_bits());
-        h.write_u64(pair(v.pos.x, v.pos.y));
-        h.write_u64(pair(v.uv.x, v.uv.y));
-        h.write_u32(u32::from_le_bytes(v.color.to_array()));
-    }
-    h.finish()
 }
 
-/// Where the cache holds a job.
-#[derive(Clone, Copy)]
-struct CachedJob {
-    /// Its key in [`EguiSoftwareRender::cached_primitives`].
-    hash: u32,
-    min_x: usize,
-    min_y: usize,
+/// A hash of what `job` draws, 0 for a callback.
+fn job_hash(job: &egui::ClippedPrimitive) -> u64 {
+    job_outline(job).map_or(0, |outline| outline.hash)
 }
 
 /// [`job_hash`] of several jobs, in order.
@@ -400,7 +383,7 @@ struct Filtered {
 struct FrameKey {
     size: [usize; 2],
     pixels_per_point: u32,
-    /// [`job_hash`] of each job.
+    /// [`job_hash`] of each job, at the scale.
     jobs: Vec<u64>,
     ops: Vec<(usize, BackdropOp)>,
 }
@@ -430,6 +413,11 @@ const DRAW_MARGIN: usize = 2;
 /// processor time than the drawing does.
 #[cfg(feature = "rayon")]
 const DRAWN_ALONE: usize = 1 << 19;
+
+/// [`DRAWN_ALONE`] for primitives to rasterize: a pixel of theirs takes ten
+/// times longer than one to copy or to blend.
+#[cfg(feature = "rayon")]
+const RASTERIZED_ALONE: usize = 1 << 15;
 
 /// `span` as a region.
 fn region([columns, rows]: &[Range<usize>; 2]) -> Region {
@@ -491,12 +479,28 @@ pub fn bounds(regions: impl IntoIterator<Item = Region>) -> Region {
 
 /// Copies `regions` of `src` into `dst`, both `width` pixels wide.
 fn copy_regions(dst: &mut [[u8; 4]], src: &[[u8; 4]], width: usize, regions: &[Region]) {
-    for &[x, y, w, h] in regions {
-        for row in y..y + h {
-            let span = row * width + x..row * width + x + w;
-            dst[span.clone()].copy_from_slice(&src[span]);
+    // The rows from `top` on that `rows` holds.
+    let copy = |top: usize, rows: &mut [[u8; 4]]| {
+        let end = top + rows.len() / width;
+        for &[x, y, w, h] in regions {
+            for row in y.max(top)..(y + h).min(end) {
+                let from = row * width + x;
+                let to = (row - top) * width + x;
+                rows[to..to + w].copy_from_slice(&src[from..from + w]);
+            }
         }
+    };
+    #[cfg(feature = "rayon")]
+    if regions.iter().map(|[_, _, w, h]| w * h).sum::<usize>() > DRAWN_ALONE {
+        use rayon::{
+            iter::{IndexedParallelIterator, ParallelIterator},
+            slice::ParallelSliceMut,
+        };
+        let bands = dst.par_chunks_mut(width * TILE_SIZE).enumerate();
+        bands.for_each(|(band, rows)| copy(band * TILE_SIZE, rows));
+        return;
     }
+    copy(0, dst);
 }
 
 /// The most threads that draw. Each one more looks for work it seldom finds:
@@ -504,8 +508,9 @@ fn copy_regions(dst: &mut [[u8; 4]], src: &[[u8; 4]], width: usize, regions: &[R
 #[cfg(feature = "rayon")]
 const MOST_THREADS: usize = 4;
 
-/// Starts the rasterizer's threads now, so the first frame does not wait for
-/// them. Local change (accshift).
+/// Starts the rasterizer's threads, the calling one among them: the one that
+/// draws the frames, so that it works too instead of waiting for the others
+/// to wake. Call it before the first frame. Local change (accshift).
 pub fn start_threads() {
     #[cfg(feature = "rayon")]
     {
@@ -513,8 +518,8 @@ pub fn start_threads() {
         // An error means the pool runs already.
         let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(cores.min(MOST_THREADS))
+            .use_current_thread()
             .build_global();
-        rayon::spawn(|| {});
     }
 }
 
@@ -564,7 +569,9 @@ impl EguiSoftwareRender {
         EguiSoftwareRender {
             textures: Default::default(),
             cached_primitives: Default::default(),
-            cached_jobs: Default::default(),
+            blank_jobs: Default::default(),
+            vacated_tiles: Vec::new(),
+            prims_drawn: 0,
             tiles_dim: Default::default(),
             dirty_tiles: Default::default(),
             target_size: Default::default(),
@@ -701,6 +708,42 @@ impl EguiSoftwareRender {
         textures_delta: &egui::TexturesDelta,
         pixels_per_point: f32,
     ) {
+        self.render_frame(
+            [width, height],
+            paint_jobs,
+            textures_delta,
+            pixels_per_point,
+            None,
+        );
+    }
+
+    /// `render_to_canvas`, then `copy_canvas_to_buffer`: each band of tiles
+    /// lands in `buffer` as soon as it is drawn, still in the processor's
+    /// cache. Local change (accshift).
+    pub fn render_to_buffer(
+        &mut self,
+        buffer: &mut BufferMutRef,
+        full: bool,
+        paint_jobs: &[egui::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+        pixels_per_point: f32,
+    ) -> Vec<Region> {
+        let size = [buffer.width, buffer.height];
+        let window = (!full).then_some(&mut *buffer.data);
+        let landed = self.render_frame(size, paint_jobs, textures_delta, pixels_per_point, window);
+        self.copy_frame(buffer, full, landed)
+    }
+
+    /// [`Self::render_to_canvas`]. Whether the tiles it recomposited are in
+    /// `window` too, which holds the last frame.
+    fn render_frame(
+        &mut self,
+        [width, height]: [usize; 2],
+        paint_jobs: &[egui::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+        pixels_per_point: f32,
+        window: Option<&mut [[u8; 4]]>,
+    ) -> bool {
         // TODO: need to deal with user textures. Either make the fields of EguiUserTextures pub or need to come up with a replacement.
 
         #[cfg(feature = "raster_stats")]
@@ -711,10 +754,14 @@ impl EguiSoftwareRender {
         assert!(pixels_per_point > 0.0);
 
         let ops = self.backdrop_ops(paint_jobs);
+        let at_scale = u64::from(pixels_per_point.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let outlines: Vec<Option<Outline>> = paint_jobs.iter().map(job_outline).collect();
+        let hashes = outlines.iter();
+        let hashes = hashes.map(|o| o.map_or(0, |o| o.hash) ^ at_scale);
         let frame = FrameKey {
             size: [width, height],
             pixels_per_point: pixels_per_point.to_bits(),
-            jobs: paint_jobs.iter().map(job_hash).collect(),
+            jobs: hashes.collect(),
             ops,
         };
         if textures_delta.is_empty()
@@ -729,7 +776,7 @@ impl EguiSoftwareRender {
             self.backdrop.damage = Some(Vec::new());
             self.backdrop.restore = Vec::new();
             self.backdrop.force_full = false;
-            return;
+            return false;
         }
 
         self.redraw_everything_this_frame = self.canvas.resize(width, height);
@@ -737,11 +784,6 @@ impl EguiSoftwareRender {
         // recomposited its dirty tiles anyway; the reset plus the dirty-tile
         // test below keep that, and say it.
         self.prims_updated_this_frame = 0;
-
-        if self.redraw_everything_this_frame {
-            self.canvas.clear();
-            self.cached_primitives.clear();
-        }
 
         for prim in self.cached_primitives.values_mut() {
             prim.seen_this_frame = false;
@@ -776,14 +818,21 @@ impl EguiSoftwareRender {
         let paint_jobs_all = paint_jobs;
         let paint_jobs = &paint_jobs_all[..base_end];
 
-        if self
-            .last_frame
-            .as_ref()
-            .is_none_or(|last| last.pixels_per_point != frame.pixels_per_point)
-        {
-            self.cached_jobs.clear();
-        }
-        self.render_prims_to_cache(paint_jobs, &frame.jobs, veil.as_ref(), pixels_per_point);
+        // Pixels written over do not move: a primitive is drawn again.
+        let repainted: Vec<egui::TextureId> = textures_delta
+            .set
+            .keys()
+            .copied()
+            .filter(|id| *id != egui::TextureId::default())
+            .collect();
+        self.render_prims_to_cache(
+            paint_jobs,
+            &frame.jobs,
+            &outlines,
+            veil.as_ref(),
+            pixels_per_point,
+            &repainted,
+        );
 
         self.update_dirty_tiles();
         self.clear_unused_cached_prims();
@@ -800,8 +849,11 @@ impl EguiSoftwareRender {
             reinit_canvas = true;
         }
 
+        // Under a filter or a layer the window shows another frame.
+        let window = window.filter(|_| reinit_canvas && filter.is_none() && layers.is_empty());
+        let landed = window.is_some();
         if reinit_canvas {
-            self.update_canvas_from_cached();
+            self.update_canvas_from_cached(window);
         }
 
         self.backdrop.last_root = ops
@@ -882,6 +934,7 @@ impl EguiSoftwareRender {
         self.last_frame = Some(frame);
 
         self.free_textures(textures_delta);
+        landed
     }
 
     /// The backdrop operations among `jobs`, with their index.
@@ -1332,16 +1385,16 @@ impl EguiSoftwareRender {
     /// changes it.
     fn blur_fingerprint(&self, root: Option<usize>, clip: Option<backdrop::BackdropClip>) -> u64 {
         let [columns, rows] = self.clip_tiles(clip);
-        let mut under: Vec<(usize, u32)> = self
+        let mut under: Vec<(usize, u64)> = self
             .cached_primitives
-            .iter()
-            .filter(|(_, prim)| {
+            .values()
+            .filter(|prim| {
                 !root.is_some_and(|r| prim.z_order <= r)
                     && prim.occupied_tiles.iter().any(|&[tx, ty]| {
                         columns.contains(&(tx as usize)) && rows.contains(&(ty as usize))
                     })
             })
-            .map(|(&hash, prim)| (prim.z_order, hash))
+            .map(|prim| (prim.z_order, prim.fingerprint()))
             .collect();
         under.sort_unstable();
         // The order matters, the paint indices themselves do not: a
@@ -1349,7 +1402,7 @@ impl EguiSoftwareRender {
         under
             .iter()
             .fold(0xCBF2_9CE4_8422_2325u64, |acc, &(_, hash)| {
-                (acc ^ u64::from(hash)).wrapping_mul(0x0000_0100_0000_01B3)
+                (acc ^ hash).wrapping_mul(0x0000_0100_0000_01B3)
             })
             ^ (under.len() as u64).rotate_left(48)
     }
@@ -1585,17 +1638,16 @@ impl EguiSoftwareRender {
         sorted.sort_unstable_by_key(|p| p.z_order);
         let (width, height) = (self.canvas.width, self.canvas.height);
         let mut data = vec![[0u8; 4]; width * height];
-        let mut buffer = BufferMutRef::new(&mut data, width, height);
-        let tiles = |lo: f32, hi: f32, n: usize| {
-            let lo = (lo.floor().max(0.0) as usize / TILE_SIZE).min(n);
-            let hi = (hi.ceil().max(0.0) as usize).div_ceil(TILE_SIZE).min(n);
-            lo..hi
-        };
-        for ty in tiles(clip.min[1], clip.max[1], self.tiles_dim[1]) {
-            for tx in tiles(clip.min[0], clip.max[0], self.tiles_dim[0]) {
-                update_canvas_tile(self.simd_impl, &sorted, &mut buffer, tx, ty, height, 0);
-            }
-        }
+        let [columns, rows] = self.clip_tiles(Some(clip));
+        composite(
+            self.simd_impl,
+            &sorted,
+            &mut data,
+            width,
+            0,
+            columns.start * TILE_SIZE..(columns.end * TILE_SIZE).min(width),
+            rows.start * TILE_SIZE..(rows.end * TILE_SIZE).min(height),
+        );
         data
     }
 
@@ -1610,12 +1662,15 @@ impl EguiSoftwareRender {
         sorted.sort_unstable_by_key(|p| p.z_order);
         let (width, height) = (self.canvas.width, self.canvas.height);
         let mut data = vec![[0u8; 4]; width * height];
-        let mut buffer = BufferMutRef::new(&mut data, width, height);
-        for ty in 0..self.tiles_dim[1] {
-            for tx in 0..self.tiles_dim[0] {
-                update_canvas_tile(self.simd_impl, &sorted, &mut buffer, tx, ty, height, 0);
-            }
-        }
+        composite(
+            self.simd_impl,
+            &sorted,
+            &mut data,
+            width,
+            0,
+            0..width,
+            0..height,
+        );
         data
     }
 
@@ -1743,6 +1798,12 @@ impl EguiSoftwareRender {
     /// Under a backdrop layer or filter the regions are the ones its frame
     /// changed, and after one the regions it covered come back too.
     pub fn copy_canvas_to_buffer(&self, buffer: &mut BufferMutRef, full: bool) -> Vec<[usize; 4]> {
+        self.copy_frame(buffer, full, false)
+    }
+
+    /// [`Self::copy_canvas_to_buffer`], the dirty tiles `landed` already or
+    /// not.
+    fn copy_frame(&self, buffer: &mut BufferMutRef, full: bool, landed: bool) -> Vec<Region> {
         let width = self.canvas.width;
         let height = self.canvas.height;
         assert_eq!(buffer.data.len(), width * height);
@@ -1754,21 +1815,29 @@ impl EguiSoftwareRender {
                     regions.clone()
                 }
                 _ => {
-                    buffer.data.copy_from_slice(&self.backdrop.out);
-                    vec![[0, 0, width, height]]
+                    let whole = [0, 0, width, height];
+                    copy_regions(buffer.data, &self.backdrop.out, width, &[whole]);
+                    vec![whole]
                 }
             };
         }
         if full || self.backdrop.force_full {
-            buffer.data.copy_from_slice(&self.canvas.data);
-            return vec![[0, 0, width, height]];
+            let whole = [0, 0, width, height];
+            copy_regions(buffer.data, &self.canvas.data, width, &[whole]);
+            return vec![whole];
         }
         let mut regions = self.dirty_regions();
-        if !self.backdrop.restore.is_empty() {
-            regions.extend_from_slice(&self.backdrop.restore);
+        let restore = &self.backdrop.restore;
+        if landed {
+            copy_regions(buffer.data, &self.canvas.data, width, restore);
+        }
+        if !restore.is_empty() {
+            regions.extend_from_slice(restore);
             regions = distinct(regions);
         }
-        copy_regions(buffer.data, &self.canvas.data, width, &regions);
+        if !landed {
+            copy_regions(buffer.data, &self.canvas.data, width, &regions);
+        }
         regions
     }
 
@@ -2046,210 +2115,193 @@ impl EguiSoftwareRender {
     }
 
     /// Draws the jobs the cache does not hold yet, those of the `veil`
-    /// aside: they belong to the filter alone. `hashes` holds the
-    /// [`job_hash`] of each job.
+    /// aside: they belong to the filter alone. `hashes` holds
+    /// [`FrameKey::jobs`], `outlines` what they come from. One the last frame
+    /// drew elsewhere moves with its pixels, unless its texture is in
+    /// `repainted`.
+    #[allow(clippy::too_many_arguments)]
     fn render_prims_to_cache(
         &mut self,
         paint_jobs: &[egui::ClippedPrimitive],
         hashes: &[u64],
+        outlines: &[Option<Outline>],
         veil: Option<&Range<usize>>,
         pixels_per_point: f32,
+        repainted: &[egui::TextureId],
     ) {
         #[cfg(feature = "raster_stats")]
         let start = std::time::Instant::now();
 
-        enum CacheUpdate {
-            CacheReuse(CachedJob),
-            New(CachedJob, CachedPrimitive),
-            None,
+        /// A job to rasterize.
+        struct ToDraw {
+            job: usize,
+            outline: Outline,
+            window: PxRect,
+            shown: PxRect,
         }
 
-        // What the last frame drew too only moves in the paint order.
-        let mut known = core::mem::take(&mut self.cached_jobs);
-        known.retain(|_, job| job.is_none_or(|job| self.cached_primitives.contains_key(&job.hash)));
+        self.vacated_tiles.clear();
+        let mut blank = HashSet::default();
         let mut missing: Vec<usize> = Vec::new();
-        for (prim_idx, hash) in hashes.iter().enumerate().take(paint_jobs.len()) {
-            if veil.is_some_and(|v| v.contains(&prim_idx)) {
+        for (i, hash) in hashes.iter().enumerate().take(paint_jobs.len()) {
+            if veil.is_some_and(|v| v.contains(&i)) {
                 continue;
             }
-            match known.get(hash) {
-                Some(Some(job)) => self.reuse_prim(*job, prim_idx),
-                Some(None) => {}
-                None => missing.push(prim_idx),
+            if let Some(prim) = self.cached_primitives.get_mut(hash) {
+                prim.seen_this_frame = true;
+                prim.changed_this_frame = false;
+                prim.z_order = i;
+            } else if self.blank_jobs.contains(hash) {
+                blank.insert(*hash);
+            } else {
+                missing.push(i);
             }
+        }
+
+        // What the last frame drew and this one has not found, by its looks.
+        let mut left: HashMap<u64, Vec<u64>> = HashMap::default();
+        if !missing.is_empty() {
+            for (hash, prim) in &self.cached_primitives {
+                if !prim.seen_this_frame {
+                    left.entry(prim.key).or_default().push(*hash);
+                }
+            }
+        }
+        let mut to_draw: Vec<ToDraw> = Vec::new();
+        for i in missing {
+            let egui::ClippedPrimitive {
+                clip_rect,
+                primitive,
+            } = &paint_jobs[i];
+            // A callback draws nothing here.
+            let (egui::epaint::Primitive::Mesh(mesh), Some(outline)) = (primitive, outlines[i])
+            else {
+                blank.insert(hashes[i]);
+                continue;
+            };
+            let shown = outline.shown(clip_rect, pixels_per_point);
+            let Some(shown) = shown.filter(|_| !mesh.indices.is_empty()) else {
+                blank.insert(hashes[i]);
+                continue;
+            };
+            let mut moving = false;
+            let mut found = None;
+            if !repainted.contains(&mesh.texture_id)
+                && let Some(alike) = left.get_mut(&outline.key)
+            {
+                for n in 0..alike.len() {
+                    let prim = &self.cached_primitives[&alike[n]];
+                    let Some(shift) = prim.shift_to(mesh, pixels_per_point) else {
+                        continue;
+                    };
+                    moving = true;
+                    if prim.holds(&shown, shift) {
+                        found = Some((alike.swap_remove(n), shift));
+                        break;
+                    }
+                }
+            }
+            if let Some((hash, shift)) = found
+                && let Some(mut prim) = self.cached_primitives.remove(&hash)
+            {
+                let from = prim.occupied_tiles.clone();
+                prim.changed_this_frame = prim.place(shown, shift, self.tiles_dim);
+                if prim.changed_this_frame {
+                    self.vacated_tiles.extend(from);
+                    self.prims_updated_this_frame += 1;
+                }
+                prim.seen_this_frame = true;
+                prim.z_order = i;
+                self.cached_primitives.insert(hashes[i], prim);
+                continue;
+            }
+            let window = outline.window(shown, pixels_per_point, moving);
+            if window.size().iter().any(|n| *n > 8192) {
+                // TODO it occasionally tries to make giant buffers in the first couple frames initially for some reason.
+                blank.insert(hashes[i]);
+                continue;
+            }
+            to_draw.push(ToDraw {
+                job: i,
+                outline,
+                window,
+                shown,
+            });
         }
 
         #[cfg_attr(
             not(all(feature = "raster_stats", not(feature = "rayon"))),
             allow(unused_mut)
         )]
-        let mut draw = |&prim_idx: &usize| {
-            let egui::ClippedPrimitive {
-                clip_rect,
-                primitive,
-            } = &paint_jobs[prim_idx];
-            let input_mesh = match primitive {
-                egui::epaint::Primitive::Mesh(input_mesh) => input_mesh,
-                egui::epaint::Primitive::Callback(_) => {
-                    #[cfg(feature = "log")]
-                    log::error!("egui::epaint::Primitive::Callback(PaintCallback) not supported");
-                    return CacheUpdate::None;
-                }
+        let mut draw = |todo: &ToDraw| {
+            let egui::epaint::Primitive::Mesh(mesh) = &paint_jobs[todo.job].primitive else {
+                unreachable!("only meshes are drawn");
             };
-
-            if input_mesh.vertices.is_empty() || input_mesh.indices.is_empty() {
-                return CacheUpdate::None;
-            }
-
-            let clip_rect = egui::Rect {
-                min: clip_rect.min * pixels_per_point,
-                max: clip_rect.max * pixels_per_point,
-            };
-
-            let mut mesh_min = egui::Vec2::splat(f32::MAX);
-            let mut mesh_max = egui::Vec2::splat(-f32::MAX);
-
-            let px_mesh =
-                self.prepare_px_mesh(pixels_per_point, input_mesh, &mut mesh_min, &mut mesh_max);
-
-            let cropped_min = mesh_min.max(clip_rect.min.to_vec2());
-            let cropped_max = mesh_max.min(clip_rect.max.to_vec2());
-            let clip_rect = egui::Rect {
-                min: Pos2::ZERO,
-                max: (cropped_max - cropped_min).to_pos2() + egui::Vec2::splat(0.5),
-            };
-
-            let hash = {
-                let mut hasher = Hash32::new_fnv();
-
-                hasher.hash_wrap(clip_rect.min.x.to_bits());
-                hasher.hash_wrap(clip_rect.min.y.to_bits());
-                hasher.hash_wrap(clip_rect.max.x.to_bits());
-                hasher.hash_wrap(clip_rect.max.y.to_bits());
-                hasher.hash_wrap(match px_mesh.texture_id {
-                    egui::TextureId::Managed(id) => id as u32,
-                    egui::TextureId::User(id) => id as u32 + 9358476,
-                });
-                for ind in &px_mesh.indices {
-                    let v = px_mesh.vertices[*ind as usize];
-
-                    // Tried to do this to avoid full redraws when moving a window but it was resulting in some
-                    // meshes to be matches incorrectly in the ui gradient portion of the egui color test:
-                    //let pos = v.pos - cropped_min;
-
-                    // It's much faster to not wrap for every field. General ordering should be sufficiently preserved.
-                    hasher.hash(v.pos.x.to_bits());
-                    hasher.hash(v.pos.y.to_bits());
-                    hasher.hash(v.uv.x.to_bits());
-                    hasher.hash(v.uv.y.to_bits());
-                    hasher.hash(u32::from_le_bytes(v.color.to_array()));
-                    hasher.fnv_wrap();
-                }
-                hasher.hash_wrap(px_mesh.indices.len() as u32);
-                hasher.finalize()
-            };
-
-            let min_x = cropped_min.x as usize;
-            let min_y = cropped_min.y as usize;
-            let job = CachedJob { hash, min_x, min_y };
-            if self.cached_primitives.contains_key(&hash) {
-                CacheUpdate::CacheReuse(job)
+            let ToDraw { window, shown, .. } = *todo;
+            let mut prim = CachedPrimitive::new(
+                mesh,
+                &todo.outline,
+                pixels_per_point,
+                window,
+                shown,
+                todo.job,
+            );
+            let mut bounds = [egui::Vec2::splat(f32::MAX), egui::Vec2::splat(-f32::MAX)];
+            let [min, max] = &mut bounds;
+            let px_mesh = self.prepare_px_mesh(pixels_per_point, mesh, min, max);
+            let [width, height] = window.size();
+            let mut buffer = BufferMutRef::new(&mut prim.buffer, width, height);
+            let clip = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(width as f32, height as f32));
+            let offset = -vec2(window.min[0] as f32, window.min[1] as f32);
+            if width > 4096 || height > 4096 {
+                // Seems to not be an issue in direct draw? Seems like a bug.
+                draw_egui_mesh::<2>(
+                    self.simd_impl,
+                    &self.textures,
+                    &mut buffer,
+                    &clip,
+                    &px_mesh,
+                    offset,
+                    self.allow_raster_opt,
+                    self.convert_tris_to_rects,
+                    #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
+                    &mut self.stats,
+                );
             } else {
-                let width = (cropped_max.x.ceil() as usize) - min_x;
-                let height = (cropped_max.y.ceil() as usize) - min_y;
-
-                if width > 8192 || height > 8192 {
-                    // TODO it occasionally tries to make giant buffers in the first couple frames initially for some reason.
-                    return CacheUpdate::None;
-                }
-
-                if width == 0 || height == 0 {
-                    return CacheUpdate::None;
-                }
-
-                let render_in_low_precision = width > 4096 || height > 4096;
-
-                let mut prim = CachedPrimitive::new(min_x, min_y, width, height, prim_idx);
-                let mut buffer_ref = BufferMutRef {
-                    data: &mut prim.buffer,
-                    width,
-                    height,
-                    width_extent: width - 1,
-                    height_extent: height - 1,
-                };
-
-                let offset = -vec2(cropped_min.x.floor(), cropped_min.y.floor());
-
-                if render_in_low_precision {
-                    // Seems to not be an issue in direct draw? Seems like a bug.
-                    draw_egui_mesh::<2>(
-                        self.simd_impl,
-                        &self.textures,
-                        &mut buffer_ref,
-                        &clip_rect,
-                        &px_mesh,
-                        offset,
-                        self.allow_raster_opt,
-                        self.convert_tris_to_rects,
-                        #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
-                        &mut self.stats,
-                    );
-                } else {
-                    draw_egui_mesh::<8>(
-                        self.simd_impl,
-                        &self.textures,
-                        &mut buffer_ref,
-                        &clip_rect,
-                        &px_mesh,
-                        offset,
-                        self.allow_raster_opt,
-                        self.convert_tris_to_rects,
-                        #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
-                        &mut self.stats,
-                    );
-                }
-                prim.update_occupied_tiles(self.tiles_dim[0], self.tiles_dim[1]);
-                CacheUpdate::New(job, prim)
+                draw_egui_mesh::<8>(
+                    self.simd_impl,
+                    &self.textures,
+                    &mut buffer,
+                    &clip,
+                    &px_mesh,
+                    offset,
+                    self.allow_raster_opt,
+                    self.convert_tris_to_rects,
+                    #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
+                    &mut self.stats,
+                );
             }
+            prim.finish(self.tiles_dim);
+            prim
         };
         #[cfg(not(feature = "rayon"))]
-        let updates: Vec<CacheUpdate> = missing.iter().map(draw).collect();
+        let drawn: Vec<CachedPrimitive> = to_draw.iter().map(draw).collect();
         #[cfg(feature = "rayon")]
-        let updates: Vec<CacheUpdate> = {
+        let drawn: Vec<CachedPrimitive> = {
             use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-            let [w, h] = [self.canvas.width, self.canvas.height];
-            let area = |i: &usize| {
-                let span = group_span(&paint_jobs[*i..*i + 1], pixels_per_point, w, h);
-                span[0].len() * span[1].len()
-            };
-            if missing.iter().map(area).sum::<usize>() <= DRAWN_ALONE {
-                missing.iter().map(draw).collect()
+            let area = to_draw.iter().map(|todo| todo.window.area());
+            if to_draw.len() < 2 || area.sum::<usize>() <= RASTERIZED_ALONE {
+                to_draw.iter().map(draw).collect()
             } else {
-                missing.par_iter().map(draw).collect()
+                to_draw.par_iter().map(draw).collect()
             }
         };
-
-        for (prim_idx, update) in missing.into_iter().zip(updates) {
-            let job = match update {
-                CacheUpdate::CacheReuse(job) => {
-                    self.reuse_prim(job, prim_idx);
-                    Some(job)
-                }
-                CacheUpdate::New(job, prim) => {
-                    self.prims_updated_this_frame += 1;
-                    self.cached_primitives.insert(job.hash, prim);
-                    Some(job)
-                }
-                CacheUpdate::None => None,
-            };
-            known.insert(hashes[prim_idx], job);
+        self.prims_updated_this_frame += drawn.len();
+        self.prims_drawn += drawn.len();
+        for (todo, prim) in to_draw.iter().zip(drawn) {
+            self.cached_primitives.insert(hashes[todo.job], prim);
         }
-        // Only what this frame drew: `clear_unused_cached_prims` drops the
-        // rest from the cache.
-        self.cached_jobs = hashes
-            .iter()
-            .filter_map(|hash| Some((*hash, *known.get(hash)?)))
-            .collect();
+        self.blank_jobs = blank;
 
         #[cfg(feature = "raster_stats")]
         {
@@ -2257,111 +2309,63 @@ impl EguiSoftwareRender {
         }
     }
 
-    /// The cache holds what job `z_order` draws.
-    fn reuse_prim(&mut self, job: CachedJob, z_order: usize) {
-        if let Some(prim) = self.cached_primitives.get_mut(&job.hash) {
-            prim.seen_this_frame = true;
-            prim.z_order = z_order;
-            prim.min_x = job.min_x;
-            prim.min_y = job.min_y;
-            prim.rendered_this_frame = false;
-        }
-    }
-
-    fn update_canvas_from_cached(&mut self) {
+    /// Recomposites the dirty tiles of the canvas, and copies them to
+    /// `window`.
+    fn update_canvas_from_cached(&mut self, window: Option<&mut [[u8; 4]]>) {
         let simd_impl = self.simd_impl;
         #[cfg(feature = "raster_stats")]
         let start = std::time::Instant::now();
 
-        let mut sorted_prim_cache = self.cached_primitives.values().collect::<Vec<_>>();
-        sorted_prim_cache.sort_unstable_by_key(|prim| prim.z_order);
+        let mut sorted = self.cached_primitives.values().collect::<Vec<_>>();
+        sorted.sort_unstable_by_key(|prim| prim.z_order);
 
-        #[allow(unused_mut)]
-        let mut canvas =
-            BufferMutRef::new(&mut self.canvas.data, self.canvas.width, self.canvas.height);
-
+        let width = self.canvas.width;
+        let row_of_tiles = width * TILE_SIZE;
+        type Pixels<'a> = &'a mut [[u8; 4]];
+        let mut lands = window
+            .into_iter()
+            .flat_map(|window| window.chunks_mut(row_of_tiles));
+        let bands: Vec<(usize, Pixels, Option<Pixels>)> = self
+            .canvas
+            .data
+            .chunks_mut(row_of_tiles)
+            .enumerate()
+            .map(|(row, pixels)| (row, pixels, lands.next()))
+            .collect();
+        // One row of tiles, by runs of dirty ones.
+        let draw = |(row, pixels, mut land): (usize, Pixels, Option<Pixels>)| {
+            let tiles = &self.dirty_tiles[row * self.tiles_dim[0]..][..self.tiles_dim[0]];
+            let top = row * TILE_SIZE;
+            let rows = top..top + pixels.len() / width;
+            let mut x = 0;
+            for run in tiles.chunk_by(|a, b| (a ^ b) & Self::DIRTY_TILE_MASK == 0) {
+                let columns = x * TILE_SIZE..((x + run.len()) * TILE_SIZE).min(width);
+                x += run.len();
+                if run[0] & Self::DIRTY_TILE_MASK != 0 {
+                    let (xs, ys) = (columns.clone(), rows.clone());
+                    composite(simd_impl, &sorted, pixels, width, top, xs, ys);
+                    if let Some(land) = &mut land {
+                        let lines = land.chunks_mut(width).zip(pixels.chunks(width));
+                        for (to, from) in lines {
+                            to[columns.clone()].copy_from_slice(&from[columns.clone()]);
+                        }
+                    }
+                }
+            }
+        };
         #[cfg(feature = "rayon")]
         {
-            use rayon::{
-                iter::{IndexedParallelIterator, ParallelIterator},
-                slice::ParallelSliceMut,
-            };
-            // composite rows of tiles, in parallel when they are many
-
-            let full_height = self.canvas.height;
-
-            let width = canvas.width;
-            let px_per_row_of_tiles = width * TILE_SIZE;
-
-            let composite = |(tile_row, tile_height_row): (usize, &mut [[u8; 4]])| {
-                let height = tile_height_row.len() / width; // Might be less than TILE_SIZE
-                let canvas_tile_row = &mut BufferMutRef::new(tile_height_row, width, height);
-
-                let dirty_tile_row_start = tile_row * self.tiles_dim[0];
-                let dirty_tile_row_end = dirty_tile_row_start + self.tiles_dim[0];
-
-                self.dirty_tiles
-                    .iter()
-                    .enumerate()
-                    .skip(dirty_tile_row_start)
-                    .take(dirty_tile_row_end)
-                    .filter(|(_, mask)| **mask & Self::DIRTY_TILE_MASK != 0)
-                    .map(|(idx, _)| idx)
-                    .for_each(|tile_idx| {
-                        let tile_y = tile_idx / self.tiles_dim[0];
-
-                        if tile_y != tile_row {
-                            return;
-                        }
-                        let canvas_row_offset = tile_row * TILE_SIZE;
-
-                        let tile_x = tile_idx % self.tiles_dim[0];
-
-                        update_canvas_tile(
-                            simd_impl,
-                            &sorted_prim_cache,
-                            canvas_tile_row,
-                            tile_x,
-                            tile_y,
-                            full_height,
-                            canvas_row_offset,
-                        );
-                    });
-            };
+            use rayon::iter::{IntoParallelIterator, ParallelIterator};
             let dirty = |mask: &&u8| **mask & Self::DIRTY_TILE_MASK != 0;
             let dirty = self.dirty_tiles.iter().filter(dirty).count();
             if dirty * TILE_SIZE * TILE_SIZE <= DRAWN_ALONE {
-                let rows = canvas.data.chunks_mut(px_per_row_of_tiles);
-                rows.enumerate().for_each(composite);
+                bands.into_iter().for_each(draw);
             } else {
-                let rows = canvas.data.par_chunks_mut(px_per_row_of_tiles);
-                rows.enumerate().for_each(composite);
+                bands.into_par_iter().for_each(draw);
             }
         }
-
         #[cfg(not(feature = "rayon"))]
-        {
-            for tile_idx in self
-                .dirty_tiles
-                .iter()
-                .enumerate()
-                .filter(|(_, mask)| **mask & Self::DIRTY_TILE_MASK != 0)
-                .map(|(idx, _)| idx)
-            {
-                let tile_x = tile_idx % self.tiles_dim[0];
-                let tile_y = tile_idx / self.tiles_dim[0];
-                let full_height = canvas.height;
-                update_canvas_tile(
-                    simd_impl,
-                    &sorted_prim_cache,
-                    &mut canvas,
-                    tile_x,
-                    tile_y,
-                    full_height,
-                    0,
-                );
-            }
-        }
+        bands.into_iter().for_each(draw);
         #[cfg(feature = "raster_stats")]
         {
             self.stats.update_canvas_from_cached = start.elapsed().as_secs_f32();
@@ -2381,11 +2385,27 @@ impl EguiSoftwareRender {
         self.dirty_tiles
             .resize(self.tiles_dim[0] * self.tiles_dim[1], 0);
         self.dirty_tiles.fill(0);
+        let wide = self.tiles_dim[0];
+        let at = |tile: &[u16; 2]| tile[0] as usize + tile[1] as usize * wide;
+        if self.redraw_everything_this_frame {
+            // Another canvas, with other tiles.
+            self.dirty_tiles.fill(Self::DIRTY_TILE_MASK);
+            for prim in self.cached_primitives.values_mut() {
+                if prim.seen_this_frame {
+                    prim.occupy(self.tiles_dim);
+                } else {
+                    prim.occupied_tiles.clear();
+                }
+            }
+        } else {
+            for tile in &self.vacated_tiles {
+                self.dirty_tiles[at(tile)] |= Self::DIRTY_TILE_MASK;
+            }
+        }
         for prim in self.cached_primitives.values() {
             for tile in &prim.occupied_tiles {
-                let mask =
-                    &mut self.dirty_tiles[tile[0] as usize + tile[1] as usize * self.tiles_dim[0]];
-                if !prim.seen_this_frame || prim.rendered_this_frame {
+                let mask = &mut self.dirty_tiles[at(tile)];
+                if !prim.seen_this_frame || prim.changed_this_frame {
                     *mask |= Self::DIRTY_TILE_MASK;
                 }
                 *mask |= Self::OCCUPIED_TILE_MASK;
@@ -2481,79 +2501,6 @@ impl EguiSoftwareRender {
     }
 }
 
-fn update_canvas_tile(
-    simd_impl: AvailableImpl,
-    sorted_prim_cache: &[&CachedPrimitive],
-    canvas: &mut BufferMutRef,
-    tile_x: usize,
-    tile_y: usize,
-    full_height: usize,
-    canvas_row_offset: usize,
-) {
-    let tile_x_start = tile_x * TILE_SIZE;
-    let tile_y_start = tile_y * TILE_SIZE;
-    let tile_x_end = (tile_x_start + TILE_SIZE).min(canvas.width);
-    let tile_y_end = (tile_y_start + TILE_SIZE).min(full_height);
-
-    // clear tile
-    for y in (tile_y_start - canvas_row_offset)..(tile_y_end - canvas_row_offset) {
-        let row_start = y * canvas.width;
-        let start = row_start + tile_x_start;
-        let end = row_start + tile_x_end;
-        canvas.data[start..end].fill([0; 4]);
-    }
-
-    let tile_n = [tile_x as u16, tile_y as u16];
-    // redraw cached prims on tile
-    for prim in sorted_prim_cache {
-        if !prim.occupied_tiles.contains(&tile_n) {
-            continue;
-        }
-
-        let mut min_x = prim.min_x;
-        let mut min_y = prim.min_y;
-        let mut max_x = min_x + prim.width;
-        let mut max_y = min_y + prim.height;
-
-        min_x = min_x.max(tile_x_start).min(canvas.width);
-        min_y = min_y
-            .max(tile_y_start)
-            .min(canvas.height + canvas_row_offset);
-        max_x = max_x.min(tile_x_end).min(canvas.width);
-        max_y = max_y.min(tile_y_end).min(canvas.height + canvas_row_offset);
-
-        let prim_buf = prim.get_buffer_ref();
-
-        if max_x <= min_x || max_y <= min_y {
-            continue;
-        }
-        let prim_x_min = (min_x - prim.min_x).min(prim_buf.width);
-        let prim_x_max = (max_x - prim.min_x).min(prim_buf.width);
-
-        let get_ranges = |y: usize| -> (Range<usize>, Range<usize>) {
-            let canvas_row_start = (y - canvas_row_offset).min(canvas.height) * canvas.width;
-            let canvas_start = canvas_row_start + min_x;
-            let canvas_end = canvas_row_start + max_x;
-
-            let prim_y = (y - prim.min_y).min(prim_buf.height);
-            let prim_row_start = prim_y * prim_buf.width;
-            let prim_start = prim_row_start + prim_x_min;
-            let prim_end = prim_row_start + prim_x_max;
-
-            (canvas_start..canvas_end, prim_start..prim_end)
-        };
-
-        dispatch_simd_impl!(simd_impl, |simd_impl| {
-            for y in min_y..max_y {
-                let (canvas_slice, prim_slice) = get_ranges(y);
-                let src_row = &prim_buf.data[prim_slice];
-                let dst_row = &mut canvas.data[canvas_slice];
-                simd_impl.egui_blend_u8_slice(src_row, dst_row);
-            }
-        });
-    }
-}
-
 #[derive(Default)]
 struct Canvas {
     data: Vec<[u8; 4]>,
@@ -2564,10 +2511,6 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn clear(&mut self) {
-        self.data.iter_mut().for_each(|p| *p = [0; 4]);
-    }
-
     /// returns true if wasn't already the given size
     fn resize(&mut self, width: usize, height: usize) -> bool {
         if width != self.width || height != self.height {
@@ -2594,80 +2537,6 @@ impl Canvas {
     pub fn get_span(&self, start: usize, end: usize, y: usize) -> &[[u8; 4]] {
         let range = self.get_range(start, end, y);
         &self.data[range]
-    }
-}
-
-/// A region of cached rendered image data that corresponds to a ClippedPrimitive.
-pub struct CachedPrimitive {
-    buffer: Vec<[u8; 4]>,
-    min_x: usize,
-    min_y: usize,
-    width: usize,
-    height: usize,
-    z_order: usize,
-    seen_this_frame: bool,
-    rendered_this_frame: bool,
-    occupied_tiles: Vec<[u16; 2]>,
-}
-
-impl CachedPrimitive {
-    fn get_buffer_ref(&self) -> BufferRef<'_> {
-        BufferRef {
-            data: &self.buffer,
-            width: self.width,
-            height: self.height,
-            width_extent: self.width - 1,
-            height_extent: self.height - 1,
-        }
-    }
-
-    fn new(min_x: usize, min_y: usize, width: usize, height: usize, z_order: usize) -> Self {
-        CachedPrimitive {
-            buffer: vec![[0; 4]; width * height],
-            min_x,
-            min_y,
-            width,
-            height,
-            z_order,
-            seen_this_frame: true,
-            rendered_this_frame: true,
-            occupied_tiles: Vec::with_capacity(64),
-        }
-    }
-
-    fn update_occupied_tiles(&mut self, tiles_wide: usize, tiles_tall: usize) {
-        // list which tiles contain a pixel with that isn't fully transparent (also containing not color info)
-        self.occupied_tiles.clear();
-        let max_x = self.min_x + self.width;
-        let max_y = self.min_y + self.height;
-        let first_tile_x = (self.min_x / TILE_SIZE).min(tiles_wide);
-        let first_tile_y = (self.min_y / TILE_SIZE).min(tiles_tall);
-        let last_tile_x = max_x.div_ceil(TILE_SIZE).min(tiles_wide);
-        let last_tile_y = max_y.div_ceil(TILE_SIZE).min(tiles_tall);
-
-        for tile_y in first_tile_y..last_tile_y {
-            let mut px_start_y = (tile_y * TILE_SIZE).max(self.min_y);
-            let mut px_end_y = (px_start_y + TILE_SIZE).min(max_y);
-            px_start_y -= self.min_y;
-            px_end_y -= self.min_y;
-            for tile_x in first_tile_x..last_tile_x {
-                let mut px_start_x = (tile_x * TILE_SIZE).max(self.min_x);
-                let mut px_end_x = (px_start_x + TILE_SIZE).min(max_x);
-                px_start_x -= self.min_x;
-                px_end_x -= self.min_x;
-
-                'px_outer: for y in px_start_y..px_end_y {
-                    for x in px_start_x..px_end_x {
-                        // Purposefully panicing when out of bounds. If it's out of bounds then the math is wrong and
-                        // the tile is not being calculated correctly.
-                        if u32::from_le_bytes(self.buffer[x + y * self.width]) > 0 {
-                            self.occupied_tiles.push([tile_x as u16, tile_y as u16]);
-                            break 'px_outer;
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -3648,5 +3517,200 @@ mod layer_tests {
         let area = render.overlay_changes(W, H, &fewer, &none, 1.0);
         assert_eq!(area, [0, 0, W, H]);
         assert_eq!(render.overlay_changes(W, H, &fewer, &none, 1.0), [0; 4]);
+    }
+    const PICTURE: egui::TextureId = egui::TextureId::Managed(7);
+
+    /// The font atlas and a picture of `light`.
+    fn pictures(light: u8) -> egui::TexturesDelta {
+        let mut delta = white();
+        let texels = (0..24 * 24).map(|i| {
+            let (x, y) = ((i % 24) as u8, (i / 24) as u8);
+            Color32::from_rgba_premultiplied(light + 3 * x, light + 4 * y, 40, 150 + 4 * x)
+        });
+        delta.set.insert(
+            PICTURE,
+            [egui::epaint::ImageDelta::full(
+                egui::ColorImage::new([24, 24], texels.collect()),
+                egui::TextureOptions::LINEAR,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        delta
+    }
+
+    /// A page of cards scrolled by `scroll` under a bar: a disc that fades
+    /// at its edge on a panel, then a picture, of its own mesh.
+    fn page(scroll: f32) -> Vec<egui::ClippedPrimitive> {
+        let clip = boxed(0.0, 20.0, W as f32 - 8.0, H as f32);
+        let job = |clip_rect, mesh| egui::ClippedPrimitive {
+            clip_rect,
+            primitive: egui::epaint::Primitive::Mesh(mesh),
+        };
+        let mut jobs = vec![fill(whole(), Color32::from_rgb(40, 50, 70))];
+        for n in 0..24 {
+            let x = 4.5 + 60.0 * (n % 3) as f32;
+            let y = 24.5 + 50.0 * (n / 3) as f32 - scroll;
+            let mut mesh = Mesh::default();
+            let shade = Color32::from_rgba_premultiplied(20, 20 + 4 * n, 30, 90);
+            mesh.add_colored_rect(boxed(x, y, x + 52.0, y + 44.0), shade);
+            let hub = mesh.vertices.len() as u32;
+            let ink = Color32::from_rgb(250, 9 * n, 90);
+            mesh.colored_vertex(egui::pos2(x + 15.3, y + 14.8), ink);
+            for i in 0..12u32 {
+                let (sin, cos) = (i as f32 * core::f32::consts::TAU / 12.0).sin_cos();
+                let edge = egui::pos2(x + 15.3 + 11.7 * cos, y + 14.8 + 11.7 * sin);
+                mesh.colored_vertex(edge, Color32::TRANSPARENT);
+                mesh.add_triangle(hub, hub + 1 + i, hub + 1 + (i + 1) % 12);
+            }
+            jobs.push(job(clip, mesh));
+            let mut picture = Mesh::with_texture(PICTURE);
+            let uv = boxed(0.0, 0.0, 1.0, 1.0);
+            let at = boxed(x + 25.5, y + 8.5, x + 49.5, y + 32.5);
+            picture.add_rect_with_uv(at, uv, Color32::from_gray(255 - 5 * n));
+            jobs.push(job(clip, picture));
+        }
+        jobs.push(fill(
+            boxed(0.0, 0.0, W as f32, 21.0),
+            Color32::from_rgba_premultiplied(9, 9, 9, 128),
+        ));
+        jobs
+    }
+
+    /// A renderer that holds [`pictures`].
+    fn illustrated(light: u8) -> EguiSoftwareRender {
+        let mut render = marked();
+        let mut delta = pictures(light);
+        render.set_textures(&delta);
+        delta.clear();
+        render
+    }
+
+    /// The frame `jobs` make in a renderer that never drew.
+    fn illustrated_alone(light: u8, jobs: &[egui::ClippedPrimitive]) -> Vec<[u8; 4]> {
+        let mut window = vec![[0u8; 4]; W * H];
+        step(&mut illustrated(light), &mut window, jobs);
+        window
+    }
+
+    /// Every frame of a scroll is the one drawn from nothing, and what only
+    /// moved is not rasterized again.
+    #[test]
+    fn a_scrolled_page_moves_its_pixels() {
+        let mut render = illustrated(20);
+        let mut window = vec![[0u8; 4]; W * H];
+        step(&mut render, &mut window, &page(0.0));
+        let start = render.prims_drawn;
+        let mut scrolls: Vec<f32> = (1..=120).map(|n| n as f32 * 2.0).collect();
+        scrolls.extend((0..60).rev().map(|n| n as f32 * 4.0 + 1.0));
+        let mut worst = 0;
+        for &scroll in &scrolls {
+            let jobs = page(scroll);
+            step(&mut render, &mut window, &jobs);
+            worst = worst.max(channel_gap(&window, &illustrated_alone(20, &jobs)));
+        }
+        assert!(worst <= 1, "{worst} levels off");
+        // Down and up: a card is drawn as it comes in, once more when it
+        // turns out to move, and never while it goes.
+        let drawn = render.prims_drawn - start;
+        assert!(drawn <= 150, "{drawn} for {} frames", scrolls.len());
+    }
+
+    /// A frame drawn into the window as it goes is the one drawn, then
+    /// copied: a scroll, a still frame, a layer and a filter that come and go.
+    #[test]
+    fn a_frame_lands_in_the_window_as_it_is_drawn() {
+        let layered = |scroll: f32| {
+            let mut jobs = page(scroll);
+            jobs.insert(9, mark(begin(0.5)));
+            jobs.insert(14, mark(BackdropOp::End));
+            jobs
+        };
+        let filtered = |scroll: f32, amount: f32| {
+            let mut jobs = page(scroll);
+            jobs.push(mark(BackdropOp::Filter {
+                sigma: 6.0,
+                saturate: 0.8,
+                scale: 1.0,
+                amount,
+            }));
+            jobs
+        };
+        let frames = [
+            page(0.0),
+            page(3.0),
+            page(3.0),
+            page(7.0),
+            layered(7.0),
+            layered(12.0),
+            page(12.0),
+            page(15.0),
+            filtered(15.0, 0.5),
+            filtered(18.0, 1.0),
+            page(18.0),
+            page(1.0),
+        ];
+        let none = egui::TexturesDelta::default();
+        let (mut twice, mut once) = (illustrated(20), illustrated(20));
+        let mut copied = vec![[0u8; 4]; W * H];
+        let mut landed = copied.clone();
+        for (n, jobs) in frames.iter().enumerate() {
+            let regions = step(&mut twice, &mut copied, jobs);
+            let mut buffer = BufferMutRef::new(&mut landed, W, H);
+            let same = once.render_to_buffer(&mut buffer, n == 0, jobs, &none, 1.0);
+            assert!(landed == copied, "frame {n}");
+            // The first one is copied whole, whatever it drew.
+            assert!(n == 0 || same == regions, "frame {n}: {same:?}");
+        }
+    }
+
+    /// Between two pixels, a picture blends its texels otherwise: it is
+    /// drawn again.
+    #[test]
+    fn a_half_pixel_step_is_drawn() {
+        let mut render = illustrated(20);
+        let mut window = vec![[0u8; 4]; W * H];
+        for n in 0..12 {
+            let jobs = page(n as f32 * 1.5);
+            step(&mut render, &mut window, &jobs);
+            let gap = channel_gap(&window, &illustrated_alone(20, &jobs));
+            assert!(gap <= 1, "{gap} levels off at step {n}");
+        }
+    }
+
+    /// A picture that moves as its texture changes shows the new one.
+    #[test]
+    fn a_repainted_picture_does_not_move_its_old_pixels() {
+        let mut render = illustrated(20);
+        let mut window = vec![[0u8; 4]; W * H];
+        step(&mut render, &mut window, &page(0.0));
+        let mut delta = pictures(90);
+        render.render_to_canvas(W, H, &page(4.0), &delta, 1.0);
+        render.copy_canvas_to_buffer(&mut BufferMutRef::new(&mut window, W, H), false);
+        delta.clear();
+        assert!(channel_gap(&window, &illustrated_alone(90, &page(4.0))) <= 1);
+    }
+
+    /// A window that grows keeps what it drew and shows all of it.
+    #[test]
+    fn a_resized_canvas_is_whole() {
+        let mut render = illustrated(20);
+        let none = egui::TexturesDelta::default();
+        let jobs = page(6.0);
+        let mut at = |w: usize, h: usize| {
+            render.render_to_canvas(w, h, &jobs, &none, 1.0);
+            let mut window = vec![[0u8; 4]; w * h];
+            render.copy_canvas_to_buffer(&mut BufferMutRef::new(&mut window, w, h), true);
+            let mut fresh = illustrated(20);
+            fresh.render_to_canvas(w, h, &jobs, &none, 1.0);
+            let mut alone = vec![[0u8; 4]; w * h];
+            fresh.copy_canvas_to_buffer(&mut BufferMutRef::new(&mut alone, w, h), true);
+            assert!(window == alone, "{w}x{h}");
+        };
+        for (w, h) in [(W, H), (W - 70, H - 40), (W + 90, H + 30), (W, H)] {
+            at(w, h);
+        }
+        // The page, the bar and the nine cards that show.
+        assert_eq!(render.prims_drawn, 2 + 9 * 2);
     }
 }

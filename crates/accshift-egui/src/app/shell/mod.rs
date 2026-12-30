@@ -520,13 +520,15 @@ impl Cover {
             d.insert_temp(checked, checking);
             was
         });
-        let ease = if checking || was_checking {
-            &AT_ONCE
-        } else {
-            &OBSCURE
-        };
         let obscured = secure.obscured || secure.streamer.active || checking;
-        let amount = anim::transition_bool(ctx, id, obscured, ease);
+        let ease = if checking || was_checking {
+            AT_ONCE
+        } else if obscured {
+            OBSCURE
+        } else {
+            OBSCURE.every_frame()
+        };
+        let amount = anim::transition_bool(ctx, id, obscured, &ease);
         // The filter fades back with the frost it came with.
         let frost = ctx.data_mut(|d| {
             let frost = d.get_temp_mut_or_default::<bool>(frosted);

@@ -7,7 +7,7 @@ use egui::{ViewportEvent, ViewportId};
 use egui_winit::winit::event_loop::ActiveEventLoop;
 
 use crate::bench;
-use crate::ui::anim::{calm_interval, take_fluid};
+use crate::ui::anim::{calm_interval, in_use};
 
 #[cfg(target_os = "linux")]
 use super::platform::resize_edge;
@@ -19,7 +19,7 @@ use super::{Live, Runner, UserEvent, HIDDEN_FRAME_INTERVAL, UNCLOAK_RETRY};
 impl Runner {
     /// The shortest gap between two frames of a window that shows.
     fn frame_gap(&self) -> Duration {
-        if self.fluid {
+        if self.in_use {
             self.frame_interval
         } else {
             calm_interval(self.frame_interval)
@@ -94,7 +94,7 @@ impl Runner {
             }
         });
         let ui_done = Instant::now();
-        self.fluid = take_fluid(&ctx);
+        self.in_use = in_use(&ctx);
         let mut overlay_continuous = false;
         let overlay_draw = live.shell.take_overlay().map(|(overlay_ctx, overlay_out)| {
             let overlay_hits = overlay_ctx.viewport(|vp| !vp.hits.contains_pointer.is_empty());
