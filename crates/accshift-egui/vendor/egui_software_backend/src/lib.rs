@@ -3539,6 +3539,58 @@ mod layer_tests {
         assert!(results.iter().all(right), "{results:?}");
     }
 
+    /// A shadow is cut in slices of one picture: under a scale or between two
+    /// pixels they all sample where their triangles would, or the edge breaks
+    /// from one slice to the next.
+    #[test]
+    fn a_sliced_picture_draws_as_its_triangles() {
+        let id = egui::TextureId::Managed(7);
+        let mut delta = white();
+        let texels = (0..16 * 12).map(|i| {
+            let light = if (i % 16 + i / 16) % 2 == 0 { 0 } else { 100 };
+            Color32::from_rgba_premultiplied(light, light, 40, 200)
+        });
+        delta.set.insert(
+            id,
+            [egui::epaint::ImageDelta::full(
+                egui::ColorImage::new([16, 12], texels.collect()),
+                egui::TextureOptions::LINEAR,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let mut results = Vec::new();
+        for (name, y, height) in [("scaled", 20.3, 12.6), ("off by a bit", 20.3, 12.0)] {
+            let mut mesh = egui::Mesh::with_texture(id);
+            for (x0, x1, u0, u1) in [
+                (10.25, 18.25, 0.0, 0.5),
+                (18.25, 50.25, 0.5, 0.5),
+                (50.25, 58.25, 0.5, 1.0),
+            ] {
+                mesh.add_rect_with_uv(
+                    boxed(x0, y, x1, y + height),
+                    egui::Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            let jobs = [egui::ClippedPrimitive {
+                clip_rect: whole(),
+                primitive: egui::epaint::Primitive::Mesh(mesh),
+            }];
+            let draw = |rects: bool| {
+                let mut render = marked().with_convert_tris_to_rects(rects);
+                render.set_textures(&delta);
+                let mut out = vec![[30u8, 60, 90, 255]; W * H];
+                let none = egui::TexturesDelta::default();
+                render.render_overlay(&mut out, None, W, H, &jobs, &none, 1.0, [0, 0, W, H]);
+                out
+            };
+            results.push((name, channel_gap(&draw(true), &draw(false))));
+        }
+        delta.clear();
+        assert!(results.iter().all(|(_, gap)| *gap <= 3), "{results:?}");
+    }
+
     /// Letters move over a still stage: only the box around them is drawn
     /// again, and the window holds what a whole draw gives.
     #[test]
