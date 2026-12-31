@@ -549,10 +549,50 @@ fn shell_process_id() -> Option<u32> {
     (process_id != 0).then_some(process_id)
 }
 
+/// The executable a process runs.
+fn process_exe(process_id: u32) -> Option<PathBuf> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let process_id = sysinfo::Pid::from_u32(process_id);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[process_id]),
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    system.process(process_id)?.exe().map(Path::to_owned)
+}
+
+/// Whether `exe` is `file` of Windows' own folder.
+fn is_windows_file(exe: &Path, file: &str) -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|windows| {
+        let file = Path::new(&windows).join(file);
+        exe.as_os_str().eq_ignore_ascii_case(&file)
+    })
+}
+
+/// The processes a launcher may be started under, best first. `shell` is the
+/// one that owns the desktop, and the only one when it is Explorer.
+///
+/// The Task Manager counts a program without a window of its own as part of its
+/// parent, unless that is Windows' own `explorer.exe` or `sihost.exe`. Another
+/// shell would be shown with the memory of the launcher, so `sihost.exe` goes
+/// before it: every desktop session has one, with the plain rights of the user
+/// and in no job.
+fn launcher_parents(shell: u32) -> Vec<u32> {
+    if process_exe(shell).is_some_and(|exe| is_windows_file(&exe, "explorer.exe")) {
+        return vec![shell];
+    }
+    super::common::own_process(|exe| is_windows_file(exe, r"System32\sihost.exe"))
+        .into_iter()
+        .chain([shell])
+        .collect()
+}
+
 /// Starts a launcher as if the user had opened it from the desktop: child of
-/// the shell, with the shell's rights and variables, outside our process tree
-/// and our job. When Windows refuses any part of that, it starts as our own
-/// child: a switch never fails over who the parent is.
+/// the shell or of what stands in for it, with the rights and the variables of
+/// the user, outside our process tree and our job. When Windows refuses any
+/// part of that, it starts as our own child: a switch never fails over who the
+/// parent is.
 pub(super) fn start_launcher(command: &mut Command) -> std::io::Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
     // Windows lets what the window in front starts come in front of it. The
@@ -578,7 +618,16 @@ pub(super) fn open_launcher(command: &mut Command) -> Result<(), AppError> {
 }
 
 fn start_launcher_under(shell: Option<u32>, command: &mut Command) -> std::io::Result<()> {
-    if shell.is_some_and(|shell| start_as_child_of(shell, command).is_ok()) {
+    start_as_child_of_first(&shell.map(launcher_parents).unwrap_or_default(), command)
+}
+
+/// Starts `command` under the first of `parents` that Windows accepts, or as
+/// our own child.
+fn start_as_child_of_first(parents: &[u32], command: &mut Command) -> std::io::Result<()> {
+    if parents
+        .iter()
+        .any(|&parent| start_as_child_of(parent, command).is_ok())
+    {
         return Ok(());
     }
     super::detach_stdio(command).spawn().map(drop)
@@ -1287,7 +1336,42 @@ mod launcher_tests {
         crate::os::start_launcher(&mut launcher.command()).unwrap();
         let report = launcher.report();
 
-        assert_eq!(report.parent, shell, "{report:?}");
+        // Another shell than Explorer is not the parent: see the next test.
+        let explorer = process_exe(shell).is_some_and(|exe| is_windows_file(&exe, "explorer.exe"));
+        let parent = if explorer {
+            shell
+        } else {
+            launcher_parents(shell)[0]
+        };
+        assert_eq!(report.parent, parent, "{report:?}");
+        assert_eq!(report.directory, launcher.0);
+        assert_eq!(report.args[4..8], AWKWARD_ARGS);
+        assert!(!report.cargo_variable, "accshift's variables leaked");
+        assert!(report.user_profile, "the user's variables are missing");
+    }
+
+    // Regression: with another shell than Explorer, the Task Manager counted
+    // the launcher as a part of that shell. This process stands for one.
+    #[test]
+    fn under_another_shell_a_launcher_belongs_to_windows_own_host() {
+        if shell_process_id().is_none() || !crate::os::is_process_running("sihost.exe") {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED under_another_shell_a_launcher_belongs_to_windows_own_host: \
+                 this session has no sihost.exe, so nothing was checked"
+            );
+            return;
+        }
+        let launcher = Launcher::new("another shell");
+        start_launcher_under(Some(std::process::id()), &mut launcher.command()).unwrap();
+        let report = launcher.report();
+
+        let parent = process_exe(report.parent).unwrap();
+        assert!(
+            is_windows_file(&parent, r"System32\sihost.exe"),
+            "{parent:?} {report:?}"
+        );
         assert_eq!(report.directory, launcher.0);
         assert_eq!(report.args[4..8], AWKWARD_ARGS);
         assert!(!report.cargo_variable, "accshift's variables leaked");
@@ -1297,9 +1381,9 @@ mod launcher_tests {
     #[test]
     fn a_launcher_still_starts_when_the_desktop_cannot_be_its_parent() {
         // No desktop, then a process Windows never lets us open.
-        for (tag, shell) in [("no desktop", None), ("refused", Some(0))] {
+        for (tag, parents) in [("no desktop", &[][..]), ("refused", &[0])] {
             let launcher = Launcher::new(tag);
-            start_launcher_under(shell, &mut launcher.command()).unwrap();
+            start_as_child_of_first(parents, &mut launcher.command()).unwrap();
             let report = launcher.report();
 
             assert_eq!(report.parent, std::process::id(), "{report:?}");
