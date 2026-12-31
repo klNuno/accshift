@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "accshift-app"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "accshift-app",
  "accshift-core",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "accshift-cli"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "accshift-app",
  "accshift-core",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "accshift-core"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "base64 0.23.1",
  "dirs",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "accshift-egui"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "accshift-app",
  "accshift-cli",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "accshift-launcher"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "accshift-cli",
  "accshift-core",
@@ -243,14 +243,14 @@ dependencies = [
 
 [[package]]
 name = "accshift-paint"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "accshift-theme"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
