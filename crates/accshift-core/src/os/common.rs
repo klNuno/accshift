@@ -520,6 +520,15 @@ fn own_processes(system: &System, picks: impl Fn(&Path) -> bool) -> Vec<&sysinfo
         .collect()
 }
 
+/// One of the current user's processes, in their own session, whose executable
+/// `picks` accepts.
+#[cfg(windows)]
+pub(super) fn own_process(picks: impl Fn(&Path) -> bool) -> Option<u32> {
+    own_processes(&system_with_owners(), picks)
+        .first()
+        .map(|process| process.pid().as_u32())
+}
+
 /// Every process with its executable and its user, which the shared system
 /// does not read.
 fn system_with_owners() -> System {
