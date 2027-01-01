@@ -33,7 +33,7 @@ pub(in crate::platforms::steam) fn refuse_running_game(
     steam_path: &Path,
     close_game: &CloseGame,
 ) -> Result<(), AppError> {
-    refuse(running_game(steam_path).as_ref(), close_game)
+    refuse(running_game(steam_path)?.as_ref(), close_game)
 }
 
 /// The first step of a Steam stop: refuses like [`refuse_running_game`], or
@@ -43,7 +43,7 @@ pub(super) fn settle_running_game(
     steam_path: &Path,
     close_game: &CloseGame,
 ) -> Result<(), AppError> {
-    settle(running_game(steam_path), close_game)
+    settle(running_game(steam_path)?, close_game)
 }
 
 // `registry.vdf` has the same key on Linux and macOS, but nothing shows that
@@ -85,19 +85,18 @@ fn settle(game: Option<LiveGame>, close_game: &CloseGame) -> Result<(), AppError
 }
 
 #[cfg(windows)]
-fn running_game(steam_path: &Path) -> Option<LiveGame> {
+fn running_game(steam_path: &Path) -> Result<Option<LiveGame>, AppError> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
     let app_id: u32 = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Valve\Steam")
-        .ok()?
-        .get_value("RunningAppID")
-        .ok()?;
+        .and_then(|steam| steam.get_value("RunningAppID"))
+        .unwrap_or(0);
     if app_id == 0 || !super::is_steam_running() {
-        return None;
+        return Ok(None);
     }
-    let mut system = System::new();
+    let mut system = System::new().map_err(|e| AppError::ProcessList(e.to_string()))?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -108,7 +107,7 @@ fn running_game(steam_path: &Path) -> Option<LiveGame> {
         .values()
         .filter_map(|process| process.exe())
         .collect();
-    live_game(steam_path, app_id, &live)
+    Ok(live_game(steam_path, app_id, &live))
 }
 
 /// A game that runs, and the spellings of its install folder.

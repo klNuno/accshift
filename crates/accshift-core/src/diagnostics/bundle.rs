@@ -186,9 +186,9 @@ fn environment(options: &Options) -> Value {
             .clone()
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
         "coreVersion": env!("CARGO_PKG_VERSION"),
-        "os": sysinfo::System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
-        "osVersion": sysinfo::System::os_version().unwrap_or_else(|| "unknown".to_string()),
-        "kernelVersion": sysinfo::System::kernel_version().unwrap_or_else(|| "unknown".to_string()),
+        "os": sysinfo::System::name().unwrap_or_else(|_| std::env::consts::OS.to_string()),
+        "osVersion": sysinfo::System::os_version().unwrap_or_else(|_| "unknown".to_string()),
+        "kernelVersion": sysinfo::System::kernel_version().unwrap_or_else(|_| "unknown".to_string()),
         "arch": std::env::consts::ARCH,
         "runId": event::run_id(),
         "generatedAtMs": now_unix_ms(),

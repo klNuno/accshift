@@ -553,7 +553,7 @@ fn shell_process_id() -> Option<u32> {
 fn process_exe(process_id: u32) -> Option<PathBuf> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let process_id = sysinfo::Pid::from_u32(process_id);
-    let mut system = System::new();
+    let mut system = System::new().ok()?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[process_id]),
         true,
@@ -1237,7 +1237,7 @@ mod launcher_tests {
             return;
         };
         let own = sysinfo::Pid::from_u32(std::process::id());
-        let mut system = sysinfo::System::new();
+        let mut system = sysinfo::System::new().unwrap();
         system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[own]), true);
         let parent = system.process(own).and_then(|own| own.parent()).unwrap();
         let report = serde_json::json!({

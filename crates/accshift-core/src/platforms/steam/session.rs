@@ -27,7 +27,7 @@ pub(super) fn active_account_id(steam_path: &Path) -> Option<u32> {
     if pid == 0 || user == 0 {
         return None;
     }
-    let mut system = System::new();
+    let mut system = System::new().ok()?;
     let client = Pid::from_u32(pid);
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[client]),
