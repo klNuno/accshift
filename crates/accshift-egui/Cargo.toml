@@ -43,9 +43,9 @@ egui_software_backend = { path = "vendor/egui_software_backend", optional = true
 egui = { version = "0.37", default-features = false }
 # Rasterizer for pre-parsed static icons and the dashed drop border; PNG I/O
 # is left out (`png-format` would link a second copy of `png`).
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 # Mock SVG avatars only (behind `harness` and in tests); never linked in shipped builds.
-resvg = { version = "0.45", optional = true, default-features = false }
+resvg = { version = "0.51", optional = true, default-features = false }
 raw-window-handle = "0.6"
 # Face metrics (ascent, descent, line gap, weights) for the CSS line box: the
 # same skrifa (and read-fonts) version epaint and harfrust link.
@@ -156,11 +156,11 @@ windows = { version = "0.62", default-features = false, features = [
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 serde_json = "1"
 tauri-winres = "0.3"
-usvg = { version = "0.45", default-features = false }
+usvg = { version = "0.51", default-features = false }
 
 [dev-dependencies]
 accshift-app = { path = "../accshift-app", features = ["mock"] }
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.51", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The reference JPEG codec for persona_wizard, avatars and wallpaper tests.

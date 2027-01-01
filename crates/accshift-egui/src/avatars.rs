@@ -6,12 +6,12 @@
 use egui::{ColorImage, Vec2};
 use resvg::{
     tiny_skia::Pixmap,
-    usvg::{Transform, Tree},
+    usvg::{Options, Resolvers, Transform, Tree},
 };
 
 pub fn raster(svg: &[u8], px: u32) -> Result<ColorImage, String> {
-    let rtree =
-        Tree::from_data(svg, &resvg::usvg::Options::default()).map_err(|err| err.to_string())?;
+    let rtree = Tree::from_data(svg, &Options::default(), &Resolvers::default())
+        .map_err(|err| err.to_string())?;
     let source_size = Vec2::new(rtree.size().width(), rtree.size().height());
     let mut size = source_size * (px as f32 / source_size.x);
     if size.y > px as f32 {

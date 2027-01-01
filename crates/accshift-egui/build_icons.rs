@@ -302,6 +302,7 @@ fn fmt_blend_mode(mode: usvg::BlendMode) -> &'static str {
         usvg::BlendMode::Saturation => "tiny_skia::BlendMode::Saturation",
         usvg::BlendMode::Color => "tiny_skia::BlendMode::Color",
         usvg::BlendMode::Luminosity => "tiny_skia::BlendMode::Luminosity",
+        usvg::BlendMode::PlusLighter => "tiny_skia::BlendMode::Plus",
     }
 }
 
@@ -405,7 +406,9 @@ impl Emitter {
                     }
                     if g.should_isolate() {
                         let ops_name = self.emit_ops_slice(&child_ops);
-                        let bb = g.layer_bounding_box();
+                        let Some(bb) = g.layer_bounding_box() else {
+                            continue;
+                        };
                         ops.push(format!(
                             "Op::Layer {{ transform: {}, bbox: [{}, {}, {}, {}], opacity: {}, blend_mode: {}, ops: {ops_name} }}",
                             fmt_transform(g.transform()),
@@ -551,8 +554,12 @@ impl Emitter {
     }
 
     fn emit_icon(&mut self, icon_name: &str, svg_bytes: &[u8]) -> String {
-        let tree = usvg::Tree::from_data(svg_bytes, &usvg::Options::default())
-            .unwrap_or_else(|e| panic!("failed to parse icon `{icon_name}`: {e}"));
+        let tree = usvg::Tree::from_data(
+            svg_bytes,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .unwrap_or_else(|e| panic!("failed to parse icon `{icon_name}`: {e}"));
         let root = tree.root();
         assert!(
             root.transform().is_identity(),
