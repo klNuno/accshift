@@ -79,7 +79,7 @@ fn settle(game: Option<LiveGame>, close_game: &CloseGame) -> Result<(), AppError
     refuse(game.as_ref(), close_game)?;
     if let Some(game) = game {
         // One that survives does not block: Steam is stopped over it.
-        os::end_own_processes(|exe| game.owns(exe), GAME_CLOSE_WAIT_MS, GAME_EXIT_WAIT_MS);
+        os::end_own_processes(|exe| game.owns(exe), GAME_CLOSE_WAIT_MS, GAME_EXIT_WAIT_MS)?;
     }
     Ok(())
 }
@@ -419,7 +419,7 @@ mod tests {
 
         let live = live_game(&root, 730, &[&folder.join("game.exe")]).unwrap();
         // Its save outlasts the wait for a killed one.
-        os::end_own_processes(|exe| live.owns(exe), GAME_CLOSE_WAIT_MS, 100);
+        os::end_own_processes(|exe| live.owns(exe), GAME_CLOSE_WAIT_MS, 100).unwrap();
         assert_eq!(game.0.wait().unwrap().code(), Some(SAVED));
     }
 }

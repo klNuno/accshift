@@ -563,10 +563,13 @@ fn system_with_owners() -> Result<System, sysinfo::Error> {
 /// windows are asked to close first, as their cross does, so a game can save.
 /// What is still up after `close_ms` is killed, and gets `exit_ms` to go. One
 /// that stays is left alone.
-pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
-    let Ok(system) = system_with_owners() else {
-        return;
-    };
+pub fn end_own_processes(
+    picks: impl Fn(&Path) -> bool,
+    close_ms: u32,
+    exit_ms: u32,
+) -> Result<(), AppError> {
+    let scan = || system_with_owners().map_err(|e| AppError::ProcessList(e.to_string()));
+    let system = scan()?;
     let asked: Vec<Pid> = own_processes(&system, &picks)
         .into_iter()
         .map(sysinfo::Process::pid)
@@ -578,9 +581,7 @@ pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: 
     if !asked.is_empty() {
         wait_for_pids(&asked, close_ms);
     }
-    let Ok(system) = system_with_owners() else {
-        return;
-    };
+    let system = scan()?;
     let killed: Vec<Pid> = own_processes(&system, &picks)
         .into_iter()
         .map(|process| {
@@ -590,6 +591,7 @@ pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: 
         .collect();
     drop(system);
     wait_for_pids(&killed, exit_ms);
+    Ok(())
 }
 
 /// False when `pid` has no window to ask.
