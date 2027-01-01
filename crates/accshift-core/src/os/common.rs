@@ -6,21 +6,25 @@
 
 use crate::error::AppError;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use sysinfo::{
-    Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System, UpdateKind,
-};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, UpdateKind};
 
 const POLL_INTERVAL_MS: u64 = 100;
 
-fn system_mutex() -> &'static Mutex<System> {
-    static SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
-    SYSTEM.get_or_init(|| {
-        Mutex::new(System::new_with_specifics(
-            RefreshKind::default().with_processes(ProcessRefreshKind::default()),
-        ))
-    })
+/// The shared process table, or a new one when `renew` is set.
+///
+/// sysinfo gives an error on an OS it does not support. Nobody knows then what
+/// runs, so a check answers that the process is still there: nothing touches
+/// the files of a launcher that may be open.
+fn with_system<R>(renew: bool, f: impl FnOnce(&mut System) -> R) -> Result<R, sysinfo::Error> {
+    static SYSTEM: Mutex<Option<System>> = Mutex::new(None);
+    let mut shared = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
+    let system = match shared.take() {
+        Some(system) if !renew => system,
+        _ => System::new()?,
+    };
+    Ok(f(shared.insert(system)))
 }
 
 /// Shared `System` instance, refreshed in place on Windows to reuse its
@@ -31,24 +35,25 @@ fn system_mutex() -> &'static Mutex<System> {
 /// hot polling path only cares about a handful of tracked pids, so it uses
 /// `with_refreshed_pids` instead. This `::All` variant is for the cold paths
 /// that have to discover processes by name.
-fn with_refreshed_system<R>(f: impl FnOnce(&System) -> R) -> R {
-    let mut system = system_mutex().lock().unwrap_or_else(|e| e.into_inner());
+fn with_refreshed_system<R>(f: impl FnOnce(&System) -> R) -> Result<R, sysinfo::Error> {
     // Callers only read process names, pids and statuses, all of which come
     // with the bare process enumeration. The default refresh kind would also
     // collect cpu / memory / disk usage / exe for every process on the box,
     // pure waste on a path polled every 100ms during switches and every few
     // seconds by the streamer-mode watcher.
     let mut kind = ProcessRefreshKind::nothing();
+    // sysinfo names a process once per pid and start time, and an `exec` keeps
+    // both: a launcher seen first as the script that starts it would keep the
+    // name of the shell. A new table reads every name again.
+    let renew = cfg!(unix);
     if cfg!(unix) {
-        // sysinfo names a process once per pid and start time, and an `exec`
-        // keeps both: a launcher seen first as the script that starts it would
-        // keep the name of the shell. A new table reads every name again.
-        *system = System::new();
         // The uid `is_own` compares.
         kind = kind.with_user(UpdateKind::Always);
     }
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    f(&system)
+    with_system(renew, |system| {
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        f(system)
+    })
 }
 
 /// Refresh only the given pids instead of the whole table. Used by the polling
@@ -57,18 +62,19 @@ fn with_refreshed_system<R>(f: impl FnOnce(&System) -> R) -> R {
 ///
 /// An empty slice means there is nothing left to watch, so we skip the refresh
 /// entirely (a `::Some(&[])` refresh updates nothing but still takes the lock).
-fn with_refreshed_pids<R>(pids: &[Pid], f: impl FnOnce(&System) -> R) -> R {
-    let mut system = system_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    if !pids.is_empty() {
-        // Only the status is read here (see `is_live`); skip the cpu / memory
-        // / disk collection the default refresh kind would do.
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(pids),
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-    }
-    f(&system)
+fn with_refreshed_pids<R>(pids: &[Pid], f: impl FnOnce(&System) -> R) -> Result<R, sysinfo::Error> {
+    with_system(false, |system| {
+        if !pids.is_empty() {
+            // Only the status is read here (see `is_live`); skip the cpu /
+            // memory / disk collection the default refresh kind would do.
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(pids),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+        }
+        f(system)
+    })
 }
 
 /// Zombies and dead-but-unreaped processes still show up in the process
@@ -187,6 +193,7 @@ pub fn any_process_running(process_names: &[&str]) -> bool {
             .values()
             .any(|p| is_live(p) && matchers.iter().any(|m| m.matches(p)))
     })
+    .unwrap_or(true)
 }
 
 /// The subset of `process_names` that currently has a live process, resolved
@@ -207,6 +214,7 @@ pub fn running_process_names<'a>(process_names: &'a [&'a str]) -> Vec<&'a str> {
             .map(|matcher| matcher.target)
             .collect()
     })
+    .unwrap_or_else(|_| process_names.to_vec())
 }
 
 /// Executable names (lowercased, extension stripped) of streaming/recording
@@ -255,11 +263,12 @@ pub fn is_streaming_software_running() -> bool {
             is_live(process) && is_streaming_process_name(&process.name().to_string_lossy())
         })
     })
+    .unwrap_or(true)
 }
 
 /// pids of the live processes currently matching `process_name`. Used by
 /// `wait_for_process_exit` to poll only the relevant entries.
-fn matching_live_pids(process_name: &str) -> Vec<Pid> {
+fn matching_live_pids(process_name: &str) -> Result<Vec<Pid>, sysinfo::Error> {
     let matcher = NameMatcher::new(process_name);
     with_refreshed_system(|system| {
         system
@@ -325,7 +334,8 @@ pub fn kill_process(process_name: &str) -> Result<(), AppError> {
             }
         }
         Some(any_failure)
-    });
+    })
+    .map_err(|e| AppError::ProcessList(e.to_string()))?;
 
     let Some(any_failure) = any_failure else {
         return Ok(());
@@ -382,6 +392,7 @@ pub fn own_process_started(process_names: &[&str], picks: Option<Picks<'_>>) -> 
             .map(|p| p.start_time() * 1000)
             .max()
     })
+    .ok()?
 }
 
 /// Shut a client down before touching its files: kill every process in
@@ -416,7 +427,7 @@ fn quit_processes(
     // Scanned again after each round: a helper may start another one while
     // the client goes down.
     let timed_out = loop {
-        let (watched, refused, doubtful) = scan(picks, |system| {
+        let scanned = scan(picks, |system| {
             let (ours, doubtful): (Vec<_>, Vec<_>) = system
                 .processes()
                 .values()
@@ -426,6 +437,9 @@ fn quit_processes(
             let watched: Vec<Pid> = ours.iter().map(|p| p.pid()).collect();
             (watched, refused, !doubtful.is_empty())
         });
+        let Ok((watched, refused, doubtful)) = scanned else {
+            break true;
+        };
         if refused == watched.len() {
             // No wait ends what nothing here may kill.
             break doubtful || refused > 0;
@@ -474,9 +488,9 @@ fn picked(process: &sysinfo::Process, picks: Option<Picks<'_>>) -> Option<bool> 
 
 /// A look at every process, with their executables when `picks` asks for them:
 /// the shared system does not read those.
-fn scan<R>(picks: Option<Picks<'_>>, f: impl FnOnce(&System) -> R) -> R {
+fn scan<R>(picks: Option<Picks<'_>>, f: impl FnOnce(&System) -> R) -> Result<R, sysinfo::Error> {
     if picks.is_some() {
-        f(&system_with_owners())
+        system_with_owners().map(|system| f(&system))
     } else {
         with_refreshed_system(f)
     }
@@ -494,6 +508,7 @@ fn own_live_matches(matchers: &[NameMatcher], picks: Option<Picks<'_>>) -> Vec<S
             .map(|m| m.target.to_string())
             .collect()
     })
+    .unwrap_or_else(|_| matchers.iter().map(|m| m.target.to_string()).collect())
 }
 
 /// A pid is gone once it drops out of the table or stops being live
@@ -503,6 +518,7 @@ fn pids_alive(pids: &[Pid]) -> bool {
         pids.iter()
             .any(|pid| system.process(*pid).is_some_and(is_live))
     })
+    .unwrap_or(true)
 }
 
 /// The live processes of the current user, in their own session, whose
@@ -524,15 +540,15 @@ fn own_processes(system: &System, picks: impl Fn(&Path) -> bool) -> Vec<&sysinfo
 /// `picks` accepts.
 #[cfg(windows)]
 pub(super) fn own_process(picks: impl Fn(&Path) -> bool) -> Option<u32> {
-    own_processes(&system_with_owners(), picks)
+    own_processes(&system_with_owners().ok()?, picks)
         .first()
         .map(|process| process.pid().as_u32())
 }
 
 /// Every process with its executable and its user, which the shared system
 /// does not read.
-fn system_with_owners() -> System {
-    let mut system = System::new();
+fn system_with_owners() -> Result<System, sysinfo::Error> {
+    let mut system = System::new()?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -540,30 +556,42 @@ fn system_with_owners() -> System {
             .with_exe(UpdateKind::Always)
             .with_user(UpdateKind::Always),
     );
-    system
+    Ok(system)
 }
 
 /// End the current user's processes whose executable `picks` accepts. Their
 /// windows are asked to close first, as their cross does, so a game can save.
 /// What is still up after `close_ms` is killed, and gets `exit_ms` to go. One
 /// that stays is left alone.
-pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
-    let asked: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+pub fn end_own_processes(
+    picks: impl Fn(&Path) -> bool,
+    close_ms: u32,
+    exit_ms: u32,
+) -> Result<(), AppError> {
+    let scan = || system_with_owners().map_err(|e| AppError::ProcessList(e.to_string()));
+    let system = scan()?;
+    let asked: Vec<Pid> = own_processes(&system, &picks)
         .into_iter()
         .map(sysinfo::Process::pid)
         .filter(|pid| ask_to_close(*pid))
         .collect();
+    // On Windows the table holds a handle to each process, and a process that
+    // ended stays listed until the last one is closed.
+    drop(system);
     if !asked.is_empty() {
         wait_for_pids(&asked, close_ms);
     }
-    let killed: Vec<Pid> = own_processes(&system_with_owners(), &picks)
+    let system = scan()?;
+    let killed: Vec<Pid> = own_processes(&system, &picks)
         .into_iter()
         .map(|process| {
             kill_live_process(process);
             process.pid()
         })
         .collect();
+    drop(system);
     wait_for_pids(&killed, exit_ms);
+    Ok(())
 }
 
 /// False when `pid` has no window to ask.
@@ -595,7 +623,9 @@ pub fn wait_for_process_exit(process_name: &str, timeout_ms: u32) -> bool {
     // Resolve the matching pids once (one full scan), then poll only those.
     // Refreshing the whole process table every 100ms just to re-check a couple
     // of pids is wasted work on the hot switch path.
-    let tracked = matching_live_pids(process_name);
+    let Ok(tracked) = matching_live_pids(process_name) else {
+        return false;
+    };
     if tracked.is_empty() {
         return true;
     }
@@ -646,7 +676,7 @@ mod tests {
     // Windows says nothing about, is never picked.
     #[test]
     fn only_the_processes_of_this_user_are_picked() {
-        let system = super::system_with_owners();
+        let system = super::system_with_owners().unwrap();
         let own = sysinfo::Pid::from_u32(std::process::id());
         let user = system.process(own).unwrap().user_id();
         assert!(user.is_some());
@@ -856,7 +886,8 @@ mod tests {
     #[test]
     fn a_process_of_another_session_does_not_count() {
         let me = super::Pid::from_u32(std::process::id());
-        let session = super::with_refreshed_system(|system| system.process(me)?.session_id());
+        let session =
+            super::with_refreshed_system(|system| system.process(me)?.session_id()).unwrap();
         if super::user_session(session).is_none() {
             // Run by a service: every session counts.
             return;

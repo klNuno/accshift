@@ -107,7 +107,11 @@ pub fn quit_processes_and_wait(
 /// End the current user's processes whose executable `picks` accepts: asked to
 /// close, then killed after `close_ms`, then waited for `exit_ms`. One that
 /// stays is left alone.
-pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: u32) {
+pub fn end_own_processes(
+    picks: impl Fn(&Path) -> bool,
+    close_ms: u32,
+    exit_ms: u32,
+) -> Result<(), AppError> {
     common::end_own_processes(picks, close_ms, exit_ms)
 }
 

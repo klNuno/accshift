@@ -36,6 +36,9 @@ pub enum AppError {
     #[error("Could not open folder: {0}")]
     FolderOpen(String),
 
+    #[error("Could not list the running programs: {0}")]
+    ProcessList(String),
+
     #[error("Steam is still running")]
     KillSteamTimeout,
 
@@ -171,7 +174,8 @@ impl From<AppError> for PlatformError {
             | AppError::FileRead(_)
             | AppError::PathResolve(_)
             | AppError::FolderOpen(_)
-            | AppError::ProcessStart(_) => PlatformErrorKind::Io,
+            | AppError::ProcessStart(_)
+            | AppError::ProcessList(_) => PlatformErrorKind::Io,
             AppError::InvalidSteamId
             | AppError::UserdataNotFound(_)
             | AppError::Cancelled
@@ -212,6 +216,7 @@ mod tests {
             AppError::RegistryWrite(detail.to_string()),
             AppError::FileRead(detail.to_string()),
             AppError::ProcessStart(detail.to_string()),
+            AppError::ProcessList(detail.to_string()),
             AppError::PathResolve(detail.to_string()),
             AppError::FolderOpen(detail.to_string()),
         ];
