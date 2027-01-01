@@ -43,7 +43,7 @@ egui_software_backend = { path = "vendor/egui_software_backend", optional = true
 egui = { version = "0.37", default-features = false }
 # Rasterizer for pre-parsed static icons and the dashed drop border; PNG I/O
 # is left out (`png-format` would link a second copy of `png`).
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 # Mock SVG avatars only (behind `harness` and in tests); never linked in shipped builds.
 resvg = { version = "0.45", optional = true, default-features = false }
 raw-window-handle = "0.6"
