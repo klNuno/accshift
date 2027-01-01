@@ -440,8 +440,9 @@ mod tests {
             "expected all UI, chevron, logo, and platform icons"
         );
         let opt = resvg::usvg::Options::default();
+        let resolvers = resvg::usvg::Resolvers::default();
         for &(name, icon, svg) in crate::icons::ALL_TEST_SVGS {
-            let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
+            let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt, &resolvers).unwrap();
             for &px in &px_sizes {
                 for &offset in &offsets {
                     let actual = raster(icon, px, offset);
@@ -518,7 +519,12 @@ mod tests {
                 <rect x="8" y="8" width="14" height="14" fill="#ffffff"/>
             </g>
         </svg>"##;
-        let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).unwrap();
+        let tree = resvg::usvg::Tree::from_data(
+            svg,
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        )
+        .unwrap();
         static RECT1: PathData = PathData {
             verbs: &[0, 1, 1, 1, 4],
             coords: &[2.0, 2.0, 16.0, 2.0, 16.0, 16.0, 2.0, 16.0],
