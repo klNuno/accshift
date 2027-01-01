@@ -14,7 +14,7 @@ const POLL_INTERVAL_MS: u64 = 100;
 
 /// The shared process table, or a new one when `renew` is set.
 ///
-/// An error means that the OS gives no process table. Nobody knows then what
+/// sysinfo gives an error on an OS it does not support. Nobody knows then what
 /// runs, so a check answers that the process is still there: nothing touches
 /// the files of a launcher that may be open.
 fn with_system<R>(renew: bool, f: impl FnOnce(&mut System) -> R) -> Result<R, sysinfo::Error> {
@@ -572,6 +572,9 @@ pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: 
         .map(sysinfo::Process::pid)
         .filter(|pid| ask_to_close(*pid))
         .collect();
+    // On Windows the table holds a handle to each process, and a process that
+    // ended stays listed until the last one is closed.
+    drop(system);
     if !asked.is_empty() {
         wait_for_pids(&asked, close_ms);
     }
@@ -585,6 +588,7 @@ pub fn end_own_processes(picks: impl Fn(&Path) -> bool, close_ms: u32, exit_ms: 
             process.pid()
         })
         .collect();
+    drop(system);
     wait_for_pids(&killed, exit_ms);
 }
 
