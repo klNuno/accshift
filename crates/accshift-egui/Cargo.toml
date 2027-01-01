@@ -115,7 +115,7 @@ global-hotkey = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # The OS acrylic behind a transparent window: what Glass Dark uses in Tauri.
-window-vibrancy = "0.8"
+window-vibrancy = "0.9"
 # DWM cloak for the bench build: the window exists and renders, but is never
 # composited on screen. UI Automation: warmed up off the UI thread at start.
 # The main window's frame (window/frame.rs): tao's insets, hit test and
