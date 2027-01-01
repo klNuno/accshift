@@ -144,7 +144,7 @@ windows-sys = { version = "0.61", features = [
 # DirectWrite glyph coverage (ui::text::dwrite): COM interfaces, which
 # windows-sys does not bind. Same version accesskit_windows and sysinfo
 # already pull in, so no second binding version.
-windows = { version = "0.62", default-features = false, features = [
+windows = { version = "0.101", default-features = false, features = [
   "Win32_Foundation",
   "Win32_Graphics_DirectWrite",
 ] }

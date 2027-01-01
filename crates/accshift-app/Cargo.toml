@@ -65,7 +65,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 # `wic`: the system's JPEG codec, shared with accshift-egui. The version
 # accesskit_windows and sysinfo already link.
-windows = { version = "0.62", default-features = false, features = [
+windows = { version = "0.101", default-features = false, features = [
   "Win32_Foundation",
   "Win32_Graphics_Imaging",
   "Win32_System_Com",
