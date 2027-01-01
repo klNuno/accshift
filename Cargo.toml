@@ -50,7 +50,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # ShellExecuteExW instead of a powershell.exe child per link or folder open.
 open = { version = "5", features = ["shellexecute-on-windows"] }
 fs4 = { version = "1.1", features = ["sync"] }
