@@ -101,9 +101,4 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "transitive, waits for accesskit and keyring on zbus 6" },
   { id = "RUSTSEC-2026-0371", reason = "transitive, waits for accesskit and keyring on zbus 6" },
   { id = "RUSTSEC-2026-0372", reason = "transitive, waits for accesskit and keyring on zbus 6" },
-  # A vulnerability, not an unmaintained crate: any peer on the bus can cut the
-  # Linux app off from D-Bus (single instance, shortcuts portal, keyring). Only
-  # zbus 6.9 fixes it and accesskit_unix still requires zbus 5. Drop it with
-  # the three above: https://github.com/AccessKit/accesskit/issues/881
-  { id = "RUSTSEC-2026-0724", reason = "fixed in zbus 6.9 only, waits for accesskit on zbus 6" },
 ]
